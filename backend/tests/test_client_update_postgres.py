@@ -226,7 +226,20 @@ async def test_independent_polling_finishes_one_pc_while_other_is_offline(deploy
     )
     try:
         value = await report_ready(service, first, "pc-0")
-        instance = value.reports["pc-0"].instance_id
+        ready = value.reports["pc-0"]
+        instance = ready.instance_id
+        await service.report(
+            updater,
+            first.id,
+            dataclasses.replace(
+                ready, sequence=2, session_id=uuid.uuid4(), last_sequence=1, last_payload_hash=HASH
+            ),
+        )
+        pending = (await service.agent_command(updater, instance))["deployment"]
+        assert pending["phase"] == "polling"
+        assert not pending["block_gui"]
+        assert not pending["may_install"]
+        await service.report(updater, first.id, dataclasses.replace(ready, sequence=3))
         command = await service.agent_command(updater, instance)
         assert command["deployment"]["phase"] == "preparing"
         assert command["deployment"]["block_gui"]
