@@ -158,7 +158,28 @@ async def test_postgres_v2_reconciliation_is_atomic_and_inbox_fans_out(
         previous_hash=before_stop.payload_hash,
         snapshot_id=snapshot_id,
     )
-    operation_ids = (first.operation_id, second.operation_id, before_stop.operation_id)
+    late_stop = V2Event.create(
+        operation_id=uuid.uuid4(),
+        event_type=V2EventType.SESSION_STOPPED,
+        producer_id=first.producer_id,
+        client_id=client_id,
+        session_id=session_id,
+        device_id=first.device_id,
+        sequence=4,
+        occurred_at=after_stop.occurred_at,
+        payload={
+            "reason": "client_early_exit",
+            "snapshot_id": str(snapshot_id),
+            "snapshot_version": 1,
+        },
+        previous_hash=before_stop.payload_hash,
+    )
+    operation_ids = (
+        first.operation_id,
+        second.operation_id,
+        before_stop.operation_id,
+        late_stop.operation_id,
+    )
     try:
         now = datetime.datetime.now(datetime.UTC)
         await PostgresClientRepository(lambda: engine).save(
@@ -198,6 +219,7 @@ async def test_postgres_v2_reconciliation_is_atomic_and_inbox_fans_out(
             PostgresV2ClientFactReconciliationRepository(
                 lambda: engine,
                 clients=PostgresClientBalanceTransactionWriter(),
+                session_writer=PostgresSessionTransactionWriter(),
             )
         )
         async with engine.begin() as connection:
@@ -255,6 +277,11 @@ async def test_postgres_v2_reconciliation_is_atomic_and_inbox_fans_out(
                 occurred_at=stopped_at - datetime.timedelta(milliseconds=1),
             )
             assert (await service.accept(over_limit)).status is V2ClientFactStatus.CONFLICT
+        assert (await service.accept(late_stop)).status is V2ClientFactStatus.ACCEPTED
+        assert (await service.accept(late_stop)).status is V2ClientFactStatus.DUPLICATE
+        assert (
+            await PostgresSessionRepository(lambda: engine).get(session_id)
+        ).ended_at == stopped_at
         analytics = await V2InboxService(
             PostgresV2InboxRepository(lambda: engine),
             "analytics_projection",
@@ -314,11 +341,11 @@ async def test_postgres_v2_reconciliation_is_atomic_and_inbox_fans_out(
         assert balance == starting_balance - 300
         assert debit_count == 3
         assert dict(counts) == {
-            "inbox_rows": 4,
-            "confirmed_rows": 3,
-            "outbox_rows": 6,
-            "audit_rows": 3,
-            "last_sequence": 3,
+            "inbox_rows": 5,
+            "confirmed_rows": 4,
+            "outbox_rows": 7,
+            "audit_rows": 4,
+            "last_sequence": 4,
         }
     finally:
         async with engine.begin() as connection:

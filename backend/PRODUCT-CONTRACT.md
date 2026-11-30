@@ -696,6 +696,11 @@ GET /api/v1/client-updates/current требует operator/workstations.manage �
 как готовность. Отсутствие доставок возвращает deployment=null; ответ no-store.
 Перед prepare/authorize/finish checkpoint локального ledger сверяется с V2 confirmed
 chain: пустой outbox/Kafka ingress ACK недостаточен. Полный API: план 50/PROTOCOL.md.
+Если клиентский `session_stopped` сформирован после закрытия сессии сервером,
+он подтверждает следующий checkpoint после проверки устройства, snapshot и цепочки.
+Время закрытия и расчёт сохраняются. Денежные факты после закрытия отклоняются.
+При несовпадении checkpoint независимое задание остаётся в текущей фазе до
+подтверждения. Агент продолжает опрос и может прислать свежий отчёт.
 Агентский loop подключён в исходниках standalone watchdog; полный CD executor
 и запуск на реальных PC ещё не завершены.
 

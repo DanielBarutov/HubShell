@@ -161,7 +161,7 @@ class PostgresV2ClientFactReconciliationRepository:
                     f"v2-client-operation:{event.producer_id}:{event.operation_id}",
                 )
                 await lock_v2_client_session(session, event.session_id)
-                lease = await self._active_lease(session, event)
+                lease, acknowledges_closed_session = await self._lease_for_fact(session, event)
                 if lease is None:
                     return V2ClientFactResult(
                         V2ClientFactStatus.CONFLICT,
@@ -294,7 +294,11 @@ class PostgresV2ClientFactReconciliationRepository:
                         )
                         .values(active=False, cancelled=True)
                     )
-                if event.event_type is V2EventType.SESSION_STOPPED:
+                # A late stop confirms the chain after the server settled the session.
+                if (
+                    event.event_type is V2EventType.SESSION_STOPPED
+                    and not acknowledges_closed_session
+                ):
                     if self._session_writer is not None:
                         closed_session = await self._session_writer.complete(
                             session,
@@ -419,7 +423,7 @@ class PostgresV2ClientFactReconciliationRepository:
         return stored.to_domain().accept(event)
 
     @staticmethod
-    async def _active_lease(session, event: V2Event) -> V2SessionLeaseModel | None:
+    async def _lease_for_fact(session, event: V2Event) -> tuple[V2SessionLeaseModel | None, bool]:
         lease = await session.scalar(
             select(V2SessionLeaseModel)
             .where(V2SessionLeaseModel.session_id == event.session_id)
@@ -451,13 +455,17 @@ class PostgresV2ClientFactReconciliationRepository:
             and server_session.ended_at is not None
             and event.occurred_at <= server_session.ended_at
         )
-        if (
-            not lease_matches
-            or not session_matches
-            or not (active_session_lease or fact_occurred_before_stop)
-        ):
-            return None
-        return lease
+        acknowledges_closed_session = (
+            lease_matches
+            and session_matches
+            and server_session.status == SessionStatus.COMPLETED.value
+            and server_session.ended_at is not None
+            and event.occurred_at > server_session.ended_at
+            and event.event_type is V2EventType.SESSION_STOPPED
+        )
+        if not (active_session_lease or fact_occurred_before_stop or acknowledges_closed_session):
+            return None, False
+        return lease, acknowledges_closed_session
 
     @staticmethod
     def _matches_snapshot(lease: V2SessionLeaseModel, event: V2Event) -> bool:

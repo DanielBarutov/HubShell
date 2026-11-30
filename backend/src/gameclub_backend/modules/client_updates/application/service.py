@@ -257,19 +257,26 @@ class ClientUpdateService:
             "devices": devices,
         }
 
-    async def _require_financial_confirmation(self, value: Deployment) -> None:
+    async def _unconfirmed_device(self, value: Deployment) -> str | None:
         for report in value.reports.values():
-            if report.session_id is not None:
-                if self._financial is None or not await self._financial.is_confirmed(
+            if report.session_id is not None and (
+                self._financial is None
+                or not await self._financial.is_confirmed(
                     report.device_id,
                     report.session_id,
                     report.last_sequence,
                     report.last_payload_hash,
-                ):
-                    raise ApplicationError(
-                        ErrorCode.CONFLICT,
-                        f"Financial facts are not confirmed for {report.device_id}",
-                    )
+                )
+            ):
+                return report.device_id
+        return None
+
+    async def _require_financial_confirmation(self, value: Deployment) -> None:
+        device_id = await self._unconfirmed_device(value)
+        if device_id is not None:
+            raise ApplicationError(
+                ErrorCode.CONFLICT, f"Financial facts are not confirmed for {device_id}"
+            )
 
     async def refresh_targets(self, principal: Principal, deployment_id: uuid.UUID) -> Deployment:
         self.require_operator(principal)
@@ -465,14 +472,16 @@ class ClientUpdateService:
         async with self._deployments.change(deployment_id) as value:
             await self._require_target_device(value, device_id)
             now = datetime.datetime.now(datetime.UTC)
-            if value.phase is DeploymentPhase.POLLING and value.all_ready(now):
-                await self._require_financial_confirmation(value)
-                await self._admission.block(value.id, tuple(value.targets.values()))
-                value.begin_preparation(now)
-            elif value.phase is DeploymentPhase.PREPARING and value.all_ready(now):
-                await self._require_financial_confirmation(value)
-                value.server_ready = True
-                value.authorize(now)
+            if value.phase in {DeploymentPhase.POLLING, DeploymentPhase.PREPARING}:
+                # Keep polling so the updater can replace a stale report.
+                if not value.all_ready(now) or await self._unconfirmed_device(value) is not None:
+                    return value
+                if value.phase is DeploymentPhase.POLLING:
+                    await self._admission.block(value.id, tuple(value.targets.values()))
+                    value.begin_preparation(now)
+                else:
+                    value.server_ready = True
+                    value.authorize(now)
             elif value.phase is DeploymentPhase.AUTHORIZED and value.device_succeeded(device_id):
                 await self._require_financial_confirmation(value)
                 value.finish()
