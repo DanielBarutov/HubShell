@@ -56,7 +56,7 @@ public sealed class V2LinuxClientHost : IClientHost
             new ClientSessionCoordinator(backend),
             new EnvironmentAccessCredentialVerifier(environment),
             clientVersion: "avalonia-linux-v2",
-            capabilities: ["v2.local-ledger", "v2.device-commands", "widget.v2", "linux-developer"],
+            capabilities: ["v2.local-ledger", "v2.time-notifications", "v2.device-commands", "widget.v2", "linux-developer"],
             v2OfflineLogin: new V2OfflineLoginCoordinator(backend, ledger),
             v2Ledger: ledger,
             v2MinuteRunner: new V2MinuteLedgerRunner(ledger),

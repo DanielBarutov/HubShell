@@ -27,6 +27,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
     private readonly IOfflineSnapshotSignatureVerifier? _v2SignatureVerifier;
     private readonly SessionTimeProjection _sessionTimeProjection = new();
     private readonly TimeNotificationDispatcher _timeNotificationDispatcher;
+    private IReadOnlyList<TimeNotificationSnapshot> _timeNotificationRules = [];
     private readonly Func<DateTimeOffset> _clock;
     private readonly List<Task> _backgroundTasks = [];
     private CancellationTokenSource _lifetime = new();
@@ -2307,7 +2308,12 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
                 onWorkstationDisabled,
                 RefreshActiveSessionSnapshotAsync,
                 _lifetime.Token,
-                ApplyWorkstationReservation);
+                ApplyWorkstationReservation,
+                rules =>
+                {
+                    _timeNotificationRules = rules;
+                    PublishV2TimeNotifications();
+                });
 
     public void ApplyHeartbeatConnectionState(ClientConnectionState state)
     {
@@ -2742,6 +2748,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         }
     }
 
+    public void TestTimeNotification() => _timeNotificationDispatcher.PresentTest();
+
     public void DismissSessionNotification()
     {
         _sessionNotificationLifetime?.Cancel();
@@ -2955,8 +2963,27 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
             CultureInfo.GetCultureInfo("ru-RU"));
     }
 
+    private void PublishV2TimeNotifications()
+    {
+        if (_timeNotificationRules.Count == 0
+            || _activeV2Ledger is not { Status: V2LocalSessionStatus.Active } ledger
+            || IsAccessLocked || IsMaintenanceMode
+            || V2LocalLedgerEngine.HasFreePerMinuteTime(ledger))
+        {
+            return;
+        }
+
+        var remainingMinutes = V2LocalLedgerEngine.RemainingMinutes(ledger, _clock());
+        foreach (var notification in _timeNotificationDispatcher.DispatchDueRules(
+                     _timeNotificationRules, ledger.SessionId, remainingMinutes))
+        {
+            ShowSessionNotification(notification.Message);
+        }
+    }
+
     private void PublishSessionState()
     {
+        PublishV2TimeNotifications();
         PublishMinuteBonusState();
         OnPropertyChanged(nameof(PortalBalanceAmountSummary));
         OnPropertyChanged(nameof(PortalBalanceSummary));

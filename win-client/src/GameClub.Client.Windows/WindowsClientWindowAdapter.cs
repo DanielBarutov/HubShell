@@ -4,6 +4,7 @@ using Avalonia.Threading;
 using System.Runtime.Versioning;
 using Avalonia;
 using Avalonia.Controls;
+using GameClub.Client.Application;
 using GameClub.Client.Application.Ports;
 using GameClub.Client.Avalonia.Hosting;
 using GameClub.Client.Domain;
@@ -81,7 +82,7 @@ public sealed class WindowsClientWindowAdapter : IClientWindowAdapter, ITimeNoti
         try
         {
             _trayIcon = new NativeTrayIcon(windowHandle, RestoreFromTray);
-            StartupDiagnostics.Info("Avalonia Windows tray initialized");
+            StartupDiagnostics.Info("Avalonia Windows tray message handler initialized");
         }
         catch (Exception error)
         {
@@ -169,6 +170,17 @@ public sealed class WindowsClientWindowAdapter : IClientWindowAdapter, ITimeNoti
 
     public void Present(TimeNotificationCandidate candidate)
     {
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(() => Present(candidate));
+            return;
+        }
+
+        if (_disposed)
+        {
+            return;
+        }
+
         if (candidate.PlaySound)
         {
             if (candidate.Sound.Equals("custom", StringComparison.OrdinalIgnoreCase)
@@ -177,17 +189,17 @@ public sealed class WindowsClientWindowAdapter : IClientWindowAdapter, ITimeNoti
                     || candidate.CustomSoundPath.EndsWith(".mp3", StringComparison.OrdinalIgnoreCase))
                 && File.Exists(candidate.CustomSoundPath))
             {
-                NativeSound.PlayCustom(candidate.CustomSoundPath);
+                NativeSound.PlayCustom(candidate.CustomSoundPath, candidate.ThresholdMinutes);
             }
             else
             {
-                NativeSound.PlayStandard();
+                NativeSound.PlayStandard(candidate.ThresholdMinutes);
             }
         }
 
-        if (candidate.ShowSystemNotification)
+        if (candidate.ShowSystemNotification && _trayIcon?.ShowBalloon("HubShell", candidate.Message) != true)
         {
-            _trayIcon?.ShowBalloon("HubShell", candidate.Message);
+            ClientLog.Warning("time-notification", "Windows notification area did not accept the notification");
         }
     }
 

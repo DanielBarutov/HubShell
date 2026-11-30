@@ -9,6 +9,11 @@ from gameclub_backend.config import Settings
 from gameclub_backend.modules.auth.domain import Principal, SubjectType
 from gameclub_backend.modules.auth.infrastructure.jwt import JwtTokenService
 from gameclub_backend.modules.clients.infrastructure.memory import InMemoryClientRepository
+from gameclub_backend.modules.notifications.application.service import NotificationRuleService
+from gameclub_backend.modules.notifications.domain import NotificationSound
+from gameclub_backend.modules.notifications.infrastructure.memory import (
+    InMemoryNotificationRuleRepository,
+)
 from gameclub_backend.modules.reservations.application.service import ReservationService
 from gameclub_backend.modules.reservations.infrastructure.memory import (
     InMemoryReservationRepository,
@@ -71,9 +76,31 @@ async def test_v2_device_heartbeat_returns_configuration_without_session_state()
             permissions=frozenset({"workstations.connect"}),
         )
     )
+    notifications = NotificationRuleService(InMemoryNotificationRuleRepository())
+    rule = await notifications.create(
+        threshold_minutes=5,
+        enabled=True,
+        play_sound=True,
+        sound=NotificationSound.CUSTOM,
+        custom_sound_path="warning.wav",
+        show_system_notification=False,
+        message="Осталось 5 минут",
+    )
+    await notifications.create(
+        threshold_minutes=1,
+        enabled=False,
+        play_sound=True,
+        sound=NotificationSound.STANDARD,
+        custom_sound_path=None,
+        show_system_notification=True,
+        message="Осталась минута",
+    )
     server = grpc.aio.server()
     device_control_service_pb2_grpc.add_DeviceControlServiceServicer_to_server(
-        DeviceControlGrpcService(workstations, token_service, reservations=reservations), server
+        DeviceControlGrpcService(
+            workstations, token_service, reservations=reservations, notifications=notifications
+        ),
+        server,
     )
     port = server.add_insecure_port("127.0.0.1:0")
     await server.start()
@@ -104,12 +131,32 @@ async def test_v2_device_heartbeat_returns_configuration_without_session_state()
         await reservations.cancel(reservation.id)
         cleared = await client.Heartbeat(
             device_control_service_pb2.DeviceHeartbeatRequest(
-                device_id="v2-device-01", capabilities=("v2.local-ledger",)
+                device_id="v2-device-01", client_version="2.0.0", capabilities=("v2.local-ledger",)
             ),
             metadata=(("authorization", f"Bearer {access_token}"),),
         )
         assert not cleared.HasField("reservation_starts_at")
         assert not cleared.HasField("reservation_ends_at")
+        assert not response.time_notification_rules
+
+        response_with_rules = await client.Heartbeat(
+            device_control_service_pb2.DeviceHeartbeatRequest(
+                device_id="v2-device-01",
+                client_version="2.0.0",
+                capabilities=("v2.local-ledger", "v2.time-notifications"),
+            ),
+            metadata=(("authorization", f"Bearer {access_token}"),),
+        )
+        assert list(response_with_rules.time_notification_rules) == [
+            device_control_service_pb2.TimeNotificationRule(
+                id=str(rule.id),
+                threshold_minutes=5,
+                play_sound=True,
+                sound="custom",
+                custom_sound_path="warning.wav",
+                message="Осталось 5 минут",
+            )
+        ]
 
         with pytest.raises(grpc.aio.AioRpcError) as error:
             await client.Heartbeat(
@@ -125,7 +172,7 @@ async def test_v2_device_heartbeat_returns_configuration_without_session_state()
 
     refreshed = await workstations.get_by_device_id("v2-device-01")
     assert refreshed.client_version == "2.0.0"
-    assert refreshed.capabilities == ("v2.local-ledger",)
+    assert refreshed.capabilities == ("v2.local-ledger", "v2.time-notifications")
 
 
 async def test_v2_device_enrollment_issues_only_device_scoped_token() -> None:
