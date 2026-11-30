@@ -2968,6 +2968,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         if (_timeNotificationRules.Count == 0
             || _activeV2Ledger is not { Status: V2LocalSessionStatus.Active } ledger
             || IsAccessLocked || IsMaintenanceMode
+            || ledger.LoginGrantRemainingMinutes > 0
             || V2LocalLedgerEngine.HasFreePerMinuteTime(ledger))
         {
             return;
