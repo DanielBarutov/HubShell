@@ -237,36 +237,52 @@ public sealed class V2AccessGateTests
             Task.FromResult(source with { DeviceId = deviceId, SnapshotId = Guid.NewGuid(), SnapshotVersion = 2 });
     }
 
-    [Fact]
-    public async Task V2HeartbeatRuleTriggersSoundAndBannerForRecoveredSession()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MinuteWarningSkipsLoginGrantAndUsesCombinedPaidTime(bool hasPackage)
     {
-        var saved = CreateLedger(loginGrantMinutes: 5);
+        var saved = CreateLedger(loginGrantMinutes: 1,
+            packages: hasPackage ? [new("package", "block", null, 1, V2LocalPackageStatus.Queued)] : [],
+            tariffs: [new("minute", "Minute", null, 0, 0, 100, false, true)])
+            with { BalanceCents = hasPackage ? 200 : 300 };
+        var now = saved.ActivatedAtUtc!.Value;
         var backend = CreateBackend();
         ((V1MustNotBeCalledBackend)backend).Heartbeat = new WorkstationHeartbeatSnapshot(
             saved.DeviceId, "", "", TimeNotificationRules:
-            [new("rule-5", 5, "Осталось 5 минут", true, "standard", null, false)]);
+            [new("rule-1", 1, "Осталась 1 минута", true, "standard", null, true)]);
         var presenter = new RecordingTimeNotificationPresenter();
         var coordinator = new V2LocalLedgerCoordinator(new InMemoryLedgerStore());
         await coordinator.InitializeAsync(saved);
         await using var vm = new MainViewModel(new ClientSessionCoordinator(backend), new Credentials(),
             deviceId: saved.DeviceId, v2Ledger: coordinator, timeNotificationPresenter: presenter,
+            clock: () => now,
             v2OfflineLogin: new V2OfflineLoginCoordinator(new V2Gateway(saved), coordinator),
             v2MinuteRunner: new V2MinuteLedgerRunner(coordinator),
             v2SignatureVerifier: new AcceptingVerifier());
         await vm.RecoverV2SessionAsync(new V2LocalLedgerRecoveryCoordinator(coordinator));
-
-        var banner = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        vm.PropertyChanged += (_, args) =>
-        {
-            if (args.PropertyName == nameof(MainViewModel.PortalNotification))
-            {
-                banner.TrySetResult(vm.PortalNotification);
-            }
-        };
         vm.TrackBackgroundTask(vm.RunWorkstationHeartbeatLoopAsync());
+        Assert.Empty(presenter.Items);
 
-        Assert.Equal("Осталось 5 минут", await banner.Task.WaitAsync(TimeSpan.FromSeconds(5)));
-        Assert.True(Assert.Single(presenter.Items).PlaySound);
+        var consume = typeof(MainViewModel).GetMethod(
+            "ConsumeV2DueMinutesAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        now = now.AddMinutes(1);
+        await (Task)consume.Invoke(vm, [null])!;
+        Assert.Equal("00:03", vm.WidgetTimerSummary);
+        Assert.Empty(presenter.Items);
+
+        now = now.AddMinutes(1);
+        await (Task)consume.Invoke(vm, [null])!;
+        Assert.Equal("00:02", vm.WidgetTimerSummary);
+        Assert.Empty(presenter.Items);
+
+        now = now.AddMinutes(1);
+        await (Task)consume.Invoke(vm, [null])!;
+        Assert.Equal("00:01", vm.WidgetTimerSummary);
+        var warning = Assert.Single(presenter.Items);
+        Assert.True(warning.PlaySound);
+        Assert.True(warning.ShowSystemNotification);
+        Assert.Equal(warning.Message, vm.PortalNotification);
     }
 
     private sealed class RecordingTimeNotificationPresenter : ITimeNotificationPresenter
