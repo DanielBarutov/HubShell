@@ -10,6 +10,8 @@ internal sealed class NativeTrayIcon : IDisposable
     private const uint NifMessage = 0x00000001;
     private const uint NifInfo = 0x00000010;
     private const uint NifTip = 0x00000004;
+    private const uint NiifInfo = 0x00000001;
+    private const uint NiifNoSound = 0x00000010;
     private const uint NimAdd = 0x00000000;
     private const uint NimModify = 0x00000001;
     private const uint NimDelete = 0x00000002;
@@ -25,6 +27,7 @@ internal sealed class NativeTrayIcon : IDisposable
     private const uint TrayShowCommand = 1;
     private static readonly IntPtr IdiApplication = new(32512);
 
+    private readonly uint _taskbarCreated = RegisterWindowMessage("TaskbarCreated");
     private readonly Action _onRestore;
     private readonly IntPtr _iconHandle;
     private readonly bool _ownsIconHandle;
@@ -54,19 +57,16 @@ internal sealed class NativeTrayIcon : IDisposable
             throw new Win32Exception(Marshal.GetLastWin32Error(), "Не удалось подключить обработчик tray-сообщений.");
         }
 
-        try
+        RegisterIcon();
+    }
+
+    private void RegisterIcon()
+    {
+        var data = CreateNotifyIconData();
+        if (!Shell_NotifyIcon(NimAdd, ref data))
         {
-            var data = CreateNotifyIconData();
-            if (!Shell_NotifyIcon(NimAdd, ref data))
-            {
-                throw new Win32Exception(Marshal.GetLastWin32Error(), "Не удалось создать иконку HubShell в tray.");
-            }
-        }
-        catch
-        {
-            RestoreWindowProcedure();
-            ReleaseIcon();
-            throw;
+            StartupDiagnostics.Info(
+                $"HubShell tray registration did not succeed (Win32: {Marshal.GetLastWin32Error()})");
         }
     }
 
@@ -85,11 +85,11 @@ internal sealed class NativeTrayIcon : IDisposable
         GC.KeepAlive(_windowProc);
     }
 
-    public void ShowBalloon(string title, string message)
+    public bool ShowBalloon(string title, string message)
     {
         if (_disposed || string.IsNullOrWhiteSpace(message))
         {
-            return;
+            return false;
         }
 
         var data = CreateNotifyIconData();
@@ -98,13 +98,17 @@ internal sealed class NativeTrayIcon : IDisposable
         var normalizedMessage = message.Trim();
         data.InfoTitle = normalizedTitle[..Math.Min(63, normalizedTitle.Length)];
         data.Info = normalizedMessage[..Math.Min(255, normalizedMessage.Length)];
-        data.InfoFlags = 0;
-        Shell_NotifyIcon(NimModify, ref data);
+        data.InfoFlags = NiifInfo | NiifNoSound;
+        return Shell_NotifyIcon(NimModify, ref data) || Shell_NotifyIcon(NimAdd, ref data);
     }
 
     private IntPtr HandleWindowMessage(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam)
     {
-        _ = wParam;
+        if (_taskbarCreated != 0 && message == _taskbarCreated)
+        {
+            RegisterIcon();
+        }
+
         if (message == WmTrayIcon)
         {
             var notification = unchecked((uint)lParam.ToInt64());
@@ -299,6 +303,9 @@ internal sealed class NativeTrayIcon : IDisposable
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetForegroundWindow(IntPtr windowHandle);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint RegisterWindowMessage(string message);
 
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

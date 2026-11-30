@@ -24,6 +24,7 @@ public partial class MainWindow : Window
     private bool _normalizingPhone;
     private bool _hostStarted;
     private bool _isWidgetCollapsed;
+    private ClientWindowMode? _appliedWindowMode;
     private DispatcherTimer? _widgetAnimation;
 
 
@@ -48,6 +49,7 @@ public partial class MainWindow : Window
         }
 
         this.FindControl<Button>("OpenDesktopButton")!.IsVisible = clientHost.WindowAdapter is not null;
+        this.FindControl<Button>("TestTimeNotificationButton")!.IsVisible = clientHost.WindowAdapter is not null;
         TransparencyLevelHint = [WindowTransparencyLevel.Transparent];
         Background = Brushes.Transparent;
         TransparencyBackgroundFallback = new SolidColorBrush(Color.Parse("#020D12"));
@@ -110,13 +112,19 @@ public partial class MainWindow : Window
         if (args.PropertyName == nameof(MainViewModel.IsWidgetContentVisible)
             && !ViewModel.IsWidgetContentVisible && (_isWidgetCollapsed || _widgetAnimation is not null))
         {
-            Dispatcher.UIThread.Post(ApplyHostWindowMode);
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (!ViewModel.IsWidgetContentVisible)
+                {
+                    ApplyHostWindowMode(force: true);
+                }
+            });
         }
 
         if (args.PropertyName is nameof(MainViewModel.IsAccessLocked)
             or nameof(MainViewModel.IsMaintenanceMode))
         {
-            Dispatcher.UIThread.Post(ApplyHostWindowMode);
+            Dispatcher.UIThread.Post(() => ApplyHostWindowMode());
         }
     }
 
@@ -258,6 +266,14 @@ public partial class MainWindow : Window
         await ViewModel.LogoutAsync();
     }
 
+    private void TestTimeNotification(object? sender, RoutedEventArgs args)
+    {
+        if (ViewModel.IsMaintenanceMode)
+        {
+            ViewModel.TestTimeNotification();
+        }
+    }
+
     private void CollapseWidget(object? sender, RoutedEventArgs args) => AnimateWidget(collapsed: true);
 
     private void ExpandWidget(object? sender, RoutedEventArgs args) => AnimateWidget(collapsed: false);
@@ -278,7 +294,7 @@ public partial class MainWindow : Window
         var startPosition = Position;
         if (!collapsed)
         {
-            ApplyHostWindowMode();
+            ApplyHostWindowMode(force: true);
             expanded.IsVisible = false;
             compact.IsVisible = true;
         }
@@ -644,8 +660,19 @@ public partial class MainWindow : Window
         }
     }
 
-    private void ApplyHostWindowMode()
+    private void ApplyHostWindowMode(bool force = false)
     {
+        var mode = ViewModel.IsMaintenanceMode
+            ? ClientWindowMode.Maintenance
+            : ViewModel.IsAccessLocked
+                ? ClientWindowMode.Locked
+                : ClientWindowMode.User;
+        if (!force && mode == ClientWindowMode.User && _appliedWindowMode == mode)
+        {
+            return;
+        }
+
+        _appliedWindowMode = mode;
         _widgetAnimation?.Stop();
         _widgetAnimation = null;
         _isWidgetCollapsed = false;
@@ -660,11 +687,6 @@ public partial class MainWindow : Window
         compact.IsVisible = false;
         compact.Opacity = 1;
         compact.IsHitTestVisible = true;
-        var mode = ViewModel.IsMaintenanceMode
-            ? ClientWindowMode.Maintenance
-            : ViewModel.IsAccessLocked
-                ? ClientWindowMode.Locked
-                : ClientWindowMode.User;
         this.FindControl<Border>("WindowContentSurface")!.CornerRadius = new CornerRadius(mode == ClientWindowMode.User ? 14 : 0);
         if (_clientHost.WindowAdapter is not null)
         {

@@ -66,7 +66,7 @@ public sealed class WindowsClientHost : IClientHost
                 new JsonlOfflineJournal()),
             new EnvironmentAccessCredentialVerifier(environment),
             clientVersion: UpdateIpcProtocol.ReleaseId(typeof(Program).Assembly),
-            capabilities: ["display-lock.v2", "v2.local-ledger", "v2.device-commands", "widget.v2", "client-updates.v1"],
+            capabilities: ["display-lock.v2", "v2.local-ledger", "v2.time-notifications", "v2.device-commands", "widget.v2", "client-updates.v1"],
             powerController: _powerController,
             timeNotificationPresenter: _windowAdapter,
             v2OfflineLogin: v2Login,

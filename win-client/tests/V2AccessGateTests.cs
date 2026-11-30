@@ -237,6 +237,45 @@ public sealed class V2AccessGateTests
             Task.FromResult(source with { DeviceId = deviceId, SnapshotId = Guid.NewGuid(), SnapshotVersion = 2 });
     }
 
+    [Fact]
+    public async Task V2HeartbeatRuleTriggersSoundAndBannerForRecoveredSession()
+    {
+        var saved = CreateLedger(loginGrantMinutes: 5);
+        var backend = CreateBackend();
+        ((V1MustNotBeCalledBackend)backend).Heartbeat = new WorkstationHeartbeatSnapshot(
+            saved.DeviceId, "", "", TimeNotificationRules:
+            [new("rule-5", 5, "Осталось 5 минут", true, "standard", null, false)]);
+        var presenter = new RecordingTimeNotificationPresenter();
+        var coordinator = new V2LocalLedgerCoordinator(new InMemoryLedgerStore());
+        await coordinator.InitializeAsync(saved);
+        await using var vm = new MainViewModel(new ClientSessionCoordinator(backend), new Credentials(),
+            deviceId: saved.DeviceId, v2Ledger: coordinator, timeNotificationPresenter: presenter,
+            v2OfflineLogin: new V2OfflineLoginCoordinator(new V2Gateway(saved), coordinator),
+            v2MinuteRunner: new V2MinuteLedgerRunner(coordinator),
+            v2SignatureVerifier: new AcceptingVerifier());
+        await vm.RecoverV2SessionAsync(new V2LocalLedgerRecoveryCoordinator(coordinator));
+
+        var banner = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        vm.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(MainViewModel.PortalNotification))
+            {
+                banner.TrySetResult(vm.PortalNotification);
+            }
+        };
+        vm.TrackBackgroundTask(vm.RunWorkstationHeartbeatLoopAsync());
+
+        Assert.Equal("Осталось 5 минут", await banner.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(Assert.Single(presenter.Items).PlaySound);
+    }
+
+    private sealed class RecordingTimeNotificationPresenter : ITimeNotificationPresenter
+    {
+        public List<TimeNotificationCandidate> Items { get; } = [];
+
+        public void Present(TimeNotificationCandidate candidate) => Items.Add(candidate);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -1123,11 +1162,17 @@ public sealed class V2AccessGateTests
 
     private class V1MustNotBeCalledBackend : DispatchProxy
     {
+        public WorkstationHeartbeatSnapshot? Heartbeat { get; set; }
+
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
             if (targetMethod?.Name == nameof(IClientPortalGateway.Logout))
             {
                 return null;
+            }
+            if (targetMethod?.Name == nameof(IBackendClient.SendHeartbeatAsync) && Heartbeat is { } heartbeat)
+            {
+                return Task.FromResult(heartbeat);
             }
             if (targetMethod?.ReturnType == typeof(ValueTask))
             {

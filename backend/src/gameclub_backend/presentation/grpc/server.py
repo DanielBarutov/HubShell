@@ -106,6 +106,7 @@ def create_server(
             token_service,
             current_services.command_service,
             current_services.reservations,
+            current_services.notifications,
         ),
         server,
     )

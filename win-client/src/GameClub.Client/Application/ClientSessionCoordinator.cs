@@ -166,7 +166,8 @@ public sealed class ClientSessionCoordinator
         Action? onWorkstationDisabled = null,
         Func<Task>? refreshSessionSnapshot = null,
         CancellationToken cancellationToken = default,
-        Action<DateTimeOffset?, DateTimeOffset?>? onReservationReceived = null)
+        Action<DateTimeOffset?, DateTimeOffset?>? onReservationReceived = null,
+        Action<IReadOnlyList<TimeNotificationSnapshot>>? onTimeNotificationRulesReceived = null)
     {
         ClientConnectionState? lastLoggedHeartbeatState = null;
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(10));
@@ -201,6 +202,10 @@ public sealed class ClientSessionCoordinator
                 if (heartbeat.LockdownPolicy is not null)
                 {
                     onLockdownPolicyReceived?.Invoke(heartbeat.LockdownPolicy);
+                }
+                if (heartbeat.TimeNotificationRules is not null)
+                {
+                    onTimeNotificationRulesReceived?.Invoke(heartbeat.TimeNotificationRules);
                 }
                 if (heartbeat.SessionSnapshot is not null)
                 {

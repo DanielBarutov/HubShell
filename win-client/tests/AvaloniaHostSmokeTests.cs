@@ -260,6 +260,13 @@ public sealed class AvaloniaHostSmokeTests
         Assert.True(window.FindControl<Button>("CompactWidgetButton")!.IsVisible);
         Assert.False(window.FindControl<Grid>("ExpandedWidgetContainer")!.IsVisible);
         Assert.True(vm.IsActiveSessionVisible);
+
+        // The updater republishes access state when it polls the release policy.
+        vm.ApplyDeploymentBlock(false);
+        global::Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        Assert.Equal(68, window.Width);
+        Assert.True(window.FindControl<Button>("CompactWidgetButton")!.IsVisible);
+
         animate.Invoke(window, [false]);
         PumpAnimation();
         Assert.Equal(390, window.Width);

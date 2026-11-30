@@ -9,7 +9,8 @@ public sealed record WorkstationHeartbeatSnapshot(
     SessionSnapshot? SessionSnapshot = null,
     string WorkstationName = "",
     DateTimeOffset? ReservationStartsAt = null,
-    DateTimeOffset? ReservationEndsAt = null);
+    DateTimeOffset? ReservationEndsAt = null,
+    IReadOnlyList<TimeNotificationSnapshot>? TimeNotificationRules = null);
 
 
 public sealed record WorkstationReservationWindow(DateTimeOffset StartsAt, DateTimeOffset EndsAt)

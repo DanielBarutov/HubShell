@@ -58,7 +58,7 @@ class DeviceHeartbeatRequest(_message.Message):
     def __init__(self, device_id: _Optional[str] = ..., client_version: _Optional[str] = ..., capabilities: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class DeviceHeartbeatResponse(_message.Message):
-    __slots__ = ("device_id", "workstation_id", "workstation_name", "group_id", "theme", "manager_password_verifier", "lockdown_policy", "reservation_starts_at", "reservation_ends_at")
+    __slots__ = ("device_id", "workstation_id", "workstation_name", "group_id", "theme", "manager_password_verifier", "lockdown_policy", "reservation_starts_at", "reservation_ends_at", "time_notification_rules")
     DEVICE_ID_FIELD_NUMBER: _ClassVar[int]
     WORKSTATION_ID_FIELD_NUMBER: _ClassVar[int]
     WORKSTATION_NAME_FIELD_NUMBER: _ClassVar[int]
@@ -68,6 +68,7 @@ class DeviceHeartbeatResponse(_message.Message):
     LOCKDOWN_POLICY_FIELD_NUMBER: _ClassVar[int]
     RESERVATION_STARTS_AT_FIELD_NUMBER: _ClassVar[int]
     RESERVATION_ENDS_AT_FIELD_NUMBER: _ClassVar[int]
+    TIME_NOTIFICATION_RULES_FIELD_NUMBER: _ClassVar[int]
     device_id: str
     workstation_id: str
     workstation_name: str
@@ -77,7 +78,26 @@ class DeviceHeartbeatResponse(_message.Message):
     lockdown_policy: WorkstationLockdownPolicy
     reservation_starts_at: _timestamp_pb2.Timestamp
     reservation_ends_at: _timestamp_pb2.Timestamp
-    def __init__(self, device_id: _Optional[str] = ..., workstation_id: _Optional[str] = ..., workstation_name: _Optional[str] = ..., group_id: _Optional[str] = ..., theme: _Optional[str] = ..., manager_password_verifier: _Optional[str] = ..., lockdown_policy: _Optional[_Union[WorkstationLockdownPolicy, _Mapping]] = ..., reservation_starts_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., reservation_ends_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ...) -> None: ...
+    time_notification_rules: _containers.RepeatedCompositeFieldContainer[TimeNotificationRule]
+    def __init__(self, device_id: _Optional[str] = ..., workstation_id: _Optional[str] = ..., workstation_name: _Optional[str] = ..., group_id: _Optional[str] = ..., theme: _Optional[str] = ..., manager_password_verifier: _Optional[str] = ..., lockdown_policy: _Optional[_Union[WorkstationLockdownPolicy, _Mapping]] = ..., reservation_starts_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., reservation_ends_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., time_notification_rules: _Optional[_Iterable[_Union[TimeNotificationRule, _Mapping]]] = ...) -> None: ...
+
+class TimeNotificationRule(_message.Message):
+    __slots__ = ("id", "threshold_minutes", "message", "play_sound", "sound", "custom_sound_path", "show_system_notification")
+    ID_FIELD_NUMBER: _ClassVar[int]
+    THRESHOLD_MINUTES_FIELD_NUMBER: _ClassVar[int]
+    MESSAGE_FIELD_NUMBER: _ClassVar[int]
+    PLAY_SOUND_FIELD_NUMBER: _ClassVar[int]
+    SOUND_FIELD_NUMBER: _ClassVar[int]
+    CUSTOM_SOUND_PATH_FIELD_NUMBER: _ClassVar[int]
+    SHOW_SYSTEM_NOTIFICATION_FIELD_NUMBER: _ClassVar[int]
+    id: str
+    threshold_minutes: int
+    message: str
+    play_sound: bool
+    sound: str
+    custom_sound_path: str
+    show_system_notification: bool
+    def __init__(self, id: _Optional[str] = ..., threshold_minutes: _Optional[int] = ..., message: _Optional[str] = ..., play_sound: _Optional[bool] = ..., sound: _Optional[str] = ..., custom_sound_path: _Optional[str] = ..., show_system_notification: _Optional[bool] = ...) -> None: ...
 
 class DeviceCommandWatchRequest(_message.Message):
     __slots__ = ("device_id",)

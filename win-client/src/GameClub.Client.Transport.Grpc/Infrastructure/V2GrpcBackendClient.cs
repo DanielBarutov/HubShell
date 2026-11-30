@@ -212,7 +212,15 @@ public sealed partial class V2GrpcBackendClient :
             SessionSnapshot: null,
             WorkstationName: response.WorkstationName,
             ReservationStartsAt: response.ReservationStartsAt?.ToDateTimeOffset(),
-            ReservationEndsAt: response.ReservationEndsAt?.ToDateTimeOffset());
+            ReservationEndsAt: response.ReservationEndsAt?.ToDateTimeOffset(),
+            TimeNotificationRules: response.TimeNotificationRules.Select(rule => new TimeNotificationSnapshot(
+                rule.Id,
+                rule.ThresholdMinutes,
+                rule.Message,
+                rule.PlaySound,
+                rule.Sound,
+                string.IsNullOrEmpty(rule.CustomSoundPath) ? null : rule.CustomSoundPath,
+                rule.ShowSystemNotification)).ToArray());
     }
 
     public Task<EntryDecisionSnapshot> CheckEntryAsync(string workstationId, string? clientId, string? guestId, string deviceId, CancellationToken cancellationToken = default) => Unsupported<EntryDecisionSnapshot>();

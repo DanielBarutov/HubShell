@@ -35,5 +35,15 @@ public sealed class TimeNotificationDispatcher
         return accepted;
     }
 
+    public IReadOnlyList<TimeNotificationCandidate> DispatchDueRules(
+        IReadOnlyList<TimeNotificationSnapshot> rules, Guid sessionId, long remainingMinutes) =>
+        Dispatch(rules
+            .Where(rule => remainingMinutes <= rule.ThresholdMinutes)
+            .OrderByDescending(rule => rule.ThresholdMinutes)
+            .Select(rule => rule with { Id = $"v2:{sessionId}:{rule.Id}:{rule.ThresholdMinutes}" }));
+
+    public void PresentTest() => _presenter.Present(new TimeNotificationCandidate(
+        "test", 5, "Проверка уведомления: до окончания сессии 5 минут.", true, "standard", null, true));
+
     public void Reset() => _deduplicator.Reset();
 }

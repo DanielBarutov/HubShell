@@ -24,6 +24,8 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="../../../audio/1min.wav;../../../audio/5min.wav;../../../audio/30min.wav"
+                      LogicalName="TimeNotification.%(Filename)%(Extension)" />
     <AssemblyMetadata Include="HubShellReleaseId" Value="$(HubShellReleaseId)" />
     <AssemblyMetadata Include="GameClubEnvironment" Value="$(GameClubEnvironment)" />
     <AssemblyMetadata Include="GameClubGrpcAddress" Value="$(GameClubGrpcAddress)" />

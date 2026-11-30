@@ -35,9 +35,10 @@ from gameclub_backend.modules.clients.domain import Client
 from gameclub_backend.modules.eventing_v2.application.bonus_budget import BonusBudgetRequest
 from gameclub_backend.modules.eventing_v2.application.guest_access import V2GuestAccessService
 from gameclub_backend.modules.eventing_v2.application.login import V2OfflineLoginService
-from gameclub_backend.modules.reservations.application.ports import ReservationEntryLookup
 from gameclub_backend.modules.eventing_v2.application.transfer_commit import V2TransferCommitService
 from gameclub_backend.modules.eventing_v2.application.transfer_start import V2TransferStartService
+from gameclub_backend.modules.notifications.application.service import NotificationRuleService
+from gameclub_backend.modules.reservations.application.ports import ReservationEntryLookup
 from gameclub_backend.modules.sessions.application.v2_transfer import (
     V2TransferCheckpoint,
     V2TransferPreparationService,
@@ -719,11 +720,13 @@ class DeviceControlGrpcService(device_control_service_pb2_grpc.DeviceControlServ
         token_service: JwtTokenService | None,
         command_service: WorkstationCommandService | None = None,
         reservations: ReservationEntryLookup | None = None,
+        notifications: NotificationRuleService | None = None,
     ) -> None:
         self._service = service
         self._token_service = token_service
         self._command_service = command_service
         self._reservations = reservations
+        self._notifications = notifications
 
     async def GetHealth(
         self,
@@ -799,7 +802,25 @@ class DeviceControlGrpcService(device_control_service_pb2_grpc.DeviceControlServ
         except ApplicationError as error:
             await abort_application_error(context, error)
         policy = workstation.lockdown_policy
+        rules = (
+            await self._notifications.list()
+            if self._notifications is not None and "v2.time-notifications" in request.capabilities
+            else []
+        )
         return device_control_service_pb2.DeviceHeartbeatResponse(
+            time_notification_rules=[
+                device_control_service_pb2.TimeNotificationRule(
+                    id=str(rule.id),
+                    threshold_minutes=rule.threshold_minutes,
+                    message=rule.message,
+                    play_sound=rule.play_sound,
+                    sound=rule.sound.value,
+                    custom_sound_path=rule.custom_sound_path or "",
+                    show_system_notification=rule.show_system_notification,
+                )
+                for rule in rules
+                if rule.enabled
+            ],
             device_id=workstation.device_id,
             workstation_id=str(workstation.id),
             workstation_name=workstation.name,

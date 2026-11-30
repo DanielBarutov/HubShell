@@ -369,6 +369,13 @@
                                         ><TextBlock
                                                 Text="Перейти к рабочему столу"
                                             /></Button>
+                  <Button
+                                            Name="TestTimeNotificationButton"
+                                            Click="TestTimeNotification"
+                                            Content="Проверить уведомление и звук"
+                                            Background="Transparent"
+                                            Foreground="{DynamicResource SecondaryTextBrush}"
+                                        />
                 </StackPanel>
                 <Border
                                         Name="AccessFeedbackPanel"
