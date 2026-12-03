@@ -31,8 +31,9 @@ nginx в Compose. Встроенный nginx заменяет входящий `
 
 ## Запуск
 
+Выполняйте команды из корня клона.
+
 ```bash
-cd /home/daniel/HubShell
 cp .env.example .env
 docker compose -f compose.local.yml up -d --build
 docker compose -f compose.local.yml ps

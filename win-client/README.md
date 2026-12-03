@@ -15,10 +15,9 @@ V2 session decisions и minute debit выполняются локальным l
 
 Linux-first solution находится в `GameClub.Client.sln`; Windows Avalonia
 production solution — `GameClub.Client.Windows.sln`. После установки
-.NET SDK версии из [`../global.json`](../global.json) V2 host запускается так:
+.NET SDK версии из [`../global.json`](../global.json) выполните из корня клона:
 
 ```bash
-cd /home/daniel/HubShell
 dotnet restore win-client/GameClub.Client.sln --disable-parallel
 dotnet build win-client/GameClub.Client.sln --configuration Debug --no-restore
 dotnet test win-client/GameClub.Client.sln --configuration Debug --no-build
@@ -38,7 +37,6 @@ GAMECLUB_V2_DEV_LEDGER_PATH=/tmp/hubshell-v2-manual.json dotnet run --project wi
 Для локального integration-smoke сначала поднять только backend-контур:
 
 ```bash
-cd /home/daniel/HubShell
 docker compose -f compose.local.yml up -d --build
 docker compose -f compose.local.yml ps
 curl --fail --silent --show-error http://127.0.0.1:8100/health/ready
@@ -50,7 +48,6 @@ login/register и подписанный server snapshot. Для чистого 
 запускайте клиент с временным ledger:
 
 ```bash
-cd /home/daniel/HubShell
 GAMECLUB_V2_DEV_LEDGER_PATH=/tmp/hubshell-v2-manual.json \
   dotnet run --project win-client/src/GameClub.Client.Avalonia/GameClub.Client.Avalonia.csproj \
   --configuration Debug --runtime linux-x64
@@ -62,7 +59,6 @@ GAMECLUB_V2_DEV_LEDGER_PATH=/tmp/hubshell-v2-manual.json \
 строки:
 
 ```bash
-cd /home/daniel/HubShell
 GAMECLUB_CLIENT_LOG_PATH=/tmp/hubshell-client.log \
 GAMECLUB_V2_DEV_LEDGER_PATH=/tmp/hubshell-v2-manual.json \
   dotnet run --project win-client/src/GameClub.Client.Avalonia/GameClub.Client.Avalonia.csproj \
@@ -77,7 +73,6 @@ Linux не реализует DPAPI, tray, restart или kiosk-policy. Для W
 compile из Linux использовать:
 
 ```bash
-cd /home/daniel/HubShell
 dotnet publish win-client/src/GameClub.Client.Avalonia/GameClub.Client.Avalonia.csproj \
   --configuration Debug --runtime win-x64 --self-contained false
 ```
