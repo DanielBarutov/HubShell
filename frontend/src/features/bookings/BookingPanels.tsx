@@ -12,6 +12,7 @@ import {
 import { PanelHeader } from "../../shared/components/PanelHeader";
 import type { Client, Workstation } from "../../types";
 import { generateUUID } from "../../utils/uuid";
+import { reservationStatusLabels } from "./reservationStatus";
 
 export function BookingPanel({
   initialWorkstationId,
@@ -353,10 +354,7 @@ export function BookingEditPanel({
         <div className="detail-row flex items-center justify-between gap-3 rounded-lg border border-primary/15! bg-base-200/55! p-3 text-sm">
           <span>Статус</span>
           <strong>
-            {{
-              confirmed: "Активна", active: "Действует", completed: "Закончена",
-              cancelled: "Отменена", no_show: "Неявка",
-            }[reservation.status]}
+            {reservationStatusLabels.get(reservation.status) ?? "—"}
           </strong>
         </div>
         <label>

@@ -1,8 +1,15 @@
 from __future__ import annotations
 
+import dataclasses
 import uuid
+from collections.abc import Mapping
 
-from gameclub_backend.modules.workstations.domain import Workstation
+from gameclub_backend.application.errors import ApplicationError, ErrorCode
+from gameclub_backend.modules.workstations.domain import (
+    MapPosition,
+    Workstation,
+    validate_map_layout,
+)
 
 
 class InMemoryWorkstationRepository:
@@ -34,8 +41,22 @@ class InMemoryWorkstationRepository:
         return await self.list()
 
     async def save(self, workstation: Workstation) -> Workstation:
+        previous = self._items.get(workstation.id)
+        if previous is not None:
+            workstation = dataclasses.replace(workstation, map_position=previous.map_position)
         self._items[workstation.id] = workstation
         return workstation
+
+    async def save_map_positions(self, positions: Mapping[uuid.UUID, MapPosition]) -> None:
+        active = {item.id: item for item in self._items.values() if item.archived_at is None}
+        if positions.keys() - active.keys():
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Место больше недоступно")
+        final = (positions.get(item.id, item.map_position) for item in active.values())
+        validate_map_layout(position for position in final if position is not None)
+        for workstation_id, position in positions.items():
+            self._items[workstation_id] = dataclasses.replace(
+                active[workstation_id], map_position=position
+            )
 
     async def delete(self, workstation_id: uuid.UUID) -> None:
         self._items.pop(workstation_id, None)

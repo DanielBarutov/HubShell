@@ -41,3 +41,15 @@ export function cashMoney(cents: number): string {
 export function cashIdempotencyKey(prefix: string): string {
   return `${prefix}-${generateUUID()}`;
 }
+
+export function formatMinutes(value: number): string {
+  const minutes = Math.max(0, value);
+  const hours = Math.floor(minutes / 60);
+  const remainder = minutes % 60;
+  if (!hours) return `${remainder} мин`;
+  return remainder ? `${hours} ч ${remainder} мин` : `${hours} ч`;
+}
+
+export function formatClock(value: Date): string {
+  return value.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+}

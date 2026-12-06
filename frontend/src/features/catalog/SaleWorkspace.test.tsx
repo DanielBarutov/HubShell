@@ -414,6 +414,8 @@ describe("Окно продажи", () => {
       expect.stringMatching(/^sale-tariff-[0-9a-f-]{36}$/),
       [{ method: "cash", amount_cents: 400 }],
       "shift-1",
+      undefined,
+      "pc-main-01",
     );
   });
 

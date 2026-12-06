@@ -173,7 +173,7 @@ export function CashScheduleEditor({
         </label>
       </div>
       <div className="schedule-rules flex flex-col gap-3">
-        <div className="schedule-toggle flex items-center gap-3 rounded-lg border border-primary/15! bg-base-200/55! p-3 text-sm shadow-[inset_0_0_16px_rgba(49,217,120,0.04)]">
+        <div className="schedule-toggle flex items-center gap-3 rounded-lg border border-primary/15! bg-base-200/55! p-3 text-sm">
           <input
             className="toggle toggle-primary toggle-sm"
             id="cash-auto-open"
@@ -194,7 +194,7 @@ export function CashScheduleEditor({
             className="schedule-time-picker ml-auto"
           />
         </div>
-        <div className="schedule-toggle flex items-center gap-3 rounded-lg border border-primary/15! bg-base-200/55! p-3 text-sm shadow-[inset_0_0_16px_rgba(49,217,120,0.04)]">
+        <div className="schedule-toggle flex items-center gap-3 rounded-lg border border-primary/15! bg-base-200/55! p-3 text-sm">
           <input
             className="toggle toggle-primary toggle-sm"
             id="cash-auto-close"
@@ -283,13 +283,6 @@ export function CashView({
       <>
         <div
           className="relative mb-3 flex flex-wrap items-end justify-between gap-3 overflow-hidden border-b border-primary/15! bg-base-100/25! p-3"
-          style={{
-            backgroundImage:
-              "linear-gradient(90deg, rgba(7,24,27,.44), rgba(7,24,27,.06)), url(/neon-club-room.png)",
-            backgroundPosition: "center 46%",
-            backgroundSize: "cover",
-            backgroundRepeat: "no-repeat",
-          }}
         >
           <div className="relative z-10 flex items-start gap-3">
             <div className="grid h-12 w-12 shrink-0 place-items-center rounded-xl border border-primary/40! bg-primary/10! text-primary!">
@@ -312,13 +305,6 @@ export function CashView({
         </div>
         <section
           className="card relative mb-3 gap-2 overflow-hidden border-primary/45! bg-base-100/85! p-3 text-base-content! shadow-[0_14px_38px_rgba(0,0,0,0.2)] backdrop-blur-md"
-          style={{
-            backgroundImage:
-              "linear-gradient(90deg, rgba(3,25,27,.96) 0%, rgba(3,25,27,.88) 48%, rgba(3,25,27,.58)), url(/neon-club-room.png)",
-            backgroundPosition: "center",
-            backgroundSize: "cover",
-            backgroundRepeat: "no-repeat",
-          }}
         >
           <div className="relative z-10 flex flex-wrap items-start justify-between gap-2">
             <div className="flex items-center gap-3">
@@ -435,7 +421,7 @@ export function CashView({
               <Plus size={14} /> Добавить кассу
             </button>
           </div>
-          <div className="mt-2 rounded-lg border border-primary/15! bg-base-200/55! p-3 text-sm text-base-content/65! shadow-[inset_0_0_16px_rgba(49,217,120,0.04)]">
+          <div className="mt-2 rounded-lg border border-primary/15! bg-base-200/55! p-3 text-sm text-base-content/65!">
             Авторасписаний пока нет. Ручное управление сменой уже доступно выше.
           </div>
         </section>
@@ -488,14 +474,7 @@ export function CashView({
       </div>
       {openShift ? (
         <div
-          className="card relative mb-4 gap-3 overflow-hidden border border-primary/35! bg-base-100/85! p-4 text-base-content! shadow-[0_14px_38px_rgba(0,0,0,0.2),0_0_28px_rgba(49,217,120,0.14)] backdrop-blur-md"
-          style={{
-            backgroundImage:
-              "linear-gradient(90deg, rgba(3,25,27,.96) 0%, rgba(3,25,27,.88) 48%, rgba(3,25,27,.58)), url(/neon-club-room.png)",
-            backgroundPosition: "center",
-            backgroundSize: "cover",
-            backgroundRepeat: "no-repeat",
-          }}
+          className="card relative mb-4 gap-3 overflow-hidden border border-primary/35! bg-base-100/85! p-4 text-base-content! shadow-[0_14px_38px_rgba(0,0,0,0.2)] backdrop-blur-md"
         >
           <div className="card-heading relative z-10 flex items-start justify-between gap-3">
             <div className="flex items-center gap-3">
@@ -516,7 +495,7 @@ export function CashView({
             </span>
           </div>
           <div className="cash-summary-grid relative z-10 grid grid-cols-1 gap-3 md:grid-cols-3">
-            <div className="card min-h-20 gap-2 border border-primary/25! bg-base-100/85! p-3 text-base-content! shadow-[0_14px_38px_rgba(0,0,0,0.2),0_0_24px_rgba(49,217,120,0.12)] backdrop-blur-md">
+            <div className="card min-h-20 gap-2 border border-primary/25! bg-base-100/85! p-3 text-base-content! shadow-[0_14px_38px_rgba(0,0,0,0.2)] backdrop-blur-md">
               <div className="flex items-center gap-2">
                 <span className="grid h-8 w-8 place-items-center rounded-lg bg-primary/10 text-primary!">
                   <Banknote size={16} />
@@ -529,7 +508,7 @@ export function CashView({
                 {cashMoney(openShift.opening_balance_cents)}
               </div>
             </div>
-            <div className="card min-h-20 gap-2 border border-primary/25! bg-base-100/85! p-3 text-base-content! shadow-[0_14px_38px_rgba(0,0,0,0.2),0_0_24px_rgba(49,217,120,0.12)] backdrop-blur-md">
+            <div className="card min-h-20 gap-2 border border-primary/25! bg-base-100/85! p-3 text-base-content! shadow-[0_14px_38px_rgba(0,0,0,0.2)] backdrop-blur-md">
               <div className="flex items-center gap-2">
                 <span className="grid h-8 w-8 place-items-center rounded-lg bg-primary/10 text-primary!">
                   <Banknote size={16} />
@@ -542,7 +521,7 @@ export function CashView({
                 {cashMoney(openShift.expected_close_cents)}
               </div>
             </div>
-            <div className="card min-h-20 gap-2 border border-primary/25! bg-base-100/85! p-3 text-base-content! shadow-[0_14px_38px_rgba(0,0,0,0.2),0_0_24px_rgba(49,217,120,0.12)] backdrop-blur-md">
+            <div className="card min-h-20 gap-2 border border-primary/25! bg-base-100/85! p-3 text-base-content! shadow-[0_14px_38px_rgba(0,0,0,0.2)] backdrop-blur-md">
               <div className="flex items-center gap-2">
                 <span className="grid h-8 w-8 place-items-center rounded-lg bg-primary/10 text-primary!">
                   <Banknote size={16} />
@@ -570,7 +549,7 @@ export function CashView({
               Закрыть смену
             </button>
           </div>
-          <div className="operation-section relative z-10 rounded-lg border border-primary/15! bg-base-100/25! p-3 shadow-[inset_0_0_16px_rgba(49,217,120,0.04)]">
+          <div className="operation-section relative z-10 rounded-lg border border-primary/15! bg-base-100/25! p-3">
             <div className="operation-heading mb-2 flex items-center justify-between gap-3">
               <h3>Последние движения</h3>
               <span>{cashMovements.length}</span>
@@ -639,7 +618,7 @@ export function CashView({
           </div>
         </div>
       ) : (
-        <div className="card mb-4 gap-3 border border-primary/25! bg-base-100/85! p-4 text-base-content! shadow-[0_14px_38px_rgba(0,0,0,0.2),0_0_24px_rgba(49,217,120,0.12)] backdrop-blur-md">
+        <div className="card mb-4 gap-3 border border-primary/25! bg-base-100/85! p-4 text-base-content! shadow-[0_14px_38px_rgba(0,0,0,0.2)] backdrop-blur-md">
           <div className="flex min-h-40 flex-col items-center justify-center gap-3 text-center p-4 text-sm text-base-content!">
             <Banknote size={38} />
             <strong>Открытой смены нет</strong>
@@ -649,7 +628,7 @@ export function CashView({
           </div>
         </div>
       )}
-      <div className="card mb-4 gap-3 border border-primary/25! bg-base-100/85! p-4 text-base-content! shadow-[0_14px_38px_rgba(0,0,0,0.2),0_0_24px_rgba(49,217,120,0.1)] backdrop-blur-md">
+      <div className="card mb-4 gap-3 border border-primary/25! bg-base-100/85! p-4 text-base-content! shadow-[0_14px_38px_rgba(0,0,0,0.2)] backdrop-blur-md">
         <div className="card-heading flex items-start justify-between gap-3">
           <div>
             <h3 className="font-semibold">Автоматизация смен</h3>
@@ -690,7 +669,7 @@ export function CashView({
           </div>
         )}
       </div>
-      <div className="card gap-3 border border-primary/25! bg-base-100/85! p-4 text-base-content! shadow-[0_14px_38px_rgba(0,0,0,0.2),0_0_24px_rgba(49,217,120,0.1)] backdrop-blur-md">
+      <div className="card gap-3 border border-primary/25! bg-base-100/85! p-4 text-base-content! shadow-[0_14px_38px_rgba(0,0,0,0.2)] backdrop-blur-md">
         <div className="card-heading flex items-start justify-between gap-3">
           <div>
             <h3 className="font-semibold">История смен</h3>

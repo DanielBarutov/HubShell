@@ -17,7 +17,7 @@ export function LoginScreen() {
 
   return (
     <div className="login-shell grid min-h-screen place-items-center bg-base-100! p-6 text-base-content!">
-      <form className="login-card card flex w-full max-w-md flex-col gap-4 border border-primary/25! bg-base-100/85! p-8 text-base-content! shadow-[0_14px_38px_rgba(0,0,0,0.2),0_0_24px_rgba(49,217,120,0.12)] backdrop-blur-md" onSubmit={submit}>
+      <form className="login-card card flex w-full max-w-md flex-col gap-4 border border-primary/25! bg-base-100/85! p-8 text-base-content! shadow-[0_14px_38px_rgba(0,0,0,0.2)] backdrop-blur-md" onSubmit={submit}>
         <div className="brand login-brand flex items-center gap-2 text-lg font-extrabold"><div className="brand-mark grid h-8 w-8 place-items-center rounded-lg bg-primary! text-primary-content!"><Command size={19} strokeWidth={2.6} /></div><span>HUBSHELL</span><span className="brand-dot text-primary!">·</span></div>
         <p className="mb-1 text-sm text-base-content/65! text-xs uppercase tracking-widest text-primary!">Операторский доступ</p>
         <h1 className="text-2xl font-bold">Вход в клуб</h1>

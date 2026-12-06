@@ -1,3 +1,4 @@
+import { RightPanel } from "../shared/components/RightPanel";
 import { useAppDispatch, useAppSelector } from "./hooks";
 import { useReduxApi } from "./reduxApi";
 import { LIVE_MODE } from "./config";
@@ -44,8 +45,8 @@ export function PanelHost() {
   if (!ui.panel) return null;
 
   return <>
-    {ui.panel !== "sale" && <div className="panel-overlay fixed inset-0 z-40 bg-black/50" aria-hidden="true" onClick={close} />}
-    {ui.panel !== "sale" && <aside className="right-panel open fixed inset-y-0 right-0 z-50 w-full max-w-md overflow-y-auto border-l border-primary/30! bg-base-100/95! text-base-content! shadow-[0_0_32px_rgba(49,217,120,0.12),-14px_0_38px_rgba(0,0,0,0.25)] backdrop-blur-xl" role="dialog" aria-modal aria-label="Контекстная панель">
+    {ui.panel !== "sale" && (
+      <RightPanel key={ui.panel} label="Контекстная панель" onClose={close}>
       <div className="[&_.booking-form>label]:flex [&_.booking-form>label]:flex-col [&_.booking-form>label]:gap-1 [&_.booking-form>label]:text-sm [&_.form-grid-two>label]:flex [&_.form-grid-two>label]:flex-col [&_.form-grid-two>label]:gap-1 [&_.form-grid-two>label]:text-sm [&_.schedule-fields>label]:flex [&_.schedule-fields>label]:flex-col [&_.schedule-fields>label]:gap-1 [&_.schedule-fields>label]:text-sm [&_.schedule-toggle>label]:flex [&_.schedule-toggle>label]:flex-col [&_.schedule-toggle>label]:gap-0.5 [&_.schedule-toggle>label]:text-sm [&_.amount-field]:flex [&_.amount-field]:flex-col [&_.amount-field]:gap-1 [&_.amount-field]:text-sm [&_.client-result]:border-primary/20! [&_.client-result]:bg-base-200/70! [&_.detail-row]:border [&_.detail-row]:border-primary/15! [&_.detail-row]:bg-base-200/70! [&_.guest-mode-card]:border-primary/20! [&_.guest-mode-card]:bg-base-200/70! [&_.search-hint]:border-primary/20! [&_.search-hint]:bg-base-200/70!">
       {ui.panel === "pc" && selectedPc && <PcPanel pc={selectedPc} client={selectedPcClient ?? undefined} onClose={close} onEdit={() => dispatch(openWorkstationEditor())} onBook={() => dispatch(openBooking(selectedPc.id))} onDeposit={openClientDeposit} onOpenSale={() => dispatch(openSale({ pcId: selectedPc.id, clientId: selectedPc.clientId }))} onSessionChanged={refresh} api={LIVE_MODE ? api : undefined} />}
       {ui.panel === "client" && selectedClient && <ClientPanel key={selectedClient.id} client={selectedClient} clientGroups={workspace.clientGroups} tariffs={workspace.tariffs} api={LIVE_MODE ? api : undefined} onClose={close} onSaved={refresh} onDeposit={() => openClientDeposit()} onBonusDeposit={() => openClientDeposit(selectedClient, true)} />}
@@ -67,7 +68,8 @@ export function PanelHost() {
       {ui.panel === "cash-movement" && LIVE_MODE && ui.selectedCashShift && <CashMovementPanel api={api} shift={ui.selectedCashShift} onClose={close} onSaved={refresh} />}
       {ui.panel === "cash-close" && LIVE_MODE && ui.selectedCashShift && <CashClosePanel api={api} shift={ui.selectedCashShift} onClose={close} onSaved={refresh} />}
       </div>
-    </aside>}
+      </RightPanel>
+    )}
     {ui.panel === "sale" && <SaleWorkspace api={LIVE_MODE ? api : undefined} pc={selectedPc} initialClient={selectedClient} initialProduct={ui.saleInitialProduct} initialTab={ui.saleInitialTab} reservation={ui.saleReservation ?? undefined} clients={workspace.clients} cashShifts={workspace.cashShifts} tariffs={workspace.tariffs} products={workspace.products} categories={workspace.productCategories} onClose={close} onSaved={refresh} />}
   </>;
 }

@@ -3,8 +3,9 @@ from __future__ import annotations
 import datetime
 import typing
 import uuid
+from collections.abc import Mapping
 
-from gameclub_backend.modules.workstations.domain import Workstation, WorkstationGroup
+from gameclub_backend.modules.workstations.domain import MapPosition, Workstation, WorkstationGroup
 from gameclub_backend.modules.workstations.domain_commands import WorkstationCommand
 from gameclub_backend.modules.workstations.domain_relay import RelaySettings
 
@@ -57,6 +58,9 @@ class WorkstationRepository(typing.Protocol):
 
     async def save(self, workstation: Workstation) -> Workstation:
         """Persist a workstation."""
+
+    async def save_map_positions(self, positions: Mapping[uuid.UUID, MapPosition]) -> None:
+        """Validate and atomically update coordinates of active places."""
 
     async def delete(self, workstation_id: uuid.UUID) -> None:
         """Delete a workstation from active configuration."""

@@ -9,7 +9,7 @@ export function Segmented({
 }) {
   return (
     <div
-      className="segmented join rounded-xl border border-primary/20! bg-base-100/55! p-0.5 shadow-[inset_0_0_16px_rgba(49,217,120,0.04)]"
+      className="segmented join rounded-xl border border-primary/20! bg-base-100/55! p-0.5"
       role="tablist"
       aria-label="Фильтр зоны"
     >

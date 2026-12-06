@@ -102,6 +102,30 @@ class WorkstationGroup:
             raise ValueError("Per-minute price cannot be negative")
 
 
+MAP_COORDINATE_MAX = 4096
+MAP_SEAT_UNITS = 3
+
+
+@dataclasses.dataclass(frozen=True)
+class MapPosition:
+    x: int
+    y: int
+
+    def __post_init__(self) -> None:
+        if not (0 <= self.x <= MAP_COORDINATE_MAX and 0 <= self.y <= MAP_COORDINATE_MAX):
+            raise ValueError("Map position is out of bounds")
+
+
+def validate_map_layout(positions: typing.Iterable[MapPosition]) -> None:
+    occupied: set[tuple[int, int]] = set()
+    for position in positions:
+        for x in range(position.x, position.x + MAP_SEAT_UNITS):
+            for y in range(position.y, position.y + MAP_SEAT_UNITS):
+                if (x, y) in occupied:
+                    raise ValueError("Места на карте не должны перекрываться")
+                occupied.add((x, y))
+
+
 @dataclasses.dataclass(frozen=True)
 class Workstation:
     id: uuid.UUID
@@ -124,6 +148,7 @@ class Workstation:
 
     equipment_type: EquipmentType = EquipmentType.PC
     relay_settings: RelaySettings | None = None
+    map_position: MapPosition | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "equipment_type", EquipmentType(self.equipment_type))

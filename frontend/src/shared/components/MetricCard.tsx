@@ -198,7 +198,7 @@ export function MetricDecoration({
       <div className="relative h-16 w-20 opacity-75" aria-hidden="true">
         <i className="absolute bottom-1 left-1 h-7 w-12 rounded-[50%] border-2 border-primary/45 bg-primary/10" />
         <i className="absolute bottom-4 left-3 h-7 w-12 rounded-[50%] border-2 border-primary/60 bg-primary/15" />
-        <i className="absolute bottom-7 left-5 h-7 w-12 rounded-[50%] border-2 border-primary/75 bg-primary/20 shadow-[0_0_18px_rgba(168,255,77,0.25)]" />
+        <i className="absolute bottom-7 left-5 h-7 w-12 rounded-[50%] border-2 border-primary/75 bg-primary/20" />
       </div>
     );
   if (title.includes("сессии"))
@@ -213,7 +213,7 @@ export function MetricDecoration({
   if (title.includes("Брони"))
     return (
       <div
-        className="relative h-16 w-20 rounded-xl border-2 border-primary/35 bg-primary/10 opacity-70 shadow-[0_0_18px_rgba(168,255,77,0.16)]"
+        className="relative h-16 w-20 rounded-xl border-2 border-primary/35 bg-primary/10 opacity-70"
         aria-hidden="true"
       >
         <div className="absolute inset-x-3 top-4 grid grid-cols-3 gap-1">
@@ -231,7 +231,7 @@ export function MetricDecoration({
         className="relative h-14 w-20 -skew-y-6 opacity-70"
         aria-hidden="true"
       >
-        <div className="absolute inset-0 rounded-xl border-2 border-primary/45 bg-primary/10 shadow-[0_0_18px_rgba(168,255,77,0.18)]" />
+        <div className="absolute inset-0 rounded-xl border-2 border-primary/45 bg-primary/10" />
         <div className="absolute inset-2 rounded-lg border border-primary/30" />
         <i className="absolute bottom-4 left-3 h-1.5 w-8 rounded-full bg-primary/50" />
       </div>
@@ -268,7 +268,7 @@ export function MetricCard({
       : delta;
   return (
     <div
-      className={`card group relative ${dense ? "h-36 min-h-0! gap-1 p-2.5" : "min-h-36 gap-1.5 p-3"} z-0 overflow-visible border border-primary/25! bg-base-200/70! text-base-content! shadow-[0_14px_38px_rgba(0,0,0,0.2),0_0_24px_rgba(49,217,120,0.16)] backdrop-blur-md hover:z-50 focus-within:z-50`}
+      className={`card group relative ${dense ? "h-36 min-h-0! gap-1 p-2.5" : "min-h-36 gap-1.5 p-3"} z-0 overflow-visible border border-primary/25! bg-base-200/70! text-base-content! shadow-[0_14px_38px_rgba(0,0,0,0.2)] backdrop-blur-md hover:z-50 focus-within:z-50`}
       data-state={state}
     >
       <div

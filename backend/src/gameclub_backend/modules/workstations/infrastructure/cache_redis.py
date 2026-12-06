@@ -1,3 +1,4 @@
+import dataclasses
 import datetime
 import json
 import typing
@@ -7,6 +8,7 @@ import redis.asyncio as redis_asyncio
 
 from gameclub_backend.domain.equipment import EquipmentType
 from gameclub_backend.modules.workstations.domain import (
+    MapPosition,
     Workstation,
     WorkstationSessionMode,
     WorkstationStatus,
@@ -17,7 +19,7 @@ RedisProvider = typing.Callable[[], redis_asyncio.Redis | None]
 
 
 class RedisWorkstationSnapshotCache:
-    _key = "gameclub:workstations:snapshot:v4"
+    _key = "gameclub:workstations:snapshot:v5"
 
     def __init__(self, redis_provider: RedisProvider) -> None:
         self._redis_provider = redis_provider
@@ -71,6 +73,9 @@ class RedisWorkstationSnapshotCache:
             "name": workstation.name,
             "group_id": workstation.group_id,
             "position": workstation.position,
+            "map_position": dataclasses.asdict(workstation.map_position)
+            if workstation.map_position
+            else None,
             "status": workstation.status.value,
             "last_seen_at": (
                 workstation.last_seen_at.isoformat() if workstation.last_seen_at else None
@@ -116,6 +121,9 @@ class RedisWorkstationSnapshotCache:
             name=str(payload["name"]),
             group_id=payload.get("group_id"),
             position=payload.get("position"),
+            map_position=MapPosition(**payload["map_position"])
+            if payload.get("map_position")
+            else None,
             status=WorkstationStatus(str(payload["status"])),
             last_seen_at=parse_datetime(payload.get("last_seen_at")),
             client_version=payload.get("client_version"),

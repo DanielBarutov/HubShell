@@ -108,13 +108,13 @@ export function DepositPanel({
     && activeTargets.length > 1
     && !depositTarget;
   const amountInput = useRef<HTMLInputElement>(null);
-  const selectedClientId = result?.id;
+  const selectedInitialClient = initialClient != null && result?.id === initialClient.id;
   useEffect(() => {
-    if (selectedClientId && !bonusOnly) {
+    if (selectedInitialClient && !bonusOnly) {
       amountInput.current?.focus();
       amountInput.current?.select();
     }
-  }, [selectedClientId, bonusOnly]);
+  }, [selectedInitialClient, bonusOnly]);
 
   const recipientChanged = !depositTarget && Boolean(initialClient && result && result.id !== initialClient.id);
 
@@ -291,12 +291,11 @@ export function DepositPanel({
     <PanelHeader title={bonusOnly ? "Корректировка бонусов" : "Пополнение депозита"} subtitle="Баланс клиента" onClose={onClose} />
     <section className="deposit-step flex flex-col gap-3">
       <h2>{requiresTargetSelection ? "Выберите игровое место" : depositTarget ? "Пополнение игрового счёта" : "Найдите клиента"}</h2>
-      <p>{requiresTargetSelection
-        ? "У клиента открыто несколько игр. Выберите компьютер для зачисления."
-        : depositTarget
-          ? "Зачислим средства на баланс выбранного клиента."
-          : "Введите имя или номер телефона."}</p>
-      <div className="search-box panel-search input input-sm flex items-center gap-2 border-primary/20! bg-base-200/55! shadow-[inset_0_0_16px_rgba(49,217,120,0.04)]"><Search size={17} /><input className="grow input input-sm" aria-label="Ник или номер телефона" autoFocus={!initialClient && !depositTarget} value={query} disabled={Boolean(depositTarget || pendingBonusAdjustment || pendingDeposit)} onChange={(event) => { setQuery(event.target.value); setRecipientChangeConfirmed(false); }} placeholder="Ник или номер телефона" /></div>
+      {requiresTargetSelection && <p>У клиента открыто несколько игр. Выберите компьютер для зачисления.</p>}
+      <label className="search-field input input-sm w-full border-base-300 bg-base-200">
+        <Search size={16} aria-hidden="true" />
+        <input aria-label="Ник или номер телефона" autoFocus={!initialClient && !depositTarget} value={query} disabled={Boolean(depositTarget || pendingBonusAdjustment || pendingDeposit)} onChange={(event) => { setQuery(event.target.value); setRecipientChangeConfirmed(false); }} placeholder="Ник или номер телефона" />
+      </label>
       {ready && result && <div className="client-result flex items-center gap-3 rounded-lg border border-primary/20! bg-base-200/55! p-3"><div className="client-avatar grid h-9 w-9 shrink-0 place-items-center rounded-full bg-primary! text-sm font-bold text-primary-content!">{result.nickname.slice(0, 2).toUpperCase()}</div><div><strong>{result.nickname}</strong><span>{formatRussianPhone(result.phone)}</span></div></div>}
       {ready && !result && <div className="empty-result rounded-lg border border-primary/20! bg-base-200/55! p-3 text-sm text-base-content/60!" role="status" aria-live="polite">{searchError || "Клиент не найден"}</div>}
     </section>

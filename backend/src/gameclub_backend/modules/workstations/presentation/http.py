@@ -15,6 +15,8 @@ from gameclub_backend.modules.workstations.application.commands import (
 )
 from gameclub_backend.modules.workstations.application.service import WorkstationService
 from gameclub_backend.modules.workstations.domain import (
+    MAP_COORDINATE_MAX,
+    MapPosition,
     Workstation,
     WorkstationSessionMode,
     WorkstationStatus,
@@ -59,6 +61,25 @@ class UpdateWorkstationRequest(BaseModel):
     group_id: str | None = Field(default=None, max_length=128)
     position: int | None = Field(default=None, ge=0)
     mac_address: str | None = Field(default=None, max_length=32)
+
+
+class MapPositionBody(BaseModel):
+    x: int = Field(ge=0, le=MAP_COORDINATE_MAX, strict=True)
+    y: int = Field(ge=0, le=MAP_COORDINATE_MAX, strict=True)
+
+
+class MapPositionUpdate(MapPositionBody):
+    workstation_id: uuid.UUID
+
+
+class MapLayoutRequest(BaseModel):
+    positions: list[MapPositionUpdate] = Field(min_length=1, max_length=1000)
+
+    @model_validator(mode="after")
+    def unique_places(self) -> "MapLayoutRequest":
+        if len({item.workstation_id for item in self.positions}) != len(self.positions):
+            raise ValueError("Место повторяется в схеме")
+        return self
 
 
 class HeartbeatRequest(BaseModel):
@@ -116,6 +137,7 @@ class WorkstationResponse(BaseModel):
     name: str
     group_id: str | None
     position: int | None
+    map_position: MapPositionBody | None = None
     status: WorkstationStatus
     last_seen_at: str | None
     client_version: str | None
@@ -156,6 +178,9 @@ class WorkstationResponse(BaseModel):
             name=workstation.name,
             group_id=workstation.group_id,
             position=workstation.position,
+            map_position=MapPositionBody(x=workstation.map_position.x, y=workstation.map_position.y)
+            if workstation.map_position
+            else None,
             status=workstation.status,
             last_seen_at=workstation.last_seen_at.isoformat() if workstation.last_seen_at else None,
             client_version=workstation.client_version,
@@ -254,6 +279,13 @@ def create_router(
         del principal
         workstation = await service.disable(workstation_id, body.reason)
         return WorkstationResponse.from_domain(workstation)
+
+    @router.put("/map-layout", status_code=status.HTTP_204_NO_CONTENT)
+    async def save_map_layout(body: MapLayoutRequest, principal: Operator) -> None:
+        del principal
+        await service.save_map_positions(
+            {item.workstation_id: MapPosition(item.x, item.y) for item in body.positions}
+        )
 
     @router.put("/{workstation_id}", response_model=WorkstationResponse)
     async def update_workstation(

@@ -2,31 +2,7 @@ import { useEffect, useState } from "react";
 import { ApiError, GameClubApi } from "../../api";
 import type { BackendClientGroup, BackendNotificationRule } from "../../api";
 
-export function SettingsResourceEditors({
-  api,
-  clientGroups,
-  notificationRules,
-  onSaved,
-}: {
-  api?: GameClubApi;
-  clientGroups: BackendClientGroup[];
-  notificationRules: BackendNotificationRule[];
-  onSaved: () => void;
-}) {
-  if (!api) return null;
-  return (
-    <div className="settings-resource-editors grid grid-cols-1 gap-4 lg:grid-cols-2">
-      <ClientGroupEditor api={api} groups={clientGroups} onSaved={onSaved} />
-      <NotificationRuleEditor
-        api={api}
-        rules={notificationRules}
-        onSaved={onSaved}
-      />
-    </div>
-  );
-}
-
-function ClientGroupEditor({
+export function ClientGroupEditor({
   api,
   groups,
   onSaved,
@@ -101,7 +77,7 @@ function ClientGroupEditor({
   };
 
   return (
-    <section className="card gap-4 border border-primary/25! bg-base-100/85! p-4 text-base-content! shadow-[0_14px_38px_rgba(0,0,0,0.2),0_0_24px_rgba(49,217,120,0.12)] backdrop-blur-md">
+    <section className="card gap-4 border border-primary/25! bg-base-100/85! p-4 text-base-content! shadow-[0_14px_38px_rgba(0,0,0,0.2)] backdrop-blur-md">
       <div className="card-heading flex items-start justify-between gap-3">
         <div>
           <h3 className="text-base font-semibold">Редактор групп клиентов</h3>
@@ -188,7 +164,7 @@ function ClientGroupEditor({
             Разрешить отрицательный баланс
           </label>
         </div>
-        <div className="settings-toggle-list flex flex-col gap-2 rounded-lg border border-primary/15! bg-base-200/55! p-3 shadow-[inset_0_0_16px_rgba(49,217,120,0.04)]">
+        <div className="settings-toggle-list flex flex-col gap-2 rounded-lg border border-primary/15! bg-base-200/55! p-3">
           <label className="flex cursor-pointer items-center gap-3 text-sm">
             <input
               className="toggle toggle-primary toggle-sm"
@@ -231,7 +207,7 @@ function ClientGroupEditor({
   );
 }
 
-function NotificationRuleEditor({
+export function NotificationRuleEditor({
   api,
   rules,
   onSaved,
@@ -328,7 +304,7 @@ function NotificationRuleEditor({
   };
 
   return (
-    <section className="card gap-4 border border-primary/25! bg-base-100/85! p-4 text-base-content! shadow-[0_14px_38px_rgba(0,0,0,0.2),0_0_24px_rgba(49,217,120,0.12)] backdrop-blur-md">
+    <section className="card gap-4 border border-primary/25! bg-base-100/85! p-4 text-base-content! shadow-[0_14px_38px_rgba(0,0,0,0.2)] backdrop-blur-md">
       <div className="card-heading flex items-start justify-between gap-3">
         <div>
           <h3 className="text-base font-semibold">Редактор уведомлений</h3>
@@ -433,7 +409,7 @@ function NotificationRuleEditor({
             onChange={(event) => setMessage(event.target.value)}
           />
         </label>
-        <div className="settings-toggle-list flex flex-col gap-2 rounded-lg border border-primary/15! bg-base-200/55! p-3 shadow-[inset_0_0_16px_rgba(49,217,120,0.04)]">
+        <div className="settings-toggle-list flex flex-col gap-2 rounded-lg border border-primary/15! bg-base-200/55! p-3">
           <label className="flex cursor-pointer items-center gap-3 text-sm">
             <input
               className="toggle toggle-primary toggle-sm"

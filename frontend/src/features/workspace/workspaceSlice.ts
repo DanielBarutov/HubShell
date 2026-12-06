@@ -19,6 +19,7 @@ import type {
   BackendTariff,
   BackendWorkstationGroup,
   Reservation,
+  WorkstationMapChange,
 } from "../../api";
 import type { Client, Workstation } from "../../types";
 import type { RootState } from "../../app/store";
@@ -55,7 +56,7 @@ export type WorkspaceState = {
 type WorkspaceSnapshot = Omit<WorkspaceState, "loading" | "error" | "lastUpdatedAt" | "refreshRequestId" | "bookingRequestId" | "bookingReservations" | "bookingLoading" | "bookingError">;
 
 const initialState: WorkspaceState = {
-  workstations: LIVE_MODE ? [] : demoWorkstations,
+  workstations: LIVE_MODE ? [] : demoWorkstations.map((pc, index) => ({ ...pc, position: index + 1 })),
   groups: [],
   clients: LIVE_MODE ? [] : demoClients,
   reservations: [],
@@ -172,22 +173,11 @@ export const refreshBookings = createAsyncThunk<
   },
 );
 
-export const persistWorkstationPositions = createAsyncThunk<void, Array<{ workstationId: string; position: number }>, { rejectValue: string }>(
+export const persistWorkstationPositions = createAsyncThunk<void, WorkstationMapChange[], { rejectValue: string }>(
   "workspace/persistWorkstationPositions",
-  async (changes, { getState, rejectWithValue }) => {
-    const current = (getState() as RootState).workspace.workstations;
-    const byId = new Map(current.map((workstation) => [workstation.id, workstation]));
+  async (changes, { rejectWithValue }) => {
     try {
-      await Promise.all(changes.filter((change) => byId.has(change.workstationId) && Number.isInteger(change.position) && change.position > 0).map((change) => {
-        const workstation = byId.get(change.workstationId);
-        if (!workstation) return Promise.resolve();
-        return api.updateWorkstation(workstation.id, {
-          name: workstation.name,
-          mac_address: workstation.macAddress ?? null,
-          group_id: workstation.groupId ?? null,
-          position: change.position,
-        });
-      }));
+      await api.saveWorkstationMap(changes);
     } catch (error) {
       return rejectWithValue(error instanceof ApiError ? error.message : "Не удалось сохранить расстановку мест");
     }
@@ -225,6 +215,13 @@ const workspaceSlice = createSlice({
       state.lastUpdatedAt = null;
       state.refreshRequestId = null;
       state.bookingRequestId = null;
+    },
+    applyWorkstationPositions(state, action: { payload: WorkstationMapChange[] }) {
+      const positions = new Map(action.payload.map(({ workstationId, x, y }) => [workstationId, { x, y }]));
+      for (const pc of state.workstations) {
+        const position = positions.get(pc.id);
+        if (position) pc.mapPosition = position;
+      }
     },
     replaceWorkstations(state, action: { payload: Workstation[] }) {
       state.workstations = action.payload;
@@ -286,6 +283,6 @@ const workspaceSlice = createSlice({
   },
 });
 
-export const { clearWorkspace, replaceWorkstations } = workspaceSlice.actions;
+export const { applyWorkstationPositions, clearWorkspace, replaceWorkstations } = workspaceSlice.actions;
 export const selectWorkspace = (state: RootState) => state.workspace;
 export default workspaceSlice.reducer;
