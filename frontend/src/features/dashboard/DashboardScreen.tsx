@@ -121,13 +121,6 @@ function DemoAnalytics() {
     <>
       <div
         className="relative mb-2 min-h-36 overflow-hidden rounded-2xl border border-primary/15! bg-base-100/20! p-5"
-        style={{
-          backgroundImage:
-            "linear-gradient(90deg, rgba(4,18,20,.44), rgba(4,18,20,.06) 58%, rgba(4,18,20,.02)), url(/neon-club-room.png)",
-          backgroundPosition: "center 42%",
-          backgroundSize: "cover",
-          backgroundRepeat: "no-repeat",
-        }}
       >
         <div className="relative z-10">
           <h1 className="text-2xl font-bold tracking-tight">Отчёты</h1>
@@ -136,7 +129,7 @@ function DemoAnalytics() {
           </p>
         </div>
         <div className="relative z-10 grid w-full max-w-xl grid-cols-3 gap-2 lg:absolute lg:right-5 lg:top-5 lg:w-[25rem]">
-          <div className="join col-span-3 rounded-lg border border-primary/20! bg-base-100/55! p-1 shadow-[inset_0_0_16px_rgba(49,217,120,0.04)]">
+          <div className="join col-span-3 rounded-lg border border-primary/20! bg-base-100/55! p-1">
             <button className="btn btn-ghost btn-sm join-item">Неделя</button>
             <button className="btn btn-primary btn-sm join-item">Месяц</button>
             <button className="btn btn-ghost btn-sm join-item">Квартал</button>
@@ -175,7 +168,7 @@ function DemoAnalytics() {
           </p>
         </div>
       </div>
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/20! bg-base-100/55! p-1 shadow-[inset_0_0_16px_rgba(49,217,120,0.04)]">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/20! bg-base-100/55! p-1">
         <div className="join overflow-x-auto">
           <button className="btn btn-primary btn-sm join-item">Обзор</button>
           <button className="btn btn-ghost btn-sm join-item">
@@ -203,7 +196,7 @@ function DemoAnalytics() {
         ))}
       </div>
       <div className="mb-4 grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.6fr)_minmax(280px,0.75fr)]">
-        <section className="card gap-1 border border-primary/25! bg-base-100/85! p-2 text-base-content! shadow-[0_14px_38px_rgba(0,0,0,0.2),0_0_24px_rgba(49,217,120,0.12)] backdrop-blur-md">
+        <section className="card gap-1 border border-primary/25! bg-base-100/85! p-2 text-base-content! shadow-[0_14px_38px_rgba(0,0,0,0.2)] backdrop-blur-md">
           <div className="flex items-start justify-between gap-3">
             <div>
               <h2 className="font-semibold">Операции по дням</h2>
@@ -223,7 +216,7 @@ function DemoAnalytics() {
               </span>
             </div>
           </div>
-          <div className="mt-1 h-36 rounded-lg border border-primary/15! bg-base-200/45 p-3 shadow-[inset_0_0_16px_rgba(49,217,120,0.04)]">
+          <div className="mt-1 h-36 rounded-lg border border-primary/15! bg-base-200/45 p-3">
             <svg
               className="h-full w-full"
               viewBox="0 0 1000 220"
@@ -272,7 +265,7 @@ function DemoAnalytics() {
             </svg>
           </div>
         </section>
-        <section className="card gap-1 border border-primary/25! bg-base-100/85! p-2 text-base-content! shadow-[0_14px_38px_rgba(0,0,0,0.2),0_0_24px_rgba(49,217,120,0.12)] backdrop-blur-md">
+        <section className="card gap-1 border border-primary/25! bg-base-100/85! p-2 text-base-content! shadow-[0_14px_38px_rgba(0,0,0,0.2)] backdrop-blur-md">
           <div>
             <h2 className="font-semibold">За этот период</h2>
             <p className="text-xs text-base-content/60!">
@@ -306,7 +299,7 @@ function DemoAnalytics() {
         </section>
       </div>
       <div className="mb-4 grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.6fr)_minmax(280px,0.75fr)]">
-        <section className="card gap-1 border border-primary/25! bg-base-100/85! p-2 text-base-content! shadow-[0_14px_38px_rgba(0,0,0,0.2),0_0_24px_rgba(49,217,120,0.12)] backdrop-blur-md">
+        <section className="card gap-1 border border-primary/25! bg-base-100/85! p-2 text-base-content! shadow-[0_14px_38px_rgba(0,0,0,0.2)] backdrop-blur-md">
           <div className="flex items-center gap-2">
             <span className="grid size-8 place-items-center rounded-lg bg-primary/12 text-primary">
               <Computer size={16} />
@@ -347,7 +340,7 @@ function DemoAnalytics() {
             </table>
           </div>
         </section>
-        <section className="card gap-1 border border-primary/25! bg-base-100/85! p-2 text-base-content! shadow-[0_14px_38px_rgba(0,0,0,0.2),0_0_24px_rgba(49,217,120,0.12)] backdrop-blur-md">
+        <section className="card gap-1 border border-primary/25! bg-base-100/85! p-2 text-base-content! shadow-[0_14px_38px_rgba(0,0,0,0.2)] backdrop-blur-md">
           <div className="flex items-center gap-2">
             <span className="grid size-8 place-items-center rounded-lg bg-primary/12 text-primary">
               <ShoppingCart size={16} />
@@ -380,7 +373,7 @@ function DemoAnalytics() {
         </section>
       </div>
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.6fr)_minmax(280px,0.75fr)]">
-        <section className="card gap-1 border border-primary/25! bg-base-100/85! p-2 text-base-content! shadow-[0_14px_38px_rgba(0,0,0,0.2),0_0_24px_rgba(49,217,120,0.12)] backdrop-blur-md">
+        <section className="card gap-1 border border-primary/25! bg-base-100/85! p-2 text-base-content! shadow-[0_14px_38px_rgba(0,0,0,0.2)] backdrop-blur-md">
           <div className="flex items-center gap-2">
             <span className="grid size-8 place-items-center rounded-lg bg-primary/12 text-primary">
               <CreditCard size={16} />
@@ -417,7 +410,7 @@ function DemoAnalytics() {
             </tbody>
           </table>
         </section>
-        <section className="card gap-1 border border-primary/25! bg-base-100/85! p-2 text-base-content! shadow-[0_14px_38px_rgba(0,0,0,0.2),0_0_24px_rgba(49,217,120,0.12)] backdrop-blur-md">
+        <section className="card gap-1 border border-primary/25! bg-base-100/85! p-2 text-base-content! shadow-[0_14px_38px_rgba(0,0,0,0.2)] backdrop-blur-md">
           <div className="flex items-center gap-2">
             <span className="grid size-8 place-items-center rounded-lg bg-primary/12 text-primary">
               <Users size={16} />
@@ -840,7 +833,7 @@ export function AnalyticsView({
       </div>
       <div className="heading-actions analytics-period relative z-10 grid w-full max-w-xl grid-cols-2 gap-2 lg:absolute lg:right-[5%] lg:top-[100px] lg:w-auto">
         <div
-          className="analytics-presets join col-span-2 rounded-lg border border-primary/20! bg-base-100/55! p-1 shadow-[inset_0_0_16px_rgba(49,217,120,0.04)]"
+          className="analytics-presets join col-span-2 rounded-lg border border-primary/20! bg-base-100/55! p-1"
           role="group"
           aria-label="Быстрый выбор периода"
         >
@@ -943,7 +936,7 @@ export function AnalyticsView({
         </div>
       )}
       <section
-        className="analytics-filter-shell mb-3 rounded-xl border border-primary/20! bg-base-100/70! p-3 text-base-content! shadow-[0_0_20px_rgba(49,217,120,0.06)] lg:max-w-[64%]"
+        className="analytics-filter-shell mb-3 rounded-xl border border-primary/20! bg-base-100/70! p-3 text-base-content! lg:max-w-[64%]"
         aria-label="Настройки отчёта"
       >
         <div className="analytics-filter-intro flex items-center justify-between gap-4">
@@ -1178,7 +1171,7 @@ export function AnalyticsView({
         )}
       </section>
       <section
-        className="analytics-workspace-bar mb-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/20! bg-base-100/55! p-1 shadow-[inset_0_0_16px_rgba(49,217,120,0.04)]"
+        className="analytics-workspace-bar mb-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/20! bg-base-100/55! p-1"
         aria-label="Виды отчёта"
       >
         <div
@@ -1488,7 +1481,7 @@ export function ActivityCard({
     const outcomeLabel = (event: BackendAuditEvent) =>
       event.outcome === "success" ? "Успешно" : `Ошибка ${event.status_code}`;
     return (
-      <div className="card shadow-[0_14px_38px_rgba(0,0,0,0.2),0_0_24px_rgba(49,217,120,0.12)] backdrop-blur-md min-h-56 gap-3 border border-primary/25! bg-base-100/85! p-4 text-base-content!">
+      <div className="card shadow-[0_14px_38px_rgba(0,0,0,0.2)] backdrop-blur-md min-h-56 gap-3 border border-primary/25! bg-base-100/85! p-4 text-base-content!">
         <div className="card-heading flex items-start justify-between gap-3">
           <div>
             <h3 className="font-semibold">Активность смены</h3>
@@ -1537,7 +1530,7 @@ export function ActivityCard({
     );
   }
   return (
-    <div className="card shadow-[0_14px_38px_rgba(0,0,0,0.2),0_0_24px_rgba(49,217,120,0.12)] backdrop-blur-md min-h-0 gap-1 border border-primary/25! bg-base-100/85! p-3 text-base-content!">
+    <div className="card shadow-[0_14px_38px_rgba(0,0,0,0.2)] backdrop-blur-md min-h-0 gap-1 border border-primary/25! bg-base-100/85! p-3 text-base-content!">
       <div className="card-heading flex items-start justify-between gap-3">
         <div>
           <h3 className="font-semibold">Активность смены</h3>
@@ -1615,7 +1608,7 @@ export function UpcomingBookings({
     )
     .slice(0, 3);
   return (
-    <div className="card shadow-[0_14px_38px_rgba(0,0,0,0.2),0_0_24px_rgba(49,217,120,0.12)] backdrop-blur-md min-h-0 gap-2 border border-primary/25! bg-base-100/85! p-3 text-base-content!">
+    <div className="card shadow-[0_14px_38px_rgba(0,0,0,0.2)] backdrop-blur-md min-h-0 gap-2 border border-primary/25! bg-base-100/85! p-3 text-base-content!">
       <div className="card-heading flex items-start justify-between gap-3">
         <div>
           <h3 className="font-semibold">Ближайшие брони</h3>

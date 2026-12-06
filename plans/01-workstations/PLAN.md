@@ -37,6 +37,12 @@
 
 Спроектировать versioned protobuf для регистрации, heartbeat, списка ПК, команд, acknowledgement и operator management групп/зон.
 
+HTTP API карты возвращает `map_position` с координатами X/Y в шагах
+точечной сетки. `PUT /api/v1/workstations/map-layout` сохраняет изменения
+атомарно, отклоняет перекрытия и использует право `workstations.manage`.
+Прежнее поле `position` остаётся доступным для действующих клиентов и
+служит исходной расстановкой для мест без координат.
+
 ## Задачи
 
 1. [x] Зафиксировать ownership данных и state machine.

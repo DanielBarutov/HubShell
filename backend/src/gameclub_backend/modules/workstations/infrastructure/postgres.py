@@ -1,18 +1,23 @@
 from __future__ import annotations
 
+import dataclasses
 import datetime
 import uuid
+from collections.abc import Mapping
 
 from sqlalchemy import JSON, DateTime, String, select
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
+from gameclub_backend.application.errors import ApplicationError, ErrorCode
 from gameclub_backend.domain.equipment import EquipmentType
 from gameclub_backend.infrastructure.database import EngineProvider, open_session
 from gameclub_backend.modules.workstations.domain import (
+    MapPosition,
     Workstation,
     WorkstationSessionMode,
     WorkstationStatus,
+    validate_map_layout,
 )
 from gameclub_backend.modules.workstations.domain_relay import RelaySettings
 from gameclub_backend.modules.workstations.infrastructure.deployment_freeze import (
@@ -48,6 +53,7 @@ class WorkstationModel(WorkstationBase):
     name: Mapped[str] = mapped_column(String(128))
     group_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
     position: Mapped[int | None] = mapped_column(nullable=True)
+    map_position: Mapped[dict[str, int] | None] = mapped_column(JSON(none_as_null=True))
     status: Mapped[str] = mapped_column(String(32))
     last_seen_at: Mapped[datetime.datetime | None] = mapped_column(
         DateTime(timezone=True),
@@ -69,6 +75,7 @@ class WorkstationModel(WorkstationBase):
             name=self.name,
             group_id=self.group_id,
             position=self.position,
+            map_position=MapPosition(**self.map_position) if self.map_position else None,
             status=WorkstationStatus(self.status),
             last_seen_at=self.last_seen_at,
             client_version=self.client_version,
@@ -98,6 +105,9 @@ class WorkstationModel(WorkstationBase):
             name=workstation.name,
             group_id=workstation.group_id,
             position=workstation.position,
+            map_position=dataclasses.asdict(workstation.map_position)
+            if workstation.map_position
+            else None,
             status=workstation.status.value,
             last_seen_at=workstation.last_seen_at,
             client_version=workstation.client_version,
@@ -174,10 +184,35 @@ class PostgresWorkstationRepository:
                 session.add(WorkstationModel.from_domain(workstation))
             else:
                 for key, value in WorkstationModel.from_domain(workstation).__dict__.items():
-                    if not key.startswith("_"):
+                    if not key.startswith("_") and key != "map_position":
                         setattr(model, key, value)
             await session.commit()
             return workstation
+
+    async def save_map_positions(self, positions: Mapping[uuid.UUID, MapPosition]) -> None:
+        async with open_session(self._engine_provider) as session:
+            # Lock in one order so concurrent layout edits validate the latest coordinates.
+            result = await session.scalars(
+                select(WorkstationModel)
+                .where(WorkstationModel.archived_at.is_(None))
+                .order_by(WorkstationModel.id)
+                .with_for_update()
+            )
+            active = {model.id: model for model in result}
+            if positions.keys() - active.keys():
+                raise ApplicationError(ErrorCode.NOT_FOUND, "Место больше недоступно")
+            final = (
+                positions[model.id]
+                if model.id in positions
+                else MapPosition(**model.map_position)
+                if model.map_position
+                else None
+                for model in active.values()
+            )
+            validate_map_layout(position for position in final if position is not None)
+            for workstation_id, position in positions.items():
+                active[workstation_id].map_position = dataclasses.asdict(position)
+            await session.commit()
 
     async def delete(self, workstation_id: uuid.UUID) -> None:
         async with open_session(self._engine_provider) as session:

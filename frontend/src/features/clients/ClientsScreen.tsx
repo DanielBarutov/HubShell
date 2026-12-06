@@ -158,7 +158,7 @@ export function ClientsView({
       <div className="mb-3 grid grid-cols-2 gap-2 lg:grid-cols-4">
         {metricCards.map(([label, value, note, Icon]) => (
           <div
-            className="card relative flex-row! min-h-16! items-center gap-2 overflow-hidden border border-primary/25! bg-base-100/85! p-2! shadow-[0_14px_38px_rgba(0,0,0,0.2),0_0_20px_rgba(49,217,120,0.1)] backdrop-blur-md"
+            className="card relative flex-row! min-h-16! items-center gap-2 overflow-hidden border border-primary/25! bg-base-100/85! p-2! shadow-[0_14px_38px_rgba(0,0,0,0.2)] backdrop-blur-md"
             key={label}
           >
             <span
@@ -184,7 +184,7 @@ export function ClientsView({
         ))}
       </div>
       <div className="search-row mb-3 flex flex-wrap items-center gap-2">
-        <label className="search-box input flex min-w-56 grow items-center gap-2 border-primary/20! bg-base-100/55! text-base-content! shadow-[inset_0_0_16px_rgba(49,217,120,0.04)]">
+        <label className="search-box input flex min-w-56 grow items-center gap-2 border-primary/20! bg-base-100/55! text-base-content!">
           <Search size={17} />
           <input
             className="grow bg-transparent outline-none"
@@ -211,7 +211,7 @@ export function ClientsView({
           {searchError}
         </div>
       )}
-      <div className="overflow-x-auto rounded-xl border border-primary/20! bg-base-100/75! shadow-[0_0_24px_rgba(49,217,120,0.08)] backdrop-blur-md">
+      <div className="overflow-x-auto rounded-xl border border-primary/20! bg-base-100/75! backdrop-blur-md">
         <div className="grid min-w-[760px] grid-cols-[minmax(220px,1.6fr)_minmax(120px,1fr)_minmax(100px,1fr)_minmax(100px,1fr)_minmax(140px,auto)_auto] gap-3 border-b border-primary/20! bg-base-200/70! px-4 py-2 text-xs text-base-content/60!">
           <span>Клиент</span>
           <span>Категория</span>
@@ -226,7 +226,7 @@ export function ClientsView({
             key={client.id}
           >
             <div className="flex min-w-0 items-center gap-3">
-              <span className="size-1 shrink-0 rounded-full bg-success shadow-[0_0_10px_rgba(156,255,115,0.8)]" />
+              <span className="size-1 shrink-0 rounded-full bg-success" />
               <div className="client-avatar grid h-8 w-8 shrink-0 place-items-center rounded-full bg-primary! text-sm font-bold text-primary-content!">
                 {client.nickname.slice(0, 2).toUpperCase()}
               </div>
@@ -259,7 +259,7 @@ export function ClientsView({
             </span>
             <span className="flex min-w-0 items-center gap-2 text-sm text-base-content/60!">
               <i
-                className={`size-2 shrink-0 rounded-full ${api ? "bg-base-content/35" : "bg-success shadow-[0_0_8px_rgba(156,255,115,0.7)]"}`}
+                className={`size-2 shrink-0 rounded-full ${api ? "bg-base-content/35" : "bg-success"}`}
               />
               <span className="min-w-0 truncate">
                 <strong className="block text-sm font-medium text-base-content!">
@@ -528,7 +528,7 @@ export function ClientPanel({
         subtitle="Карточка клиента"
         onClose={onClose}
       />
-      <div className="panel-pc-hero client-panel-hero flex items-center gap-3 rounded-xl border border-primary/20! bg-base-200/70! p-4 shadow-[inset_0_0_16px_rgba(49,217,120,0.04)]">
+      <div className="panel-pc-hero client-panel-hero flex items-center gap-3 rounded-xl border border-primary/20! bg-base-200/70! p-4">
         <div className="client-avatar large-client-avatar grid size-15 place-items-center rounded-full border border-primary/40 bg-primary/25 text-sm font-bold text-primary">
           {client.nickname.slice(0, 2).toUpperCase()}
         </div>

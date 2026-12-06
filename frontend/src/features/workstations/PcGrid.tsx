@@ -53,7 +53,7 @@ export function PcGrid({
     >
       {pcs.map((pc) => (
         <button
-          className={`pc-card card relative ${compact ? "min-h-48" : "min-h-36"} items-stretch justify-start gap-3 overflow-hidden border bg-base-100/80! bg-none! p-3 text-left text-base-content! shadow-[0_14px_38px_rgba(0,0,0,0.2),0_0_18px_rgba(49,217,120,0.06)] backdrop-blur-md hover:bg-base-200! ${pc.status === "busy" ? "border-primary/70! bg-primary/10! shadow-[0_0_18px_rgba(168,255,77,0.14)]" : pc.status === "online" ? "border-primary/30!" : "border-primary/15!"}`}
+          className={`pc-card card relative ${compact ? "min-h-48" : "min-h-36"} items-stretch justify-start gap-3 overflow-hidden border bg-base-100/80! bg-none! p-3 text-left text-base-content! shadow-[0_14px_38px_rgba(0,0,0,0.2)] backdrop-blur-md hover:bg-base-200! ${pc.status === "busy" ? "border-primary/70! bg-primary/10!" : pc.status === "online" ? "border-primary/30!" : "border-primary/15!"}`}
           key={pc.id}
           onClick={() => onPc(pc)}
           title={sessionTooltip(pc, endingProjectionFor(pc.id))}

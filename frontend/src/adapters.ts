@@ -1,3 +1,4 @@
+import { formatMinutes } from "./shared/formatters";
 import type { BackendClient, BackendSession, BackendWorkstation } from "./api";
 import type { Client, Workstation } from "./types";
 
@@ -19,8 +20,8 @@ export function toUiWorkstation(
     disabled: "maintenance",
     unknown: "offline",
   }[workstation.status] as Workstation["status"];
-  const sessionAge = activeSession
-    ? `${Math.max(0, Math.floor((Date.now() - Date.parse(activeSession.started_at)) / 60_000))} мин`
+  const sessionAge = activeSession && Number.isFinite(Date.parse(activeSession.started_at))
+    ? formatMinutes(Math.floor((Date.now() - Date.parse(activeSession.started_at)) / 60_000))
     : undefined;
   const effectiveGroupId = workstation.group_id?.trim()
     || (groupName?.toLowerCase().includes("vip") ? "vip" : "main");
@@ -46,6 +47,7 @@ export function toUiWorkstation(
     lastSeen: workstation.last_seen_at ?? undefined,
     clientVersion: workstation.client_version?.trim() || undefined,
     position: workstation.position,
+    mapPosition: workstation.map_position,
     groupId: effectiveGroupId,
     deviceId: workstation.device_id ?? undefined,
     macAddress: workstation.mac_address,

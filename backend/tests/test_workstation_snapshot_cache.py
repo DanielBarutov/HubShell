@@ -4,6 +4,7 @@ from pathlib import Path
 
 from gameclub_backend.modules.sessions.infrastructure.postgres import SessionModel
 from gameclub_backend.modules.workstations.domain import (
+    MapPosition,
     Workstation,
     WorkstationSessionMode,
 )
@@ -18,6 +19,7 @@ def test_redis_workstation_snapshot_preserves_v2_session_mode() -> None:
         id=uuid.uuid4(),
         device_id="device-v2",
         name="V2 PC",
+        map_position=MapPosition(1, 4),
         session_mode=WorkstationSessionMode.LOCAL_LEDGER,
     )
 
@@ -26,7 +28,8 @@ def test_redis_workstation_snapshot_preserves_v2_session_mode() -> None:
     )
 
     assert restored.session_mode is WorkstationSessionMode.LOCAL_LEDGER
-    assert RedisWorkstationSnapshotCache._key.endswith(":v4")
+    assert restored.map_position == MapPosition(1, 4)
+    assert RedisWorkstationSnapshotCache._key.endswith(":v5")
 
 
 async def test_redis_workstation_snapshot_misses_when_session_mode_is_missing() -> None:

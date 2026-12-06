@@ -100,86 +100,40 @@ describe("Карта игровых мест", () => {
     expect(onSellProduct).toHaveBeenCalledTimes(1);
   });
 
-  it("показывает пустую ячейку и сохраняет перенос в неё", async () => {
+  it("перемещает на одну точку и при первом сохранении фиксирует прежние места", async () => {
     const onPositionsChange = vi.fn().mockResolvedValue(undefined);
-    const dataTransfer = {
-      dropEffect: "",
-      effectAllowed: "",
-      getData: vi.fn(() => "pc-offline"),
-      setData: vi.fn(),
-    };
+    render(<MapView onPc={vi.fn()} onSalePc={vi.fn()} onBookPc={vi.fn()} onEditPc={vi.fn()}
+      onPositionsChange={onPositionsChange} pcs={workstations} />);
 
-    render(
-      <MapView
-        onPc={vi.fn()}
-        onSalePc={vi.fn()}
-        onBookPc={vi.fn()}
-        onEditPc={vi.fn()}
-        onPositionsChange={onPositionsChange}
-        pcs={workstations}
-      />,
-    );
-
-    expect(
-      screen.getByLabelText("Пустая ячейка 3").firstElementChild,
-    ).toBeEmptyDOMElement();
     fireEvent.click(screen.getByRole("button", { name: "Редактировать карту" }));
-    fireEvent.dragStart(
-      screen.getByRole("button", { name: "Main-02: Не в сети" }),
-      { dataTransfer },
-    );
-    const target = screen.getByLabelText("Пустая ячейка 3");
-    fireEvent.dragOver(target, { dataTransfer });
-    fireEvent.drop(target, { dataTransfer });
+    const seat = screen.getByRole("button", { name: "Main-02: Не в сети" });
+    fireEvent.keyDown(seat, { key: "ArrowRight" });
+    fireEvent.keyDown(seat, { key: "ArrowDown" });
+    expect(parseFloat((seat.parentElement as HTMLElement).style.top)).toBeCloseTo(122 / 3);
+    expect(onPositionsChange).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить схему" }));
 
-    await waitFor(() =>
-      expect(onPositionsChange).toHaveBeenCalledWith([
-        { workstationId: "pc-offline", position: 3 },
-      ]),
-    );
+    await waitFor(() => expect(onPositionsChange).toHaveBeenCalledWith([
+      { workstationId: "pc-online", x: 0, y: 0 },
+      { workstationId: "pc-offline", x: 4, y: 1 },
+    ]));
   });
 
-  it("меняет местами занятые ячейки в одной зоне", async () => {
-    const onPositionsChange = vi.fn().mockResolvedValue(undefined);
-    const dataTransfer = {
-      dropEffect: "",
-      effectAllowed: "",
-      getData: vi.fn(() => "pc-first"),
-      setData: vi.fn(),
-    };
-    const positionedWorkstations: Workstation[] = [
-      { id: "pc-first", name: "PC-01", group: "Основной зал", status: "online", position: 1 },
-      { id: "pc-third", name: "PC-03", group: "Основной зал", status: "online", position: 3 },
-    ];
-
-    render(
-      <MapView
-        onPc={vi.fn()}
-        onSalePc={vi.fn()}
-        onBookPc={vi.fn()}
-        onEditPc={vi.fn()}
-        onPositionsChange={onPositionsChange}
-        pcs={positionedWorkstations}
-      />,
-    );
+  it("не даёт наложить плитки и отменяет черновик", () => {
+    const onPositionsChange = vi.fn();
+    render(<MapView onPc={vi.fn()} onSalePc={vi.fn()} onBookPc={vi.fn()} onEditPc={vi.fn()}
+      onPositionsChange={onPositionsChange} pcs={workstations} />);
 
     fireEvent.click(screen.getByRole("button", { name: "Редактировать карту" }));
-    fireEvent.dragStart(screen.getByRole("button", { name: "PC-01: Свободен" }), {
-      dataTransfer,
-    });
-    const target = screen
-      .getByRole("button", { name: "PC-03: Свободен" })
-      .closest(".map-slot");
-    if (!target) throw new Error("Не найдена ячейка PC-03");
-    fireEvent.dragOver(target, { dataTransfer });
-    fireEvent.drop(target, { dataTransfer });
-
-    await waitFor(() =>
-      expect(onPositionsChange).toHaveBeenCalledWith([
-        { workstationId: "pc-first", position: 3 },
-        { workstationId: "pc-third", position: 1 },
-      ]),
-    );
+    const seat = screen.getByRole("button", { name: "VIP-01: Свободен" });
+    fireEvent.keyDown(seat, { key: "ArrowRight" });
+    expect(screen.getByRole("alert")).toHaveTextContent("Места на карте не должны перекрываться");
+    expect(seat.parentElement).toHaveStyle({ left: "0px", top: "0px" });
+    fireEvent.keyDown(seat, { key: "ArrowDown" });
+    expect(seat.parentElement).not.toHaveStyle({ top: "0px" });
+    fireEvent.click(screen.getByRole("button", { name: "Отмена" }));
+    expect(onPositionsChange).not.toHaveBeenCalled();
+    expect(seat.parentElement).toHaveStyle({ left: "0px", top: "0px" });
   });
 
   it("объединяет зоны в одну настраиваемую сетку", () => {
@@ -189,10 +143,12 @@ describe("Карта игровых мест", () => {
         onSalePc={vi.fn()}
         onBookPc={vi.fn()}
         onEditPc={vi.fn()}
+        onPositionsChange={vi.fn()}
         pcs={workstations}
       />,
     );
 
+    fireEvent.click(screen.getByRole("button", { name: "Редактировать карту" }));
     expect(screen.queryByText("Обычный зал")).not.toBeInTheDocument();
     expect(screen.getByLabelText("Столбцы карты")).toHaveValue("10");
     expect(screen.getByLabelText("Ряды карты")).toHaveValue("4");
@@ -236,6 +192,8 @@ describe("Карта игровых мест", () => {
 
     const workstation = screen.getByRole("button", { name: "VIP-02: Занят" });
     expect(workstation).toHaveTextContent("Ночной VIP");
+    expect(workstation).toHaveTextContent("Осталось48 мин");
+    expect(workstation).toHaveTextContent("Сыграно");
     expect(workstation).not.toHaveTextContent("Поминутно");
     fireEvent.mouseEnter(workstation);
 
@@ -252,6 +210,28 @@ describe("Карта игровых мест", () => {
 
     fireEvent.mouseLeave(workstation);
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+  });
+
+  it("различает бронь и потерю связи и скрывает отсутствующий остаток", () => {
+    const busy = { ...busyWorkstationSnapshot("2026-09-17T12:05:00Z", 3), sessionSnapshot: null };
+    const { container } = render(
+      <MapView
+        onPc={vi.fn()} onSalePc={vi.fn()} onBookPc={vi.fn()} onEditPc={vi.fn()}
+        pcs={[...workstations, busy]}
+        reservations={[{
+          id: "booking", workstation_ids: ["pc-online"], status: "confirmed",
+          start_at: new Date(Date.now() + 60_000).toISOString(),
+          end_at: new Date(Date.now() + 3_600_000).toISOString(),
+          client_id: null, guest_id: null, guest_name: "Гость", notes: null,
+          tariff_id: null, created_by: "operator", created_at: new Date().toISOString(),
+          cancelled_at: null, idempotency_key: null,
+        }]}
+      />,
+    );
+
+    expect(container.querySelector('.map-slot[data-state="booked"]')).toHaveTextContent("Бронь");
+    expect(container.querySelector('.map-slot[data-state="offline"]')).toHaveTextContent("Не в сети");
+    expect(screen.getByRole("button", { name: "VIP-06: Занят" })).not.toHaveTextContent("Осталось");
   });
 
   it("не отодвигает окончание, когда задержавшийся снимок приходит до списания пакета", () => {
@@ -279,6 +259,7 @@ describe("Карта игровых мест", () => {
     fireEvent.mouseEnter(screen.getByRole("button", { name: "VIP-06: Занят" }));
 
     expect(screen.getByRole("tooltip")).toHaveTextContent("Окончание15:17");
+    expect(screen.getByRole("button", { name: "VIP-06: Занят" })).toHaveTextContent("До 15:17");
   });
 });
 

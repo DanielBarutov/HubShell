@@ -2,6 +2,7 @@ import dataclasses
 import datetime
 import typing
 import uuid
+from collections.abc import Mapping
 
 from gameclub_backend.application.errors import ApplicationError, ErrorCode
 from gameclub_backend.domain.equipment import EquipmentType
@@ -13,6 +14,7 @@ from gameclub_backend.modules.workstations.application.ports import (
     WorkstationSnapshotCache,
 )
 from gameclub_backend.modules.workstations.domain import (
+    MapPosition,
     Workstation,
     WorkstationSessionMode,
     WorkstationStatus,
@@ -210,6 +212,13 @@ class WorkstationService:
         saved = await self._with_group_theme(await self._repository.save(updated))
         await self._invalidate_cache()
         return saved
+
+    async def save_map_positions(self, positions: Mapping[uuid.UUID, MapPosition]) -> None:
+        try:
+            await self._repository.save_map_positions(positions)
+        except ValueError as error:
+            raise ApplicationError(ErrorCode.CONFLICT, str(error)) from error
+        await self._invalidate_cache()
 
     async def test_relay(self, workstation_id: uuid.UUID, on: bool) -> str:
         workstation = await self.get(workstation_id)

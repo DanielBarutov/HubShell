@@ -186,6 +186,15 @@ export class GameClubApi {
     });
   }
 
+  async saveWorkstationMap(positions: import("./types").WorkstationMapChange[]): Promise<void> {
+    return this.request<void>("/workstations/map-layout", {
+      method: "PUT",
+      body: JSON.stringify({
+        positions: positions.map(({ workstationId, x, y }) => ({ workstation_id: workstationId, x, y })),
+      }),
+    });
+  }
+
   async enableWorkstation(workstationId: string): Promise<BackendWorkstation> {
     return this.request<BackendWorkstation>(`/workstations/${workstationId}/enable`, { method: "POST" });
   }

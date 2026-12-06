@@ -193,7 +193,7 @@ export function PcPanel({
   return (
     <div className="panel-inner pc-panel flex flex-col gap-4 p-5">
       <PanelHeader title={pc.name} subtitle={pc.group} onClose={onClose} />
-      <div className="panel-pc-hero flex items-center gap-3 rounded-xl border border-primary/20! bg-base-200/70! p-4 shadow-[inset_0_0_16px_rgba(49,217,120,0.04)]">
+      <div className="panel-pc-hero flex items-center gap-3 rounded-xl border border-primary/20! bg-base-200/70! p-4">
         <div
           className={`large-pc-icon grid h-16 w-16 shrink-0 place-items-center rounded-xl bg-primary/15! text-primary! ${pc.status}`}
         >

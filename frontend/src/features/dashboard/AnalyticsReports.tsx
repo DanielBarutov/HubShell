@@ -129,7 +129,7 @@ export function AnalyticsBucketChart({
               ))}
             </div>
             <div
-              className={`analytics-chart-plot relative h-40 min-w-0 flex-1 overflow-hidden rounded-lg border border-primary/15! bg-base-200/55! shadow-[inset_0_0_18px_rgba(49,217,120,0.04)] ${variant === "area" ? "is-area" : ""}`}
+              className={`analytics-chart-plot relative h-40 min-w-0 flex-1 overflow-hidden rounded-lg border border-primary/15! bg-base-200/55! ${variant === "area" ? "is-area" : ""}`}
             >
               {maximum === 0 && (
                 <div className="absolute inset-0 z-20 grid place-items-center p-6 text-center">
@@ -612,7 +612,7 @@ export function AnalyticsComparison({
 }) {
   return (
     <section
-      className="card mb-4 gap-3 border border-primary/25! bg-base-100/85! p-4 text-base-content! shadow-[0_14px_38px_rgba(0,0,0,0.2),0_0_24px_rgba(49,217,120,0.1)] backdrop-blur-md"
+      className="card mb-4 gap-3 border border-primary/25! bg-base-100/85! p-4 text-base-content! shadow-[0_14px_38px_rgba(0,0,0,0.2)] backdrop-blur-md"
       aria-label="Сравнение периодов"
     >
       <header className="flex items-start justify-between gap-3">

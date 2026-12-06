@@ -72,7 +72,6 @@ describe("Панель бронирования", () => {
     const createReservation = vi.fn().mockResolvedValue(reservation);
     const api = { checkReservationAvailability, createReservation } as unknown as GameClubApi;
     const onCreated = vi.fn();
-    vi.stubGlobal("crypto", { randomUUID: () => "reservation-key-test" });
 
     render(
       <BookingPanel
@@ -90,7 +89,7 @@ describe("Панель бронирования", () => {
       workstation_ids: [workstation.id],
       client_id: null,
       guest_name: "Гость",
-    }), "reservation-key-test");
+    }), expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/));
   });
 
   it("оставляет завершённую или активную бронь только для просмотра", () => {

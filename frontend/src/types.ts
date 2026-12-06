@@ -19,20 +19,12 @@ export type Workstation = {
   lastSeen?: string;
   clientVersion?: string;
   position?: number | null;
+  mapPosition?: import("./api/types").MapPosition | null;
   groupId?: string | null;
   deviceId?: string;
   macAddress?: string | null;
   installationBound?: boolean;
   sessionSnapshot?: import("./api/types").BackendSessionSnapshot | null;
-};
-
-export type Booking = {
-  id: string;
-  workstation: string;
-  client: string;
-  start: string;
-  end: string;
-  status: "Подтверждено" | "Активно" | "Ожидает";
 };
 
 export type Client = {

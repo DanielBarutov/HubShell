@@ -810,7 +810,7 @@ export function SaleWorkspace({
     >
       <section
         inert={submitting}
-        className="sale-workspace relative mx-auto flex h-full max-w-[1500px] flex-col overflow-hidden rounded-2xl border border-primary/30! bg-base-100/95! text-base-content! shadow-[0_0_32px_rgba(49,217,120,0.12),0_25px_80px_rgba(0,0,0,0.52)] backdrop-blur-xl"
+        className="sale-workspace relative mx-auto flex h-full max-w-[1500px] flex-col overflow-hidden rounded-2xl border border-primary/30! bg-base-100/95! text-base-content! shadow-[0_25px_80px_rgba(0,0,0,0.52)] backdrop-blur-xl"
         role="dialog"
         aria-modal="true"
         aria-labelledby="sale-workspace-title"

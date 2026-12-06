@@ -89,13 +89,6 @@ function DemoCatalog({
     <>
       <div
         className="mb-1 flex min-h-20 flex-wrap items-start justify-between gap-3 overflow-hidden border-b border-primary/15! bg-base-100/25! p-3"
-        style={{
-          backgroundImage:
-            "linear-gradient(90deg, rgba(7,24,27,.72), rgba(7,24,27,.24)), url(/neon-club-room.png)",
-          backgroundPosition: "center 42%",
-          backgroundSize: "cover",
-          backgroundRepeat: "no-repeat",
-        }}
       >
         <div className="relative z-10">
           <div>
@@ -142,7 +135,7 @@ function DemoCatalog({
           </div>
         ))}
       </div>
-      <div className="mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-primary/20! bg-base-100/55! p-1 shadow-[inset_0_0_16px_rgba(49,217,120,0.04)]">
+      <div className="mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-primary/20! bg-base-100/55! p-1">
         <div className="join">
           <button className="btn btn-primary btn-sm join-item">
             Все позиции
@@ -232,7 +225,7 @@ function DemoCatalog({
             <Plus size={14} /> Добавить товар
           </button>
         </div>
-        <div className="overflow-x-auto rounded-lg border border-primary/15! bg-base-200/35 shadow-[inset_0_0_16px_rgba(49,217,120,0.04)]">
+        <div className="overflow-x-auto rounded-lg border border-primary/15! bg-base-200/35">
           <div className="grid min-w-[820px] grid-cols-[2fr_1fr_1fr_1fr_1fr_auto] gap-2 border-b border-primary/15! bg-base-200/80 px-3 py-1 text-xs text-base-content/60!">
             <span>Позиция</span>
             <span>Тип</span>
@@ -520,7 +513,7 @@ function LiveCatalog({
       <div className="mb-3 grid grid-cols-2 gap-2 lg:grid-cols-4">
         {summary.map(([label, value, note, Icon]) => (
           <div
-            className="card relative flex-row! min-h-20 items-center gap-2 overflow-hidden border border-primary/25! bg-base-100/85! p-2.5 shadow-[0_14px_38px_rgba(0,0,0,0.2),0_0_24px_rgba(49,217,120,0.12)] backdrop-blur-md"
+            className="card relative flex-row! min-h-20 items-center gap-2 overflow-hidden border border-primary/25! bg-base-100/85! p-2.5 shadow-[0_14px_38px_rgba(0,0,0,0.2)] backdrop-blur-md"
             key={label}
           >
             <span className="grid size-11 shrink-0 place-items-center rounded-xl border border-primary/30 bg-primary/10 text-primary">
@@ -541,7 +534,7 @@ function LiveCatalog({
           </div>
         ))}
       </div>
-      <div className="catalog-toolbar mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-primary/20! bg-base-100/55! p-1.5 shadow-[inset_0_0_16px_rgba(49,217,120,0.04)]">
+      <div className="catalog-toolbar mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-primary/20! bg-base-100/55! p-1.5">
         <div
           className="compact-tabs join rounded-lg border border-primary/20! bg-base-100/70! p-1"
           role="tablist"
@@ -604,7 +597,7 @@ function LiveCatalog({
         </label>
       </div>
       {mode !== "products" && (
-        <section className="card mb-3 gap-2 border border-primary/25! bg-base-100/85! p-3 shadow-[0_14px_38px_rgba(0,0,0,0.2),0_0_24px_rgba(49,217,120,0.12)] backdrop-blur-md">
+        <section className="card mb-3 gap-2 border border-primary/25! bg-base-100/85! p-3 shadow-[0_14px_38px_rgba(0,0,0,0.2)] backdrop-blur-md">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <div className="flex items-center gap-2">
@@ -622,7 +615,7 @@ function LiveCatalog({
           <div className="grid grid-cols-1 gap-2 md:grid-cols-2 lg:grid-cols-3">
             {visibleTariffs.map((tariff, index) => (
               <article
-                className={`card relative min-h-0! gap-0! overflow-hidden border border-primary/25! bg-base-100/80! p-1.5 leading-tight shadow-[0_14px_38px_rgba(0,0,0,0.2),0_0_18px_rgba(49,217,120,0.08)] backdrop-blur-md ${tariff.lifecycle === "published" ? "" : "opacity-70"}`}
+                className={`card relative min-h-0! gap-0! overflow-hidden border border-primary/25! bg-base-100/80! p-1.5 leading-tight shadow-[0_14px_38px_rgba(0,0,0,0.2)] backdrop-blur-md ${tariff.lifecycle === "published" ? "" : "opacity-70"}`}
                 style={tariffBackground(index)}
                 key={tariff.id}
               >
@@ -670,7 +663,7 @@ function LiveCatalog({
         </section>
       )}
       {mode !== "tariffs" && (
-        <section className="card mb-3 gap-2 border border-primary/25! bg-base-100/85! p-3 shadow-[0_14px_38px_rgba(0,0,0,0.2),0_0_24px_rgba(49,217,120,0.12)] backdrop-blur-md">
+        <section className="card mb-3 gap-2 border border-primary/25! bg-base-100/85! p-3 shadow-[0_14px_38px_rgba(0,0,0,0.2)] backdrop-blur-md">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <div className="flex items-center gap-2">
@@ -685,7 +678,7 @@ function LiveCatalog({
               <Plus size={14} /> Добавить товар
             </button>
           </div>
-          <div className="overflow-x-auto rounded-lg border border-primary/15! bg-base-200/35 shadow-[inset_0_0_16px_rgba(49,217,120,0.04)]">
+          <div className="overflow-x-auto rounded-lg border border-primary/15! bg-base-200/35">
             <div className="grid min-w-[720px] grid-cols-[2fr_repeat(4,minmax(90px,1fr))_auto] gap-2 border-b border-primary/15! bg-base-200/80 px-3 py-1.5 text-xs text-base-content/60">
               <span>Позиция</span>
               <span>Тип</span>
@@ -754,7 +747,7 @@ function LiveCatalog({
           </div>
         </section>
       )}
-      <section className="card gap-3 border border-primary/25! bg-base-100/85! p-4 shadow-[0_14px_38px_rgba(0,0,0,0.2),0_0_24px_rgba(49,217,120,0.12)] backdrop-blur-md">
+      <section className="card gap-3 border border-primary/25! bg-base-100/85! p-4 shadow-[0_14px_38px_rgba(0,0,0,0.2)] backdrop-blur-md">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <div className="flex items-center gap-2">
@@ -770,7 +763,7 @@ function LiveCatalog({
           </button>
         </div>
         {discountRules.length ? (
-          <div className="overflow-x-auto rounded-lg border border-primary/15! bg-base-200/35 shadow-[inset_0_0_16px_rgba(49,217,120,0.04)]">
+          <div className="overflow-x-auto rounded-lg border border-primary/15! bg-base-200/35">
             <div className="grid min-w-[560px] grid-cols-[2fr_1fr_1fr_1fr_auto] gap-3 border-b border-primary/15! bg-base-200/80 px-3 py-2 text-xs text-base-content/60">
               <span>Название</span>
               <span>Размер скидки</span>
@@ -806,7 +799,7 @@ function LiveCatalog({
           onClick={() => setCategoryModalOpen(false)}
         >
           <div
-            className="modal-card max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-primary/30! bg-base-100/95! p-5 text-base-content! shadow-[0_0_32px_rgba(49,217,120,0.12),0_25px_80px_rgba(0,0,0,0.42)] backdrop-blur-xl"
+            className="modal-card max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-primary/30! bg-base-100/95! p-5 text-base-content! shadow-[0_25px_80px_rgba(0,0,0,0.42)] backdrop-blur-xl"
             role="dialog"
             aria-modal="true"
             aria-label="Категории товаров и напитков"
@@ -927,7 +920,7 @@ export function ProductCategoryManager({
   };
 
   return (
-    <div className="card category-manager gap-3 border border-primary/25! bg-base-100/90! p-4 text-base-content! shadow-[0_14px_38px_rgba(0,0,0,0.2),0_0_24px_rgba(49,217,120,0.1)] backdrop-blur-md">
+    <div className="card category-manager gap-3 border border-primary/25! bg-base-100/90! p-4 text-base-content! shadow-[0_14px_38px_rgba(0,0,0,0.2)] backdrop-blur-md">
       <div className="flex items-start justify-between gap-3">
         <div>
           <h3>Категории товаров и напитков</h3>

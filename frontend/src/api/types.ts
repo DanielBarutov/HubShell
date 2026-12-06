@@ -1,5 +1,9 @@
 export type RelaySettings = { ip: string; port: number; deviceid: string };
 
+export type MapPosition = { x: number; y: number };
+
+export type WorkstationMapChange = MapPosition & { workstationId: string };
+
 export type BackendWorkstation = {
   relay_off_pending?: boolean;
   transfer_reserved?: boolean;
@@ -12,6 +16,7 @@ export type BackendWorkstation = {
   name: string;
   group_id: string | null;
   position: number | null;
+  map_position?: MapPosition | null;
   status: "unknown" | "online" | "stale" | "offline" | "disabled";
   last_seen_at: string | null;
   client_version: string | null;
