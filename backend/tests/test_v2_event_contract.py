@@ -1,12 +1,13 @@
 import asyncio
 import base64
 import datetime
+import hashlib
 import uuid
 
 import pytest
 from google.protobuf.timestamp_pb2 import Timestamp
 
-from gameclub.v2 import offline_session_snapshot_pb2
+from gameclub.v2 import events_pb2, offline_session_snapshot_pb2
 from gameclub_backend.jobs.v2_event_transport import publish_server_outbox_until_stopped
 from gameclub_backend.modules.eventing_v2.application.chain import V2SessionChainService
 from gameclub_backend.modules.eventing_v2.application.outbox import V2ServerOutboxService
@@ -447,6 +448,25 @@ def test_v2_protobuf_round_trip_keeps_the_same_event() -> None:
     restored = event_from_protobuf_bytes(event_to_protobuf(event).SerializeToString())
 
     assert restored == event
+
+
+def test_v2_protobuf_keeps_windows_package_purchase_hash_for_next_fact() -> None:
+    message = event_to_protobuf(make_event())
+    message.event_type = events_pb2.V2_EVENT_TYPE_PACKAGE_PURCHASED
+    message.payload_json = (
+        '{"balance_after_cents":-100,'
+        '"package_name":"\\u041d\\u043e\\u0447\\u043d\\u043e\\u0439",'
+        '"purchased_at":"2026-12-05T12:10:07\\u002B00:00"}'
+    )
+    message.payload_hash = hashlib.sha256(message.payload_json.encode("utf-8")).hexdigest()
+
+    restored = event_from_protobuf_bytes(message.SerializeToString())
+    chain = V2SessionChain.from_first_event(restored)
+    following = make_event(sequence=2, previous_hash=message.payload_hash)
+
+    assert restored.payload_json == message.payload_json
+    assert restored.payload_hash == message.payload_hash
+    assert chain.accept(following)[0] is V2SessionChainStatus.ACCEPTED
 
 
 def test_v2_protobuf_rejects_tampered_payload_hash() -> None:

@@ -85,7 +85,12 @@ def event_from_protobuf(message: events_pb2.EventEnvelope) -> V2Event:
         correlation_id=_parse_uuid(message.correlation_id, "correlation id"),
         traceparent=message.traceparent,
     )
-    return dataclasses.replace(event, payload_hash=message.payload_hash)
+    if event.payload_hash == message.payload_hash:
+        return event
+    # Windows may escape JSON differently. Keep the exact payload hashed by its ledger.
+    return dataclasses.replace(
+        event, payload_json=message.payload_json, payload_hash=message.payload_hash
+    )
 
 
 def event_from_protobuf_bytes(payload: bytes) -> V2Event:

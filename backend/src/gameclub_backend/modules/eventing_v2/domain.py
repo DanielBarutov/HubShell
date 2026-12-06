@@ -92,8 +92,11 @@ class V2Event:
         if self.sequence > 1 and not self._is_sha256(self.previous_hash):
             raise ValueError("V2 event previous hash is invalid")
         payload = self._parse_payload(self.payload_json)
-        expected_hash = self.calculate_payload_hash(payload)
-        if self.payload_hash != expected_hash:
+        canonical_hash = self.calculate_payload_hash(payload)
+        if (
+            self.payload_hash != canonical_hash
+            and self.payload_hash != hashlib.sha256(self.payload_json.encode("utf-8")).hexdigest()
+        ):
             raise ValueError("V2 event payload hash is invalid")
 
     @classmethod

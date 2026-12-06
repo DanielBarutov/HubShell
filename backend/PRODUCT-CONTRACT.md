@@ -705,6 +705,8 @@ GET /api/v1/client-updates/current требует operator/workstations.manage �
 как готовность. Отсутствие доставок возвращает deployment=null; ответ no-store.
 Перед prepare/authorize/finish checkpoint локального ledger сверяется с V2 confirmed
 chain: пустой outbox/Kafka ingress ACK недостаточен. Полный API: план 50/PROTOCOL.md.
+Protobuf ingress принимает хеш канонического JSON или исходного UTF-8 payload.
+При хеше исходного payload сервер сохраняет его байты и хеш для следующего звена.
 Если клиентский `session_stopped` сформирован после закрытия сессии сервером,
 он подтверждает следующий checkpoint после проверки устройства, snapshot и цепочки.
 Время закрытия и расчёт сохраняются. Денежные факты после закрытия отклоняются.
