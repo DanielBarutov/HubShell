@@ -167,7 +167,8 @@ public sealed class ClientSessionCoordinator
         Func<Task>? refreshSessionSnapshot = null,
         CancellationToken cancellationToken = default,
         Action<DateTimeOffset?, DateTimeOffset?>? onReservationReceived = null,
-        Action<IReadOnlyList<TimeNotificationSnapshot>>? onTimeNotificationRulesReceived = null)
+        Action<IReadOnlyList<TimeNotificationSnapshot>>? onTimeNotificationRulesReceived = null,
+        Func<string?>? readStartupUpdateResult = null)
     {
         ClientConnectionState? lastLoggedHeartbeatState = null;
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(10));
@@ -175,10 +176,14 @@ public sealed class ClientSessionCoordinator
         {
             try
             {
+                var updateResult = readStartupUpdateResult?.Invoke();
+                var reportedCapabilities = updateResult is null
+                    ? capabilities
+                    : capabilities.Append("startup-update.result=" + updateResult).ToArray();
                 var heartbeat = await _backendClient.SendHeartbeatAsync(
                     deviceId,
                     clientVersion,
-                    capabilities,
+                    reportedCapabilities,
                     cancellationToken);
                 if (lastLoggedHeartbeatState != ClientConnectionState.Online)
                 {

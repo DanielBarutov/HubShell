@@ -1,6 +1,8 @@
 using System.Runtime.Versioning;
 using System.ServiceProcess;
 using GameClub.Client.Windows;
+using GameClub.Client.Infrastructure;
+using GameClub.Client.Infrastructure.Updates;
 
 namespace GameClub.Client.Watchdog;
 
@@ -27,7 +29,14 @@ internal static class Program
                 return 1;
             }
         }
-        ServiceBase.Run(new ClientWatchdogService(WindowsClientUpdateRuntime.RunAsync, WindowsClientUpdateRuntime.RequiresRecovery()));
+        var origin = DeploymentSettings.ServerAddress;
+        var key = ClientReleaseSource.EmbeddedPublicKey();
+        var service = origin is not null && key is not null
+            ? new ClientWatchdogService(beforeFirstLaunch: (session, token) =>
+                WindowsStartupUpdate.RunAsync(origin, key, session, token),
+                whileRunning: (session, token) => WindowsStartupUpdate.CheckManualAsync(origin, key, session, token))
+            : new ClientWatchdogService(WindowsClientUpdateRuntime.RunAsync, WindowsClientUpdateRuntime.RequiresRecovery());
+        ServiceBase.Run(service);
         return 0;
     }
 }

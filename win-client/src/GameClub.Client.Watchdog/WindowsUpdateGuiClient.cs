@@ -25,7 +25,7 @@ internal sealed class WindowsUpdateGuiClient
         timeout.CancelAfter(TimeSpan.FromSeconds(15));
         await using var pipe = new NamedPipeClientStream(".", UpdateIpcProtocol.PipeName(_directory, sessionId),
             PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
-        await pipe.ConnectAsync(5000, timeout.Token);
+        await pipe.ConnectAsync(request.Command == "manual-request" ? 150 : 5000, timeout.Token);
         if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out var processId))
             throw new Win32Exception(Marshal.GetLastWin32Error());
         using var process = Process.GetProcessById(checked((int)processId));

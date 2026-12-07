@@ -26,7 +26,7 @@ from gameclub_backend.modules.workstations.application.ports import (
     WorkstationDeploymentFreeze,
     WorkstationRepository,
 )
-from gameclub_backend.modules.workstations.domain import WorkstationStatus
+from gameclub_backend.modules.workstations.domain import Workstation, WorkstationStatus
 
 
 class ClientUpdateService:
@@ -493,6 +493,23 @@ class ClientUpdateService:
             r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", release_id
         ):
             raise ApplicationError(ErrorCode.INVALID_ARGUMENT, "Invalid GUI release id")
+        workstation = await self._require_gui_device(
+            principal, require_installation=release_id is not None
+        )
+        async with self._deployments.policy_change(), self._admission.policy_change():
+            if release_id is not None:
+                await self._deployments.observe_release(
+                    principal.subject_id,
+                    workstation.id,
+                    workstation.installation_id,
+                    release_id,
+                )
+            policy = await self._deployments.current_policy()
+            return policy is None or release_id in policy.accepted_release_ids
+
+    async def _require_gui_device(
+        self, principal: Principal, *, require_installation: bool
+    ) -> Workstation:
         if principal.subject_type is not SubjectType.DEVICE or not principal.can(
             "workstations.connect"
         ):
@@ -506,20 +523,23 @@ class ClientUpdateService:
             or not workstation.installation_id
         ):
             raise ApplicationError(ErrorCode.PERMISSION_DENIED, "Device enrollment is not active")
-        if release_id is not None and principal.installation_id != workstation.installation_id:
+        if require_installation and principal.installation_id != workstation.installation_id:
             raise ApplicationError(
                 ErrorCode.UNAUTHENTICATED, "GUI installation enrollment is no longer active"
             )
-        async with self._deployments.policy_change(), self._admission.policy_change():
-            if release_id is not None:
-                await self._deployments.observe_release(
-                    principal.subject_id,
-                    workstation.id,
-                    workstation.installation_id,
-                    release_id,
-                )
-            policy = await self._deployments.current_policy()
-            return policy is None or release_id in policy.accepted_release_ids
+        return workstation
+
+    async def facts_confirmed(
+        self,
+        principal: Principal,
+        session_id: uuid.UUID,
+        last_sequence: int,
+        last_payload_hash: str | None,
+    ) -> bool:
+        await self._require_gui_device(principal, require_installation=True)
+        return self._financial is not None and await self._financial.is_confirmed(
+            principal.subject_id, session_id, last_sequence, last_payload_hash
+        )
 
     async def retry(self, principal: Principal, deployment_id: uuid.UUID) -> Deployment:
         self.require_operator(principal)

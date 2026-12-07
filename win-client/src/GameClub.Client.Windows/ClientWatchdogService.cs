@@ -16,18 +16,28 @@ internal sealed class ClientWatchdogService : ServiceBase
     private readonly Func<ClientWatchdogService, CancellationToken, Task>? _updateWorker;
     private readonly SemaphoreSlim _recoveryGate = new(1, 1);
     private volatile bool _paused;
+    private readonly Func<uint, CancellationToken, Task>? _beforeFirstLaunch;
+    private readonly Func<uint, CancellationToken, Task>? _whileRunning;
+    private uint? _checkedSession;
+    private int _consoleLogon;
 
-    public ClientWatchdogService(Func<ClientWatchdogService, CancellationToken, Task>? updateWorker = null, bool startPaused = false)
+    public ClientWatchdogService(Func<ClientWatchdogService, CancellationToken, Task>? updateWorker = null, bool startPaused = false,
+        Func<uint, CancellationToken, Task>? beforeFirstLaunch = null,
+        Func<uint, CancellationToken, Task>? whileRunning = null)
     {
         _updateWorker = updateWorker;
+        _beforeFirstLaunch = beforeFirstLaunch;
+        _whileRunning = whileRunning;
         _paused = startPaused;
         ServiceName = "HubShell.Watchdog";
         CanShutdown = true;
+        CanHandleSessionChangeEvent = beforeFirstLaunch is not null;
         AutoLog = true;
     }
 
     protected override void OnStart(string[] args)
     {
+        _checkedSession = null;
         _stop = new CancellationTokenSource();
         _loop = Task.Run(() => WatchAsync(_stop.Token));
         _updates = _updateWorker is null ? Task.CompletedTask : Task.Run(() => _updateWorker(this, _stop.Token));
@@ -44,6 +54,13 @@ internal sealed class ClientWatchdogService : ServiceBase
     }
 
     protected override void OnShutdown() => OnStop();
+
+    protected override void OnSessionChange(SessionChangeDescription changeDescription)
+    {
+        if (changeDescription.Reason == SessionChangeReason.SessionLogon
+            && changeDescription.SessionId == ConsoleSessionId)
+            Interlocked.Exchange(ref _consoleLogon, 1);
+    }
 
     private async Task WatchAsync(CancellationToken cancellationToken)
     {
@@ -103,7 +120,23 @@ internal sealed class ClientWatchdogService : ServiceBase
         {
             if (_paused) return false;
             var executable = ClientProcessRecovery.ClientExecutable(AppContext.BaseDirectory);
-            return ClientProcessRecovery.RestoreIfMissing(ConsoleSessionId,
+            var sessionId = ConsoleSessionId;
+            if (Interlocked.Exchange(ref _consoleLogon, 0) != 0) _checkedSession = null;
+            if (_beforeFirstLaunch is not null && sessionId != _checkedSession)
+            {
+                if (sessionId is { } session && !ClientIsRunning(executable, session))
+                {
+                    if (!WTSQueryUserToken(session, out var userToken))
+                        throw new Win32Exception(Marshal.GetLastWin32Error());
+                    CloseHandle(userToken);
+                    await _beforeFirstLaunch(session, token);
+                }
+                _checkedSession = sessionId;
+            }
+            if (_whileRunning is not null && sessionId is { } runningSession
+                && ClientIsRunning(executable, runningSession))
+                await _whileRunning(runningSession, token);
+            return ClientProcessRecovery.RestoreIfMissing(sessionId,
                 session => ClientIsRunning(executable, session),
                 session => LaunchInUserSession(executable, session));
         }
@@ -159,7 +192,18 @@ internal sealed class ClientWatchdogService : ServiceBase
         return false;
     }
 
-    private static void LaunchInUserSession(string executable, uint sessionId)
+    private static void LaunchInUserSession(string executable, uint sessionId) =>
+        LaunchInUserSession(executable, sessionId, ClientProcessRecovery.ManagedLaunchArgument, track: false)?.Dispose();
+
+    internal static Process StartUpdateProcess(uint sessionId, string argument = ClientProcessRecovery.ManagedLaunchArgument) =>
+        LaunchInUserSession(ClientProcessRecovery.ClientExecutable(AppContext.BaseDirectory), sessionId,
+            argument, track: true)!;
+
+    internal static void StartProgressWindow(uint sessionId, Guid operation) =>
+        LaunchInUserSession(Path.Combine(AppContext.BaseDirectory, "HubUpdater.exe"), sessionId,
+            operation.ToString("N"), track: false)?.Dispose();
+
+    private static Process? LaunchInUserSession(string executable, uint sessionId, string argument, bool track)
     {
         if (!WTSQueryUserToken(sessionId, out var token))
         {
@@ -177,7 +221,7 @@ internal sealed class ClientWatchdogService : ServiceBase
                 Size = Marshal.SizeOf<StartupInfo>(),
                 Desktop = @"winsta0\default",
             };
-            if (!CreateProcessAsUser(token, executable, new StringBuilder($"\"{executable}\""),
+            if (!CreateProcessAsUser(token, executable, new StringBuilder($"\"{executable}\" {argument}"),
                     IntPtr.Zero, IntPtr.Zero, false, 0x00000400, environment,
                     Path.GetDirectoryName(executable) ?? throw new InvalidOperationException("Cannot locate client directory"),
                     ref startup, out var process))
@@ -185,7 +229,22 @@ internal sealed class ClientWatchdogService : ServiceBase
                 throw new Win32Exception(Marshal.GetLastWin32Error());
             }
             CloseHandle(process.Thread);
-            CloseHandle(process.Process);
+            try
+            {
+                if (!track) return null;
+                var launched = Process.GetProcessById(checked((int)process.ProcessId));
+                try
+                {
+                    _ = launched.Handle;
+                    return launched;
+                }
+                catch
+                {
+                    launched.Dispose();
+                    throw;
+                }
+            }
+            finally { CloseHandle(process.Process); }
         }
         finally
         {

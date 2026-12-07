@@ -361,6 +361,9 @@
                                                 Text="Закрыть обслуживание"
                                                 FontWeight="SemiBold"
                                             /></Button>
+                  <Button Name="CheckUpdatesButton" Click="CheckUpdates" Content="Проверить обновления" />
+                  <TextBlock Name="UpdateCheckStatus" TextWrapping="Wrap" IsVisible="False"
+                             Foreground="{DynamicResource MutedTextBrush}" />
                   <Button
                                             Name="OpenDesktopButton"
                                             Click="OpenDesktop"

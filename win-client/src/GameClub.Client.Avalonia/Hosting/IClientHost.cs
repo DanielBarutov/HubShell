@@ -22,6 +22,10 @@ public interface IClientHost : IAsyncDisposable
     IClientWindowAdapter? WindowAdapter { get; }
 
     Task StartAsync();
+
+    bool CanCheckUpdates => false;
+
+    Task<string> CheckUpdatesAsync() => Task.FromResult("Проверка обновлений недоступна.");
 }
 
 /// <summary>

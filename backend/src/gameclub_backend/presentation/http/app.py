@@ -6,7 +6,7 @@ import logging
 import typing
 import uuid
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from faststream.kafka import KafkaBroker
 from pydantic import BaseModel
 from starlette.responses import JSONResponse
@@ -68,6 +68,9 @@ from gameclub_backend.modules.entitlements.presentation.http import (
 from gameclub_backend.modules.eventing_v2.application.outbox import V2ServerOutboxService
 from gameclub_backend.modules.eventing_v2.infrastructure.postgres import (
     PostgresV2ServerOutboxRepository,
+)
+from gameclub_backend.modules.eventing_v2.infrastructure.snapshot_ed25519 import (
+    create_v2_snapshot_signer,
 )
 from gameclub_backend.modules.eventing_v2.presentation.client_facts_http import (
     V2ClientFactIngress,
@@ -249,7 +252,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(create_v2_client_facts_router())
     application.include_router(
         create_client_updates_router(
-            services.client_updates, services.updater_identity, current_settings.client_release_root
+            services.client_updates,
+            services.updater_identity,
+            current_settings.client_release_root,
+            current_settings.server_release_id,
         )
     )
     application.include_router(create_v2_server_events_router())
@@ -377,6 +383,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 event.resource_path,
                 event.status_code,
             )
+
+    @application.get("/api/v1/client-bootstrap")
+    def client_bootstrap(response: Response) -> dict[str, dict[str, str]]:
+        if not (
+            current_settings.v2_snapshot_signing_key_id
+            and current_settings.v2_snapshot_signing_private_key_b64
+        ):
+            raise ApplicationError(
+                ErrorCode.DEPENDENCY_UNAVAILABLE, "Snapshot signing is unavailable"
+            )
+        key_id, signer = create_v2_snapshot_signer(current_settings)
+        response.headers["Cache-Control"] = "no-store"
+        return {"snapshot_public_keys": {key_id: signer.public_key_b64()}}
 
     @application.get("/health/live", response_model=HealthResponse, tags=["health"])
     async def live() -> HealthResponse:
