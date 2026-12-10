@@ -852,6 +852,17 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
                     _portalMessage = "Не удалось восстановить профиль; локальная сессия сохранена.";
                 }
             }
+            // При первичном восстановлении после перезапуска: если сервер не отслеживает
+            // эту сессию (нет в портале) и ledger был реально использован, завершаем его
+            // локально и разблокируем обновление клиента.
+            if (_portalSnapshot is not null
+                && result.Ledger.NextSequence > 1
+                && !_portalSnapshot.Sessions.Any(item =>
+                    Guid.TryParse(item.Id, out var sessionId) && sessionId == result.Ledger.SessionId))
+            {
+                await ApplyV2ServerStopAsync();
+                return;
+            }
             if (await StopV2SessionIfServerCompletedAsync())
             {
                 return;
