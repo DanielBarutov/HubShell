@@ -23,6 +23,17 @@ public sealed class ClientProcessRecoveryTests
     }
 
     [Fact]
+    public void OnlyDirectLaunchInTheManagedConsoleDelegatesToWatchdog()
+    {
+        Assert.True(ClientProcessRecovery.ShouldUseWatchdog([], installed: true, consoleSession: true));
+        Assert.False(ClientProcessRecovery.ShouldUseWatchdog([], installed: false, consoleSession: true));
+        Assert.False(ClientProcessRecovery.ShouldUseWatchdog([], installed: true, consoleSession: false));
+        Assert.False(ClientProcessRecovery.ShouldUseWatchdog([ClientProcessRecovery.ManagedLaunchArgument],
+            installed: true, consoleSession: true));
+        Assert.False(ClientProcessRecovery.ShouldUseWatchdog(["--update-preflight"], installed: true, consoleSession: true));
+    }
+
+    [Fact]
     public void MissingClientIsRestoredOnceInTheSameSession()
     {
         var running = false;

@@ -9,6 +9,199 @@ namespace GameClub.Client.Tests;
 
 public sealed class ClientUpdatePackageTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CurrentReleaseStagesOnlyWithTrustedSignature(bool trusted)
+    {
+        using var package = new Package();
+        using var otherKey = RSA.Create(2048);
+        using var http = new HttpClient(new ReleaseMirror(package));
+        var key = trusted ? package.PublicKey : otherKey.ExportSubjectPublicKeyInfoPem();
+        var source = new ClientReleaseSource(http, new Uri("http://club.local"), key);
+        if (!trusted)
+        {
+            await Assert.ThrowsAsync<CryptographicException>(() =>
+                source.LoadCurrentManifestAsync(CancellationToken.None));
+            Assert.False(Directory.Exists(package.Staging));
+            return;
+        }
+
+        var manifest = await source.LoadCurrentManifestAsync(CancellationToken.None);
+        var staged = await source.StageAsync(manifest, package.Staging, CancellationToken.None);
+        Assert.Equal(package.Executable, await File.ReadAllBytesAsync(staged));
+    }
+
+    [Theory]
+    [InlineData(false, false, "deferred")]
+    [InlineData(true, false, "rolled_back")]
+    [InlineData(true, true, "updated")]
+    public async Task StartupReplacementRequiresReadinessAndRestoresPreviousOnFailedLaunch(
+        bool ready, bool healthy, string expected)
+    {
+        using var package = new Package();
+        using var http = new HttpClient(new ReleaseMirror(package));
+        var directory = Path.GetDirectoryName(package.ArchivePath)!;
+        var executable = Path.Combine(directory, "HubShell.exe");
+        var oldBytes = Encoding.UTF8.GetBytes("previous binary");
+        await File.WriteAllBytesAsync(executable, oldBytes);
+
+        var source = new ClientReleaseSource(http, new Uri("http://club.local"), package.PublicKey);
+        var update = new StartupClientUpdate(directory, source);
+        bool launched = false;
+        bool stopped = false;
+        var result = await update.RunAsync(
+            _ => Task.FromResult(ready),
+            async (manifest, token) =>
+            {
+                launched = true;
+                Assert.Equal(package.Manifest, manifest);
+                Assert.Equal(package.Executable, await File.ReadAllBytesAsync(executable, token));
+                Assert.True(new ClientUpdateStateStore(directory).Read()!.Blocked);
+                return healthy;
+            },
+            _ => { stopped = true; return Task.CompletedTask; },
+            CancellationToken.None);
+
+        Assert.Equal(expected, result);
+        Assert.Equal(ready, launched);
+        Assert.Equal(ready && !healthy, stopped);
+        Assert.Equal(ready && healthy ? package.Executable : oldBytes, await File.ReadAllBytesAsync(executable));
+        Assert.False(new ClientUpdateStateStore(directory).Read()?.Blocked ?? false);
+        Assert.Equal("existing configuration", await File.ReadAllTextAsync(package.ConfigurationPath));
+    }
+
+    [Fact]
+    public async Task UpdatePublishesDownloadVerificationAndRollbackInOrder()
+    {
+        using var package = new Package();
+        using var http = new HttpClient(new ReleaseMirror(package));
+        var directory = Path.GetDirectoryName(package.ArchivePath)!;
+        await File.WriteAllTextAsync(Path.Combine(directory, "HubShell.exe"), "previous binary");
+        var update = new StartupClientUpdate(directory,
+            new ClientReleaseSource(http, new Uri("http://club.local"), package.PublicKey));
+        var operation = Guid.NewGuid();
+        var stages = new List<string>();
+        var archiveBytes = 0L;
+        var result = await update.RunAsync(_ => Task.FromResult(true), (_, _) => Task.FromResult(false),
+            _ => Task.CompletedTask, CancellationToken.None, (_, _) => Task.FromResult(true),
+            (stage, release, received, total) =>
+            {
+                if (stages.LastOrDefault() != stage) stages.Add(stage);
+                if (stage == "download" && received == total) archiveBytes = total;
+                new UpdateProgress(operation, stage, release, received, total).Write(directory);
+            });
+        Assert.Equal("rolled_back", result);
+        Assert.Equal(["download", "verify", "ready", "close", "install", "launch", "rollback"], stages);
+        Assert.Equal(package.Manifest.ArchiveBytes, archiveBytes);
+        Assert.Equal(new UpdateProgress(operation, "rollback", package.Manifest.ReleaseId),
+            UpdateProgress.Read(directory));
+    }
+
+    [Fact]
+    public async Task ManualReadinessChangeReleasesBlockAndAllowsRetry()
+    {
+        using var package = new Package();
+        using var http = new HttpClient(new ReleaseMirror(package));
+        var directory = Path.GetDirectoryName(package.ArchivePath)!;
+        var executable = Path.Combine(directory, "HubShell.exe");
+        await File.WriteAllTextAsync(executable, "running binary");
+        var update = new StartupClientUpdate(directory,
+            new ClientReleaseSource(http, new Uri("http://club.local"), package.PublicKey));
+        var state = new ClientUpdateStateStore(directory);
+        var result = await update.RunAsync(_ => Task.FromResult(true),
+            (_, _) => throw new InvalidOperationException("The running GUI refused to close"), _ => Task.CompletedTask,
+            CancellationToken.None, (journal, _) =>
+            {
+                Assert.Equal(journal, state.Read());
+                Assert.True(journal.Blocked);
+                return Task.FromResult(false);
+            });
+        Assert.Equal("deferred", result);
+        Assert.Equal("running binary", await File.ReadAllTextAsync(executable));
+        Assert.False(state.Read()!.Blocked);
+
+        result = await update.RunAsync(_ => Task.FromResult(true), (_, _) => Task.FromResult(true),
+            _ => Task.CompletedTask, CancellationToken.None, (_, _) => Task.FromResult(true));
+        Assert.Equal("updated", result);
+        Assert.Equal(package.Executable, await File.ReadAllBytesAsync(executable));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UnavailableOrDamagedStartupReleaseLeavesCurrentExecutable(bool offline)
+    {
+        using var package = new Package();
+        using var http = new HttpClient(new ReleaseMirror(package, offline));
+        var directory = Path.GetDirectoryName(package.ArchivePath)!;
+        var executable = Path.Combine(directory, "HubShell.exe");
+        await File.WriteAllTextAsync(executable, "current binary");
+        if (!offline)
+        {
+            var damaged = await File.ReadAllBytesAsync(package.ArchivePath);
+            damaged[0] ^= 1;
+            await File.WriteAllBytesAsync(package.ArchivePath, damaged);
+        }
+        var update = new StartupClientUpdate(directory,
+            new ClientReleaseSource(http, new Uri("http://club.local"), package.PublicKey));
+        Assert.Equal("unavailable", await update.RunAsync(
+            _ => throw new InvalidOperationException("Failed download must not reach readiness"),
+            (_, _) => throw new InvalidOperationException("Failed download must not launch a candidate"),
+            _ => throw new InvalidOperationException("Failed download must not stop GUI"),
+            CancellationToken.None));
+        Assert.Equal("current binary", await File.ReadAllTextAsync(executable));
+        Assert.Null(new ClientUpdateStateStore(directory).Read());
+    }
+
+    [Fact]
+    public async Task InterruptedStartupReplacementRestoresVerifiedPreviousExecutable()
+    {
+        using var package = new Package();
+        using var http = new HttpClient(new ReleaseMirror(package));
+        var directory = Path.GetDirectoryName(package.ArchivePath)!;
+        var state = new ClientUpdateStateStore(directory);
+        var installer = new ClientExecutableInstaller(directory, state);
+        await File.WriteAllTextAsync(installer.ExecutablePath, "old binary");
+        var staged = await ClientUpdatePackage.ExtractVerifiedExecutableAsync(
+            package.Manifest, package.ArchivePath, package.Staging);
+        var operation = Guid.NewGuid();
+        installer.Install(staged, package.Manifest, new ClientUpdateJournal(operation, operation,
+            package.Manifest.ReleaseId, package.Manifest.ExecutableSha256, "closing", true, Startup: true));
+        Assert.Equal("verifying", state.Read()?.Stage);
+
+        var source = new ClientReleaseSource(http, new Uri("http://club.local"), package.PublicKey);
+        var update = new StartupClientUpdate(directory, source);
+        Assert.Equal("rolled_back", await update.RunAsync(
+            _ => throw new InvalidOperationException("Recovery must run before checking readiness"),
+            (_, _) => throw new InvalidOperationException("Recovery must run before launching the candidate"),
+            _ => Task.CompletedTask, CancellationToken.None));
+        Assert.Equal("old binary", await File.ReadAllTextAsync(installer.ExecutablePath));
+        Assert.False(state.Read()!.Blocked);
+    }
+
+    private sealed class ReleaseMirror(Package package, bool offline = false) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            Assert.Null(request.Headers.Authorization);
+            if (offline) throw new HttpRequestException("Club server is unavailable");
+            const string root = "/api/v1/client-updates/releases/";
+            var release = root + package.Manifest.ReleaseId + "/";
+            var path = request.RequestUri!.AbsolutePath;
+            var bytes = path == root + "current"
+                ? JsonSerializer.SerializeToUtf8Bytes(new { release_id = package.Manifest.ReleaseId })
+                : path == release + "release.json" ? package.ManifestBytes()
+                : path == release + "release.json.sig" ? package.Sign(package.ManifestBytes())
+                : path == release + "HubShell.zip" ? File.ReadAllBytes(package.ArchivePath)
+                : throw new InvalidOperationException(path);
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(bytes),
+            });
+        }
+    }
+
     [Fact]
     public async Task SignedExeOnlyArchiveExtractsWithoutTouchingInstallationData()
     {

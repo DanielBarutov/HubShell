@@ -218,6 +218,9 @@ export function PcPanel({
               Версия клиента: {pc.clientVersion?.replace(/^commit-([a-f0-9]{7})[a-f0-9]{33}$/i, "$1") ?? "нет данных"}
             </p>
           )}
+          {!isXbox && pc.clientUpdateResult && (
+            <p className="text-xs text-base-content/60">Последняя проверка: {pc.clientUpdateResult}</p>
+          )}
           {pc.tariff && pc.sessionId && <p className="mt-2 text-xs font-semibold">{pc.tariff}</p>}
           {sessionSnapshot?.meter && (
             <small className="meter-status mt-2 block text-xs text-primary!">

@@ -7,11 +7,13 @@ import fcntl
 import json
 import os
 import subprocess
+import sys
 import uuid
+import zipfile
 from pathlib import Path
 
 from cd_http import JsonApi
-from client_release import IMAGE_ROOT, download_release, publish_mirror_key, release_id
+from client_release import IMAGE_ROOT, download_release, publish_mirror_key, release_id, verify_bundle
 from client_update_cd import write_json
 
 PREFIX = "/api/v1/client-updates"
@@ -115,13 +117,42 @@ def require_running_bundle(containers: list[dict], bundle: dict) -> None:
         raise ValueError("Required application services are missing")
 
 
-def publish_assignment(api, bundle: dict, directory: Path, accepted: list[str]) -> dict:
+def publish_assignment(
+    api,
+    bundle: dict,
+    directory: Path,
+    accepted: list[str],
+    *,
+    mirror: Path | None = None,
+    public_key: Path | None = None,
+) -> dict:
+    if api.request("GET", "/health/ready").get("status") != "ready":
+        raise ValueError("Backend is not ready")
+    current = api.request("GET", PREFIX + "/policy")["policy"]
+    state_path = directory / "assignment.json"
+    if state_path.is_symlink():
+        raise ValueError("Assignment journal cannot be a symlink")
+    saved = json.loads(state_path.read_bytes()) if state_path.exists() else None
     target = bundle["client"]
+    previous = saved.get("previous_release_id") if saved else None
+    if current and current["release_id"] != target["releaseId"] and mirror and public_key:
+        previous = None
+        try:
+            candidate = release_id(current["release_id"])
+            candidate_directory = mirror / candidate
+            if candidate_directory.is_symlink():
+                raise ValueError("Previous release directory must not be a link")
+            prior_client = verify_bundle(candidate_directory, candidate, public_key)["client"]
+            if prior_client["executableSha256"] == current["executable_sha256"]:
+                previous = candidate
+        except (OSError, ValueError, TypeError, AttributeError, subprocess.CalledProcessError, zipfile.BadZipFile):
+            print("Previous client release is unavailable or incompatible", file=sys.stderr)
     desired = {
         "release_id": target["releaseId"],
         "executable_sha256": target["executableSha256"],
-        "accepted_release_ids": sorted(set([target["releaseId"], *accepted])),
+        "accepted_release_ids": sorted({target["releaseId"], *accepted} | ({previous} if previous else set())),
     }
+    journal_fields = {**desired, "previous_release_id": previous}
     if len(desired["accepted_release_ids"]) > 32:
         raise ValueError("Too many compatible releases")
     for item in desired["accepted_release_ids"]:
@@ -132,25 +163,18 @@ def publish_assignment(api, bundle: dict, directory: Path, accepted: list[str]) 
             policy.get(key) == value for key, value in desired.items()
         )
 
-    if api.request("GET", "/health/ready").get("status") != "ready":
-        raise ValueError("Backend is not ready")
-    current = api.request("GET", PREFIX + "/policy")["policy"]
-    state_path = directory / "assignment.json"
-    if state_path.is_symlink():
-        raise ValueError("Assignment journal cannot be a symlink")
     if matches(current):
         write_json(
-            state_path, {**desired, "operation_id": current["operation_id"], "published": True}
+            state_path, {**journal_fields, "operation_id": current["operation_id"], "published": True}
         )
         return current
-    saved = json.loads(state_path.read_bytes()) if state_path.exists() else None
     if saved is not None and not saved.get("published"):
         if not matches(saved):
             raise ValueError("Resume the pending assignment before changing its compatibility list")
         operation = saved["operation_id"]
     else:
         operation = str(uuid.uuid4())
-    write_json(state_path, {**desired, "operation_id": operation, "published": False})
+    write_json(state_path, {**journal_fields, "operation_id": operation, "published": False})
     response = api.request(
         "POST",
         PREFIX + "/policy",
@@ -165,7 +189,7 @@ def publish_assignment(api, bundle: dict, directory: Path, accepted: list[str]) 
     confirmed = api.request("GET", PREFIX + "/policy")["policy"]
     if not matches(response) or not matches(confirmed) or confirmed["operation_id"] != operation:
         raise ValueError("Release assignment changed concurrently; inspect the backend policy")
-    write_json(state_path, {**desired, "operation_id": operation, "published": True})
+    write_json(state_path, {**journal_fields, "operation_id": operation, "published": True})
     return confirmed
 
 
@@ -207,7 +231,9 @@ def main() -> int:
             raise ValueError("Sync release directory cannot be a symlink")
         directory.mkdir(exist_ok=True, mode=0o700)
         api = JsonApi(args.backend, args.token_file, refresh=True)
-        policy = publish_assignment(api, bundle, directory, args.accepted_release_id)
+        policy = publish_assignment(
+            api, bundle, directory, args.accepted_release_id, mirror=mirror, public_key=args.public_key
+        )
         print(f"Published client {policy['release_id']}; PCs update independently")
     return 0
 

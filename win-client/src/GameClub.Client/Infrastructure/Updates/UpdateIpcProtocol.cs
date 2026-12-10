@@ -7,7 +7,7 @@ using System.Text.RegularExpressions;
 
 namespace GameClub.Client.Infrastructure.Updates;
 
-public sealed record UpdateIpcRequest(string Command, Guid DeploymentId, Guid RoundId);
+public sealed record UpdateIpcRequest(string Command, Guid DeploymentId, Guid RoundId, string? Result = null);
 public sealed record UpdateIpcStatus(
     [property: JsonRequired] string? DeviceId,
     [property: JsonRequired] string InstallationId,
@@ -31,6 +31,26 @@ public static class UpdateIpcProtocol
             Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar).ToUpperInvariant())))[..16]
         + "." + sessionId;
 
+    public const string StartupResultFile = ".startup-update-result";
+
+    public static string? ReadStartupResult(string directory)
+    {
+        try
+        {
+            var path = Path.Combine(directory, StartupResultFile);
+            if (!File.Exists(path) || new FileInfo(path).Length > 32
+                || (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                return null;
+            var value = File.ReadAllText(path);
+            return value is "current" or "updated" or "deferred" or "rolled_back" or "unavailable"
+                ? value : null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
     public static string ReleaseId(Assembly assembly)
     {
         var value = assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
@@ -40,7 +60,8 @@ public static class UpdateIpcProtocol
 }
 
 public sealed record ClientUpdateJournal(Guid DeploymentId, Guid RoundId, string ReleaseId,
-    string ExecutableSha256, string Stage, bool Blocked, string? OldExecutableSha256 = null);
+    string ExecutableSha256, string Stage, bool Blocked, string? OldExecutableSha256 = null,
+    bool Startup = false);
 
 public sealed class ClientUpdateStateStore
 {
@@ -56,12 +77,12 @@ public sealed class ClientUpdateStateStore
         var data = File.ReadAllBytes(_path);
         var value = JsonSerializer.Deserialize<ClientUpdateJournal>(data, UpdateIpcProtocol.Json)
             ?? throw new InvalidDataException("Invalid update journal");
-        if ((value.Stage == "completed") != !value.Blocked
+        if ((value.Stage == "completed" || value.Startup && value.Stage is ("rolled_back" or "deferred")) != !value.Blocked
             || value.DeploymentId == Guid.Empty || value.RoundId == Guid.Empty
             || !Regex.IsMatch(value.ReleaseId ?? "", @"\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z")
             || !Regex.IsMatch(value.ExecutableSha256 ?? "", @"\A[a-f0-9]{64}\z")
             || value.Stage is not ("prepared" or "closing" or "backup_pending" or "replace_pending"
-                or "verifying" or "installed" or "failed" or "rolled_back" or "completed"))
+                or "verifying" or "installed" or "failed" or "rolled_back" or "completed" or "deferred"))
             throw new InvalidDataException("Incomplete update journal");
         return value;
     }

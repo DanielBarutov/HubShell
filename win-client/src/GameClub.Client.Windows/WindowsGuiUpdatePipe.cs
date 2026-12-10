@@ -59,7 +59,8 @@ internal sealed class WindowsGuiUpdatePipe
                     var line = await reader.ReadLineAsync(timeout.Token);
                     if (line is null || line.Length > 4096) continue;
                     var request = JsonSerializer.Deserialize<UpdateIpcRequest>(line, UpdateIpcProtocol.Json);
-                    if (request is null || request.Command is not ("status" or "prepare" or "close" or "release")) continue;
+                    if (request is null || request.Command is not ("status" or "prepare" or "close" or "release"
+                        or "manual-request" or "manual-ready" or "manual-result")) continue;
                     var result = await _handle(request, timeout.Token);
                     await writer.WriteLineAsync(JsonSerializer.Serialize(result, UpdateIpcProtocol.Json).AsMemory(), timeout.Token);
                     await writer.FlushAsync(timeout.Token);

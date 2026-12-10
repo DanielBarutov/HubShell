@@ -64,7 +64,7 @@ public sealed class ClientExecutableInstaller
         if (Hash(restore) != journal.OldExecutableSha256)
             throw new InvalidDataException("Restore staging hash does not match backup");
         File.Move(restore, ExecutablePath, overwrite: true);
-        journal = journal with { Stage = "rolled_back", Blocked = true };
+        journal = journal with { Stage = "rolled_back", Blocked = !journal.Startup };
         _state.Write(journal);
         return journal;
     }
@@ -84,7 +84,7 @@ public sealed class ClientExecutableInstaller
             }
             if (journal.OldExecutableSha256 is not null && installed == journal.OldExecutableSha256)
             {
-                journal = journal with { Stage = "rolled_back", Blocked = true };
+                journal = journal with { Stage = "rolled_back", Blocked = !journal.Startup };
                 _state.Write(journal);
                 return journal;
             }
