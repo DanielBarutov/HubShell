@@ -5,9 +5,11 @@ import hashlib
 import uuid
 
 import pytest
+from faststream import AckPolicy
 from google.protobuf.timestamp_pb2 import Timestamp
 
 from gameclub.v2 import events_pb2, offline_session_snapshot_pb2
+from gameclub_backend.jobs import v2_client_facts_transport, v2_confirmed_analytics_transport
 from gameclub_backend.jobs.v2_event_transport import publish_server_outbox_until_stopped
 from gameclub_backend.modules.eventing_v2.application.chain import V2SessionChainService
 from gameclub_backend.modules.eventing_v2.application.outbox import V2ServerOutboxService
@@ -47,6 +49,14 @@ from gameclub_backend.modules.eventing_v2.infrastructure.snapshot_protobuf impor
 )
 
 CLIENT_SESSION_FACTS = "client_session_facts"
+
+
+@pytest.mark.parametrize(
+    "broker", [v2_client_facts_transport.broker, v2_confirmed_analytics_transport.broker]
+)
+def test_v2_worker_retries_before_ack_on_processing_error(broker) -> None:
+    """Проверяет подтверждение только после обработки и повтор при временном сбое."""
+    assert [subscriber.ack_policy for subscriber in broker.subscribers] == [AckPolicy.NACK_ON_ERROR]
 
 
 def make_event(

@@ -59,7 +59,8 @@ async def test_postgres_product_sale_reserves_stock_and_debits_once(postgres_dsn
     product_id: uuid.UUID | None = None
     client_id: uuid.UUID | None = None
     try:
-        catalog = CatalogService(PostgresCatalogRepository(lambda: engine))
+        catalog_repository = PostgresCatalogRepository(lambda: engine)
+        catalog = CatalogService(catalog_repository)
         product = await catalog.create_product(
             f"PgSaleProduct{uuid.uuid4().hex[:8]}",
             "integration",
@@ -79,7 +80,7 @@ async def test_postgres_product_sale_reserves_stock_and_debits_once(postgres_dsn
             "integration-test",
             f"pg-sale-deposit-{uuid.uuid4()}",
         )
-        sales = PostgresProductSaleRepository(lambda: engine)
+        sales = PostgresProductSaleRepository(lambda: engine, catalog_repository)
         service = ProductSaleService(sales, catalog, clients)
 
         results = await asyncio.gather(
@@ -143,7 +144,8 @@ async def test_postgres_concurrent_sale_key_with_different_payload_is_conflict(
     product_id: uuid.UUID | None = None
     client_id: uuid.UUID | None = None
     try:
-        catalog = CatalogService(PostgresCatalogRepository(lambda: engine))
+        catalog_repository = PostgresCatalogRepository(lambda: engine)
+        catalog = CatalogService(catalog_repository)
         product = await catalog.create_product(
             f"PgConflictProduct{uuid.uuid4().hex[:8]}",
             "integration",
@@ -163,7 +165,7 @@ async def test_postgres_concurrent_sale_key_with_different_payload_is_conflict(
             "integration-test",
             f"pg-conflict-deposit-{uuid.uuid4()}",
         )
-        sales = PostgresProductSaleRepository(lambda: engine)
+        sales = PostgresProductSaleRepository(lambda: engine, catalog_repository)
         service = ProductSaleService(sales, catalog, clients)
         results = await asyncio.gather(
             service.sell(
@@ -236,7 +238,8 @@ async def test_postgres_mixed_sale_fault_between_parts_retries_cash_and_transfer
     product_id: uuid.UUID | None = None
     client_id: uuid.UUID | None = None
     try:
-        catalog = CatalogService(PostgresCatalogRepository(lambda: engine))
+        catalog_repository = PostgresCatalogRepository(lambda: engine)
+        catalog = CatalogService(catalog_repository)
         product = await catalog.create_product(
             f"PgFaultProduct{uuid.uuid4().hex[:8]}",
             "integration",
@@ -257,7 +260,7 @@ async def test_postgres_mixed_sale_fault_between_parts_retries_cash_and_transfer
             f"pg-fault-deposit-{uuid.uuid4()}",
         )
         cash = FaultInjectingCashSettlement()
-        sales = PostgresProductSaleRepository(lambda: engine)
+        sales = PostgresProductSaleRepository(lambda: engine, catalog_repository)
         service = ProductSaleService(
             sales,
             catalog,

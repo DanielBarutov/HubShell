@@ -552,7 +552,7 @@ async def bonus_commerce(wallet_context):
         transaction = None
     else:
         catalog_repository = PostgresCatalogRepository(lambda: engine)
-        sale_repository = PostgresProductSaleRepository(lambda: engine)
+        sale_repository = PostgresProductSaleRepository(lambda: engine, catalog_repository)
         entitlement_repository = PostgresEntitlementRepository(lambda: engine)
 
         def transaction():

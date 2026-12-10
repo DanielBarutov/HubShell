@@ -236,16 +236,13 @@ class GuestSessionPaymentService:
         return await self._settle_pending(pending, actor)
 
     async def retry_pending(self, payment_id: uuid.UUID) -> GuestSessionPayment:
-        payment = await self.get(payment_id)
-        if payment.status is DirectPaymentStatus.NEEDS_REVIEW:
-            raise ApplicationError(
-                ErrorCode.CONFLICT,
-                "Guest payment requires explicit supervisor review",
-            )
-        if payment.status is DirectPaymentStatus.CONFIRMED:
-            return payment
         async with self._reconciliation_lock:
             payment = await self.get(payment_id)
+            if payment.status is DirectPaymentStatus.NEEDS_REVIEW:
+                raise ApplicationError(
+                    ErrorCode.CONFLICT,
+                    "Guest payment requires explicit supervisor review",
+                )
             if payment.status is DirectPaymentStatus.CONFIRMED:
                 return payment
             return await self._settle_pending(payment, payment.created_by)
@@ -261,7 +258,9 @@ class GuestSessionPaymentService:
         if payment.status is DirectPaymentStatus.CONFIRMED:
             return payment
         if payment.status is DirectPaymentStatus.NEEDS_REVIEW:
-            payment = await self._repository.save(payment.reopen_for_review(self._clock.now()))
+            payment = await self._repository.save(
+                payment.reopen_for_review(self._clock.now()), expected=payment
+            )
         result = await self.retry_pending(payment.id)
         await self._record_audit(
             action="guest_payment.review_retry",
@@ -310,7 +309,7 @@ class GuestSessionPaymentService:
                     updated = payment.schedule_retry(message, now)
                 else:
                     updated = payment.mark_needs_review(message, now)
-                await self._repository.save(updated)
+                await self._repository.save(updated, expected=payment)
             except Exception:
                 pass
             await self._record_audit(

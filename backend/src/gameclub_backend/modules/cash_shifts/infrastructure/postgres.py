@@ -386,7 +386,10 @@ class PostgresCashShiftRepository:
                     if existing_reference is not None:
                         raise ValueError("Cash reference has already been recorded")
                 shift_model = await session.scalar(
-                    select(CashShiftModel).where(CashShiftModel.id == shift_id).with_for_update()
+                    select(CashShiftModel)
+                    .where(CashShiftModel.id == shift_id)
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
                 )
                 if shift_model is None:
                     raise ValueError("Cash shift not found")

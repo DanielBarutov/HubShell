@@ -50,6 +50,13 @@ class V2SessionLeaseRevoker(typing.Protocol):
         """Revoke the V2 lease when its server session completes."""
 
 
+class SessionTransactionReader(typing.Protocol):
+    async def __call__(
+        self, transaction: typing.Any, session_id: uuid.UUID, *, for_update: bool = False
+    ) -> Session | None:
+        """Return a session without exposing its storage model."""
+
+
 class SessionTransactionWriter(typing.Protocol):
     async def require_access(
         self,

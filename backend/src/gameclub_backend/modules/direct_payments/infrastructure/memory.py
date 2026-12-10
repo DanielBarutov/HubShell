@@ -28,7 +28,9 @@ class InMemoryGuestSessionPaymentRepository:
         payment_id = self._by_key.get(key)
         return self._items.get(payment_id) if payment_id else None
 
-    async def save(self, payment: GuestSessionPayment) -> GuestSessionPayment:
+    async def save(
+        self, payment: GuestSessionPayment, *, expected: GuestSessionPayment | None = None
+    ) -> GuestSessionPayment:
         async with self._lock:
             existing = await self.get_by_idempotency_key(payment.idempotency_key)
             if existing is not None:
@@ -43,7 +45,11 @@ class InMemoryGuestSessionPaymentRepository:
                     or existing.payment_parts != payment.payment_parts
                 ):
                     raise ValueError("Idempotency key belongs to another payment")
-                if existing.id != payment.id:
+                if (
+                    existing.id != payment.id
+                    or existing.status is DirectPaymentStatus.CONFIRMED
+                    or (expected is not None and existing != expected)
+                ):
                     return existing
                 self._items[payment.id] = payment
                 return payment

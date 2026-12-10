@@ -8,7 +8,13 @@ from sqlalchemy import DateTime, Integer, String, select, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
-from gameclub_backend.infrastructure.database import EngineProvider, begin_session, open_session
+from gameclub_backend.infrastructure.database import (
+    EngineProvider,
+    application_transaction,
+    begin_session,
+    open_session,
+)
+from gameclub_backend.modules.catalog.application.ports import ProductInventory
 from gameclub_backend.modules.payment_methods.domain import PaymentPart
 from gameclub_backend.modules.sales.domain import (
     ProductPaymentMethod,
@@ -122,8 +128,9 @@ class ProductSaleModel(SalesBase):
 
 
 class PostgresProductSaleRepository:
-    def __init__(self, engine_provider: EngineProvider) -> None:
+    def __init__(self, engine_provider: EngineProvider, inventory: ProductInventory) -> None:
         self._engine_provider = engine_provider
+        self._inventory = inventory
 
     async def get_by_idempotency_key(self, idempotency_key: str) -> ProductSale | None:
         async with open_session(self._engine_provider) as session:
@@ -138,52 +145,23 @@ class PostgresProductSaleRepository:
             return model.to_domain() if model else None
 
     async def create_pending(self, sale: ProductSale) -> ProductSale:
-        async with open_session(self._engine_provider) as session:
-            async with begin_session(session):
-                await session.execute(
-                    text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-                    {"lock_key": f"product-sale:{sale.idempotency_key}"},
+        async with application_transaction(self._engine_provider) as session:
+            await session.execute(
+                text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+                {"lock_key": f"product-sale:{sale.idempotency_key}"},
+            )
+            existing = await session.scalar(
+                select(ProductSaleModel).where(
+                    ProductSaleModel.idempotency_key == sale.idempotency_key
                 )
-                existing = await session.scalar(
-                    select(ProductSaleModel).where(
-                        ProductSaleModel.idempotency_key == sale.idempotency_key
-                    )
-                )
-                if existing is not None:
-                    return existing.to_domain()
-                product = (
-                    (
-                        await session.execute(
-                            text(
-                                "SELECT price_cents, cost_price_cents, stock_quantity, active "
-                                "FROM products WHERE id = :product_id FOR UPDATE"
-                            ),
-                            {"product_id": sale.product_id},
-                        )
-                    )
-                    .mappings()
-                    .one_or_none()
-                )
-                if product is None:
-                    raise ValueError("Product not found")
-                if not product["active"]:
-                    raise ValueError("Product is inactive")
-                if product["stock_quantity"] < sale.quantity:
-                    raise ValueError("Insufficient product stock")
-                if (
-                    product["price_cents"] != sale.unit_price_cents
-                    or product["cost_price_cents"] != sale.unit_cost_price_cents
-                ):
-                    raise ValueError("Product price changed, retry the sale")
-                session.add(ProductSaleModel.from_domain(sale))
-                await session.execute(
-                    text(
-                        "UPDATE products SET stock_quantity = stock_quantity - :quantity "
-                        "WHERE id = :product_id"
-                    ),
-                    {"quantity": sale.quantity, "product_id": sale.product_id},
-                )
-                return sale
+            )
+            if existing is not None:
+                return existing.to_domain()
+            await self._inventory.reserve_stock(
+                sale.product_id, sale.quantity, sale.unit_price_cents, sale.unit_cost_price_cents
+            )
+            session.add(ProductSaleModel.from_domain(sale))
+            return sale
 
     async def complete(self, sale: ProductSale) -> ProductSale:
         async with open_session(self._engine_provider) as session:
@@ -200,24 +178,17 @@ class PostgresProductSaleRepository:
                 return model.to_domain()
 
     async def cancel(self, sale: ProductSale) -> ProductSale:
-        async with open_session(self._engine_provider) as session:
-            async with begin_session(session):
-                model = await session.get(ProductSaleModel, sale.id, with_for_update=True)
-                if model is None:
-                    raise ValueError("Product sale not found")
-                if model.status == ProductSaleStatus.CANCELLED.value:
-                    return model.to_domain()
-                if model.status == ProductSaleStatus.COMPLETED.value:
-                    return model.to_domain()
-                await session.execute(
-                    text(
-                        "UPDATE products SET stock_quantity = stock_quantity + :quantity "
-                        "WHERE id = :product_id"
-                    ),
-                    {"quantity": model.quantity, "product_id": model.product_id},
-                )
-                model.status = ProductSaleStatus.CANCELLED.value
+        async with application_transaction(self._engine_provider) as session:
+            model = await session.get(ProductSaleModel, sale.id, with_for_update=True)
+            if model is None:
+                raise ValueError("Product sale not found")
+            if model.status == ProductSaleStatus.CANCELLED.value:
                 return model.to_domain()
+            if model.status == ProductSaleStatus.COMPLETED.value:
+                return model.to_domain()
+            await self._inventory.release_stock(model.product_id, model.quantity)
+            model.status = ProductSaleStatus.CANCELLED.value
+            return model.to_domain()
 
     async def mark_needs_review(
         self,
