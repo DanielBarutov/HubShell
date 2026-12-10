@@ -91,11 +91,13 @@ jobs:
           release_id="commit-$GITHUB_SHA"
           if [ "$GITHUB_REF_TYPE" = tag ]; then release_id="$GITHUB_REF_NAME"; fi
           dotnet publish win-client/src/GameClub.Client.Windows/GameClub.Client.Windows.csproj -c Release -r win-x64 --self-contained true -p:Platform=x64 -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:IncludeAllContentForSelfExtract=false -p:EnableCompressionInSingleFile=false -p:PublishTrimmed=false -p:DebugType=None -p:DebugSymbols=false -p:InformationalVersion="$GITHUB_SHA" -p:HubShellReleaseId="$release_id" -o output/client
-          dotnet publish win-client/src/GameClub.Client.Watchdog/GameClub.Client.Watchdog.csproj -c Release -r win-x64 --self-contained true -p:Platform=x64 -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=false -p:PublishTrimmed=false -p:DebugType=None -p:DebugSymbols=false -o output/watchdog
           umask 077
           key_path="$RUNNER_TEMP/hubshell-release-signing.pem"
           trap 'rm -f "$key_path"' EXIT
           printf '%s' "$CLIENT_UPDATE_SIGNING_KEY_PEM" > "$key_path"
+          openssl pkey -in "$key_path" -pubout -out "$RUNNER_TEMP/hubshell-release-public.pem"
+          dotnet publish win-client/src/GameClub.Client.Updater/GameClub.Client.Updater.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o output/updater
+          dotnet publish win-client/src/GameClub.Client.Watchdog/GameClub.Client.Watchdog.csproj -c Release -r win-x64 --self-contained true -p:Platform=x64 -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=false -p:PublishTrimmed=false -p:DebugType=None -p:DebugSymbols=false -p:HubShellReleasePublicKeyFile="$RUNNER_TEMP/hubshell-release-public.pem" -p:HubShellUpdaterFile="$GITHUB_WORKSPACE/output/updater/HubUpdater.exe" -o output/watchdog
           python3 scripts/build-client-release.py --client output/client/HubShell.exe --watchdog output/watchdog/HubShell.Watchdog.exe --output output/release --release-id "$release_id" --commit "$GITHUB_SHA" --signing-key "$key_path"
       - name: Build and publish images by commit
         shell: bash

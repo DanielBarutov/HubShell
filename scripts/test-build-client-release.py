@@ -98,21 +98,12 @@ class ReleasePackagingTests(unittest.TestCase):
         self.build()
         with zipfile.ZipFile(self.output / "HubShell.Setup.zip") as archive:
             self.assertEqual(
-                archive.read("README.txt"),
-                (Path(__file__).resolve().parents[1] / "win-client" / "INSTALL.txt").read_bytes(),
+                set(archive.namelist()),
+                {"HubShell.exe", "HubShell.Watchdog.exe", "server.ini"},
             )
             self.assertEqual(
-                set(archive.namelist()),
-                {
-                    "HubShell.exe",
-                    "HubShell.Watchdog.exe",
-                    "install-windows.ps1",
-                    "start-service.ps1",
-                    "start-service.cmd",
-                    "uninstall-windows.ps1",
-                    "server.ini.example",
-                    "README.txt",
-                },
+                archive.read("server.ini"),
+                (Path(__file__).resolve().parents[1] / "win-client" / "server.ini.example").read_bytes(),
             )
             self.assertEqual(archive.read("HubShell.Watchdog.exe"), self.watchdog.read_bytes())
             self.assertEqual(archive.read("HubShell.exe"), self.client.read_bytes())

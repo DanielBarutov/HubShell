@@ -35,6 +35,43 @@ public sealed class WindowsClientHost : IClientHost
     private readonly V2LocalLedgerCoordinator _v2Ledger;
     private readonly ClientUpdateStateStore _updateState = new(AppContext.BaseDirectory);
 
+    private readonly BootstrapSnapshotVerifier? _bootstrapVerifier;
+
+    private sealed class BootstrapSnapshotVerifier : IOfflineSnapshotSignatureVerifier
+    {
+        private IOfflineSnapshotSignatureVerifier? _current;
+
+        public bool Verify(string signingKeyId, ReadOnlyMemory<byte> payload, ReadOnlyMemory<byte> signature) =>
+            Volatile.Read(ref _current)?.Verify(signingKeyId, payload, signature) == true;
+
+        public async Task LoadAsync(Uri origin, CancellationToken token)
+        {
+            using var handler = new HttpClientHandler { AllowAutoRedirect = false };
+            using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(5), MaxResponseContentBufferSize = 16384 };
+            var endpoint = new Uri(origin, "/api/v1/client-bootstrap");
+            while (!token.IsCancellationRequested)
+            {
+                try
+                {
+                    using var response = await http.GetAsync(endpoint, token);
+                    response.EnsureSuccessStatusCode();
+                    using var json = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(token));
+                    var keys = json.RootElement.GetProperty("snapshot_public_keys").Deserialize<Dictionary<string, string>>()
+                        ?? throw new JsonException("Snapshot public keys are missing");
+                    Volatile.Write(ref _current, new V2Ed25519OfflineSnapshotSignatureVerifier(keys));
+                    return;
+                }
+                catch (Exception error) when (!token.IsCancellationRequested &&
+                    error is HttpRequestException or OperationCanceledException or JsonException or ArgumentException or
+                        KeyNotFoundException or InvalidOperationException)
+                {
+                    ClientLog.Info("bootstrap", $"Snapshot keys unavailable: {error.GetType().Name}");
+                }
+                await Task.Delay(TimeSpan.FromSeconds(10), token);
+            }
+        }
+    }
+
     public WindowsClientHost()
     {
         var environment = DeploymentSettings.EnvironmentName;
@@ -58,8 +95,10 @@ public sealed class WindowsClientHost : IClientHost
             v2ServerEventsEndpoint = new Uri(eventsAddress, "/api/events/server");
         }
         var v2Login = new V2OfflineLoginCoordinator(backend, v2Ledger);
-        var v2Verifier = new V2Ed25519OfflineSnapshotSignatureVerifier(
-            DeploymentSettings.V2SnapshotPublicKeys);
+        IOfflineSnapshotSignatureVerifier v2Verifier =
+            DeploymentSettings.ServerAddress is not null && string.IsNullOrWhiteSpace(DeploymentSettings.ConfiguredSnapshotKeys)
+                ? (_bootstrapVerifier = new BootstrapSnapshotVerifier())
+                : new V2Ed25519OfflineSnapshotSignatureVerifier(DeploymentSettings.V2SnapshotPublicKeys);
         ViewModel = new MainViewModel(
             new ClientSessionCoordinator(
                 backend,
@@ -95,6 +134,28 @@ public sealed class WindowsClientHost : IClientHost
 
     public IClientWindowAdapter? WindowAdapter => _windowAdapter;
 
+    private TaskCompletionSource<string>? _manualUpdate;
+    private bool _manualUpdateTaken;
+
+    public bool CanCheckUpdates => DeploymentSettings.ServerAddress is not null;
+
+    public async Task<string> CheckUpdatesAsync()
+    {
+        if (!CanCheckUpdates || !ViewModel.IsMaintenanceMode || ViewModel.HasActiveGameSession)
+            return "Проверка доступна в режиме обслуживания без активной игры.";
+        if (_manualUpdate is not null) return "Проверка уже выполняется.";
+        var request = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _manualUpdateTaken = false;
+        _manualUpdate = request;
+        try
+        {
+            return await request.Task.WaitAsync(TimeSpan.FromSeconds(90), ViewModel.LifetimeToken);
+        }
+        catch (TimeoutException) { return "Служба обновления не ответила."; }
+        catch (OperationCanceledException) { return "Проверка завершена."; }
+        finally { _manualUpdate = null; }
+    }
+
     public async Task StartAsync()
     {
         if (_started)
@@ -103,6 +164,8 @@ public sealed class WindowsClientHost : IClientHost
         }
 
         _started = true;
+        if (_bootstrapVerifier is not null && DeploymentSettings.ServerAddress is { } origin)
+            ViewModel.TrackBackgroundTask(_bootstrapVerifier.LoadAsync(origin, ViewModel.LifetimeToken));
         _releaseAllowed = DeploymentSettings.V2EventsHttpAddress is null;
         try { ViewModel.ApplyDeploymentBlock(!_releaseAllowed || _updateState.Read()?.Blocked == true); }
         catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException)
@@ -177,7 +240,9 @@ public sealed class WindowsClientHost : IClientHost
                 ViewModel.ApplyLockdownPolicy,
                 ViewModel.ApplySessionSnapshotFromHeartbeat,
                 ViewModel.ApplyHeartbeatConnectionState,
-                () => ViewModel.LockClient("Место отключено администратором")));
+                () => ViewModel.LockClient("Место отключено администратором"),
+                readStartupUpdateResult: DeploymentSettings.ServerAddress is null ? null
+                    : () => UpdateIpcProtocol.ReadStartupResult(AppContext.BaseDirectory)));
         ViewModel.TrackBackgroundTask(
             ViewModel.RunCommandLoopAsync(
                 new V2WindowsCommandExecutor(
@@ -187,6 +252,32 @@ public sealed class WindowsClientHost : IClientHost
 
     private async Task<UpdateIpcStatus> HandleUpdateRequestAsync(UpdateIpcRequest request, CancellationToken token)
     {
+        var releaseId = UpdateIpcProtocol.ReleaseId(typeof(Program).Assembly);
+        if (request.Command is "manual-request" or "manual-result")
+        {
+            var pendingRequest = request.Command == "manual-request" && _manualUpdate is not null
+                && !_manualUpdateTaken && ViewModel.IsMaintenanceMode && !ViewModel.HasActiveGameSession;
+            if (pendingRequest) _manualUpdateTaken = true;
+            if (request.Command == "manual-result")
+            {
+                _manualUpdate?.TrySetResult(request.Result switch
+                {
+                    "current" => "Установлена актуальная версия.",
+                    "updated" => "Обновление установлено.",
+                    "deferred" => "Установка отложена. Проверьте сессию и синхронизацию с сервером.",
+                    "rolled_back" => "Восстановлена предыдущая версия.",
+                    _ => "Выпуск недоступен. Повторите проверку позже.",
+                });
+                try { ViewModel.ApplyDeploymentBlock(!_releaseAllowed || _updateStateFault || _updateState.Read()?.Blocked == true); }
+                catch (Exception error) when (error is IOException or InvalidDataException or JsonException or UnauthorizedAccessException)
+                {
+                    _updateStateFault = true;
+                    ViewModel.ApplyDeploymentBlock(true);
+                }
+            }
+            return new(_enrollment.DeviceId, _enrollment.InstallationId, releaseId, false, 0,
+                pendingRequest, ViewModel.IsDeploymentBlocked);
+        }
         ClientUpdateJournal? journal;
         try { journal = _updateState.Read(); }
         catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException)
@@ -197,7 +288,8 @@ public sealed class WindowsClientHost : IClientHost
         }
         var matches = journal is not null && journal.DeploymentId == request.DeploymentId
             && journal.RoundId == request.RoundId;
-        if (request.Command == "prepare" && matches && journal!.Blocked)
+        if ((request.Command == "prepare" || request.Command == "close" && journal?.Startup == true)
+            && matches && journal!.Blocked)
             ViewModel.ApplyDeploymentBlock(true);
         if (request.Command == "release" && matches && !journal!.Blocked && !_updateStateFault)
             ViewModel.ApplyDeploymentBlock(!_releaseAllowed);
@@ -210,7 +302,7 @@ public sealed class WindowsClientHost : IClientHost
             active = ViewModel.HasActiveGameSession || snapshot?.Ledger.Status is
                 V2LocalSessionStatus.Active or V2LocalSessionStatus.NeedsReview;
             pending = snapshot?.PendingOutbox.Count ?? 0;
-            if (snapshot?.PendingPortalPackagePurchase is not null) pending++;
+            if (snapshot?.PendingPortalPackagePurchase is not null || snapshot?.PendingSourceTransfer is not null) pending++;
             if (snapshot?.PendingMinuteBonusRequest is not null || snapshot?.MinuteBonusCancellationPending == true) pending++;
             pending += snapshot?.ServerEventIssues?.Count ?? 0;
         }
@@ -221,6 +313,20 @@ public sealed class WindowsClientHost : IClientHost
         }
         var ready = _updateRecoveryCompleted && !_updateStateFault && !active && pending == 0
             && !string.IsNullOrWhiteSpace(_enrollment.DeviceId) && _v2EventsHttpClient is not null;
+        if (request.Command == "manual-ready" || request.Command == "close" && journal?.Startup == true)
+        {
+            try
+            {
+                ready = ready && _manualUpdateTaken && _manualUpdate is not null && ViewModel.IsMaintenanceMode
+                    && await WindowsUpdatePreflight.FactsAreConfirmedAsync(snapshot, token)
+                    && _manualUpdate is not null && ViewModel.IsMaintenanceMode && !ViewModel.HasActiveGameSession;
+            }
+            catch (Exception error) when (error is HttpRequestException or JsonException or InvalidOperationException
+                || error is OperationCanceledException && !token.IsCancellationRequested)
+            {
+                ready = false;
+            }
+        }
         var closing = request.Command == "close" && ready && matches && journal!.Blocked
             && ViewModel.IsDeploymentBlocked;
         if (closing) ViewModel.AuthorizeUpdateShutdown();
@@ -234,7 +340,8 @@ public sealed class WindowsClientHost : IClientHost
     private async Task RunGuiUpdateLoopAsync(CancellationToken token)
     {
         var endpoint = new Uri(DeploymentSettings.V2EventsHttpAddress!, "/api/v1/client-updates/gui/current?release_id="
-            + Uri.EscapeDataString(UpdateIpcProtocol.ReleaseId(typeof(Program).Assembly)));
+            + Uri.EscapeDataString(UpdateIpcProtocol.ReleaseId(typeof(Program).Assembly))
+            + (DeploymentSettings.ServerAddress is not null ? "&include_deployment=false" : ""));
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(5));
         do
         {

@@ -102,3 +102,26 @@ async def test_release_store_rejects_client_from_another_running_server(tmp_path
     store = LocalClientReleaseStore(str(tmp_path), str(tmp_path / "trusted.pem"), "another-server")
     with pytest.raises(ApplicationError, match="differs from the running server"):
         await store.executable_hash("signed-v1")
+
+
+async def test_public_current_release_tracks_running_server_and_complete_mirror(tmp_path):
+    from httpx import ASGITransport, AsyncClient
+
+    from gameclub_backend.config import Settings
+    from gameclub_backend.presentation.http.app import create_app
+
+    signed_release(tmp_path)
+    signed_release(tmp_path, "other-release")
+    app = create_app(Settings(client_release_root=str(tmp_path), server_release_id="signed-v1"))
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        url = "/api/v1/client-updates/releases/current"
+        response = await client.get(url)
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-store"
+        assert response.json() == {"release_id": "signed-v1"}
+
+        response = await client.get("/api/v1/client-updates/releases/signed-v1/release.json.sig")
+        assert response.content == (tmp_path / "signed-v1" / "release.json.sig").read_bytes()
+
+        (tmp_path / "signed-v1" / "HubShell.zip").unlink()
+        assert (await client.get(url)).status_code == 404

@@ -48,6 +48,7 @@ public partial class MainWindow : Window
             this.FindControl<TextBlock>("BuildCommitLabel")!.Text = commit[..7];
         }
 
+        this.FindControl<Button>("CheckUpdatesButton")!.IsVisible = clientHost.CanCheckUpdates;
         this.FindControl<Button>("OpenDesktopButton")!.IsVisible = clientHost.WindowAdapter is not null;
         this.FindControl<Button>("TestTimeNotificationButton")!.IsVisible = clientHost.WindowAdapter is not null;
         TransparencyLevelHint = [WindowTransparencyLevel.Transparent];
@@ -248,6 +249,17 @@ public partial class MainWindow : Window
         {
             this.FindControl<TextBox>("ManagerPasswordBox")?.Focus();
         }
+    }
+
+    private async void CheckUpdates(object? sender, RoutedEventArgs args)
+    {
+        if (!ViewModel.IsMaintenanceMode || sender is not Button button) return;
+        var status = this.FindControl<TextBlock>("UpdateCheckStatus")!;
+        button.IsEnabled = false;
+        status.Text = "Проверка обновлений…";
+        status.IsVisible = true;
+        try { status.Text = await _clientHost.CheckUpdatesAsync(); }
+        finally { button.IsEnabled = true; }
     }
 
     private void OpenDesktop(object? sender, RoutedEventArgs args) =>

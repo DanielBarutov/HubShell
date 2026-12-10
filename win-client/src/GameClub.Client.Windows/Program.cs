@@ -18,11 +18,21 @@ internal static class Program
             System.ServiceProcess.ServiceBase.Run(new ClientWatchdogService());
             return;
         }
+        if (WindowsClientSetup.HandleStartup(args) || WindowsClientSetup.UseRunningWatchdog(args))
+            return;
+
         using var instance = new Mutex(true, @"Local\HubShell.Client", out var firstInstance);
         if (!firstInstance)
         {
+            if (args is ["--update-preflight"]) Environment.ExitCode = 1;
             return;
         }
+        if (args is ["--update-preflight"])
+        {
+            Environment.ExitCode = WindowsUpdatePreflight.CanReplaceAsync().GetAwaiter().GetResult() ? 0 : 1;
+            return;
+        }
+
         ClientLog.Initialize("windows");
         ClientLog.Info("startup", $"arguments={args.Length} log={ClientLog.FilePath}");
         StartupDiagnostics.Info($"Avalonia Windows startup: PID={Environment.ProcessId}");
@@ -47,7 +57,7 @@ internal static class Program
             AppBuilder.Configure<App>()
                 .UsePlatformDetect()
                 .LogToTrace()
-                .StartWithClassicDesktopLifetime(args);
+                .StartWithClassicDesktopLifetime(args is [ClientProcessRecovery.ManagedLaunchArgument] ? [] : args);
         }
         catch (Exception error)
         {

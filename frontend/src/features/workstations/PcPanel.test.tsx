@@ -75,6 +75,7 @@ describe("панель игрового ПК", () => {
       status: "online",
       last_seen_at: null,
       client_version: version,
+      capabilities: ["v2.local-ledger", "startup-update.result=rolled_back"],
       disabled_reason: null,
       theme: "standard",
     });
@@ -83,8 +84,10 @@ describe("панель игрового ПК", () => {
 
     if (expected === null) {
       expect(screen.queryByText(/Версия клиента/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/Последняя проверка/)).not.toBeInTheDocument();
     } else {
       const label = screen.getByText(`Версия клиента: ${expected}`);
+      expect(screen.getByText("Последняя проверка: Восстановлена предыдущая версия")).toBeInTheDocument();
       if (version) expect(label).toHaveAttribute("title", version);
     }
   });

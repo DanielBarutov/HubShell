@@ -16,6 +16,11 @@ public static class DeploymentSettings
     private static readonly Lazy<IReadOnlyDictionary<string, string>> FileSettings = new(
         () => LoadConfiguration(Path.Combine(AppContext.BaseDirectory, "server.ini")));
 
+    public static Uri? ServerAddress => ReadFileSetting("ServerAddress") is { } value
+        ? new Uri(value) : null;
+
+    internal static Uri DefaultGrpcEndpoint(Uri server) => new UriBuilder(server) { Port = 51051 }.Uri;
+
     public static Uri GrpcAddress => ResolveAddress(
         "GAMECLUB_GRPC_ADDRESS",
         "GameClubGrpcAddress",
@@ -27,6 +32,7 @@ public static class DeploymentSettings
         {
             var value = ReadRuntimeOverride("GAMECLUB_V2_EVENTS_HTTP_ADDRESS")
                 ?? ReadFileSetting("V2EventsHttpAddress")
+                ?? ServerAddress?.AbsoluteUri
                 ?? ReadMetadata("GameClubV2EventsHttpAddress");
             if (string.IsNullOrWhiteSpace(value))
             {
@@ -45,11 +51,12 @@ public static class DeploymentSettings
     }
 
     public static IReadOnlyDictionary<string, string> V2SnapshotPublicKeys =>
-        V2SnapshotPublicKeyRing.Parse(
-            ReadRuntimeOverride("GAMECLUB_V2_SNAPSHOT_PUBLIC_KEYS")
-            ?? ReadFileSetting("V2SnapshotPublicKeys")
-            ?? ReadMetadata("GameClubV2SnapshotPublicKeys")
-            ?? string.Empty);
+        V2SnapshotPublicKeyRing.Parse(ConfiguredSnapshotKeys ?? string.Empty);
+
+    internal static string? ConfiguredSnapshotKeys =>
+        ReadRuntimeOverride("GAMECLUB_V2_SNAPSHOT_PUBLIC_KEYS")
+        ?? ReadFileSetting("V2SnapshotPublicKeys")
+        ?? ReadMetadata("GameClubV2SnapshotPublicKeys");
 
     private static Uri ResolveAddress(
         string environmentVariable,
@@ -58,6 +65,7 @@ public static class DeploymentSettings
     {
         var value = ReadRuntimeOverride(environmentVariable)
             ?? ReadFileSetting("GrpcAddress")
+            ?? (ServerAddress is { } server ? DefaultGrpcEndpoint(server).AbsoluteUri : null)
             ?? ReadMetadata(metadataKey)
             ?? fallback;
         if (!Uri.TryCreate(value, UriKind.Absolute, out var endpoint))
@@ -92,7 +100,7 @@ public static class DeploymentSettings
             }
             var key = line[..separator].Trim();
             var value = line[(separator + 1)..].Trim();
-            if (!new[] { "GrpcAddress", "V2EventsHttpAddress", "V2SnapshotPublicKeys" }
+            if (!new[] { "ServerAddress", "GrpcAddress", "V2EventsHttpAddress", "V2SnapshotPublicKeys" }
                 .Contains(key, StringComparer.OrdinalIgnoreCase) || !settings.TryAdd(key, value))
             {
                 throw new InvalidOperationException($"server.ini: unknown or repeated key {key}");
@@ -104,17 +112,36 @@ public static class DeploymentSettings
                     throw new InvalidOperationException($"server.ini: {key} must be an absolute URI");
                 }
                 EndpointPolicy.Validate(endpoint, key, EnvironmentName);
+                if (key.Equals("ServerAddress", StringComparison.OrdinalIgnoreCase)
+                    && (endpoint.AbsolutePath != "/" || endpoint.UserInfo.Length != 0
+                        || endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0))
+                    throw new InvalidOperationException("server.ini: ServerAddress must contain only the server origin");
             }
-            if (key.Equals("GrpcAddress", StringComparison.OrdinalIgnoreCase) && value.Length == 0)
+            if (value.Length == 0 && (key.Equals("GrpcAddress", StringComparison.OrdinalIgnoreCase)
+                || key.Equals("ServerAddress", StringComparison.OrdinalIgnoreCase)))
             {
-                throw new InvalidOperationException("server.ini: GrpcAddress is required");
+                throw new InvalidOperationException($"server.ini: {key} is required");
             }
         }
-        if (!settings.ContainsKey("GrpcAddress"))
+        if (!settings.ContainsKey("GrpcAddress") && !settings.ContainsKey("ServerAddress"))
         {
-            throw new InvalidOperationException("server.ini: GrpcAddress is required");
+            throw new InvalidOperationException("server.ini: ServerAddress or GrpcAddress is required");
         }
         return settings;
+    }
+
+    internal static string MigrationConfiguration(string installedIni)
+    {
+        var settings = LoadConfiguration(installedIni);
+        var original = File.ReadAllText(installedIni);
+        if (settings.ContainsKey("ServerAddress")) return original;
+        if (!settings.TryGetValue("V2EventsHttpAddress", out var address)
+            || !Uri.TryCreate(address, UriKind.Absolute, out var origin)
+            || origin.AbsolutePath != "/" || origin.UserInfo.Length != 0
+            || origin.Query.Length != 0 || origin.Fragment.Length != 0)
+            throw new InvalidDataException("В старом server.ini нужен HTTP-адрес сервера V2EventsHttpAddress.");
+        return original.TrimEnd() + Environment.NewLine + "ServerAddress=" + origin.GetLeftPart(UriPartial.Authority)
+            + Environment.NewLine;
     }
 
     private static string? ReadRuntimeOverride(string key)

@@ -83,6 +83,41 @@ class ClientSyncTests(unittest.TestCase):
         self.assertEqual(result["operation_id"], saved["operation_id"])
         self.assertEqual(len(self.backend.posts), 1)
 
+    def test_previous_verified_release_survives_lost_response(self):
+        self.backend.policy = {
+            "release_id": "v-previous",
+            "executable_sha256": "b" * 64,
+            "accepted_release_ids": ["v-previous", "v-obsolete"],
+        }
+        mirror = self.root / "mirror"
+        key = self.root / "trusted.pem"
+        self.backend.lost = True
+        verified = {"client": {"executableSha256": "b" * 64}}
+        with patch.dict(publish.__globals__, {"verify_bundle": unittest.mock.Mock(return_value=verified)}):
+            with self.assertRaises(ConnectionResetError):
+                publish(self.backend, self.bundle, self.root, [], mirror=mirror, public_key=key)
+            retry = publish(self.backend, self.bundle, self.root, [], mirror=mirror, public_key=key)
+        self.assertEqual(len(self.backend.posts), 1)
+        self.assertEqual(retry["accepted_release_ids"], ["v-new", "v-previous"])
+
+    def test_previous_invalid_or_different_bundle_is_not_retained(self):
+        for verification in (
+            unittest.mock.Mock(side_effect=ValueError("incompatible protocol")),
+            unittest.mock.Mock(return_value={"client": {"executableSha256": "c" * 64}}),
+        ):
+            with self.subTest(verification=verification):
+                self.backend.policy = {
+                    "release_id": "v-previous",
+                    "executable_sha256": "b" * 64,
+                    "accepted_release_ids": ["v-previous"],
+                }
+                with patch.dict(publish.__globals__, {"verify_bundle": verification}):
+                    result = publish(
+                        self.backend, self.bundle, self.root, [],
+                        mirror=self.root / "mirror", public_key=self.root / "trusted.pem",
+                    )
+                self.assertEqual(result["accepted_release_ids"], ["v-new"])
+
     def test_unhealthy_backend_never_publishes(self):
         """Неготовый backend не получает назначение и не создаёт journal успешной доставки."""
         self.backend.ready = False

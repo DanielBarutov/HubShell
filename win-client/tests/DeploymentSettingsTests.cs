@@ -20,6 +20,53 @@ public sealed class DeploymentSettingsTests
         finally { File.Delete(path); }
     }
 
+    [Theory]
+    [InlineData("http://192.168.1.10:8100", "http://192.168.1.10:51051/")]
+    [InlineData("https://club.example", "https://club.example:51051/")]
+    public void SingleServerOriginProvidesTheDefaultGrpcEndpoint(string address, string grpc)
+    {
+        var path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(path, $"ServerAddress={address}");
+            var server = new Uri(DeploymentSettings.LoadConfiguration(path)["ServerAddress"]);
+            Assert.Equal(new Uri(grpc), DeploymentSettings.DefaultGrpcEndpoint(server));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void MigrationPreservesExistingSettingsAndUsesExistingHttpOrigin()
+    {
+        var path = Path.GetTempFileName();
+        try
+        {
+            const string original = "; existing installation\nGrpcAddress=http://10.0.0.1:50051\n"
+                + "V2EventsHttpAddress=http://10.0.0.1:8100\nV2SnapshotPublicKeys=club=YWJjZA==\n";
+            File.WriteAllText(path, original);
+            var migrated = DeploymentSettings.MigrationConfiguration(path);
+            Assert.Equal(original, File.ReadAllText(path));
+            Assert.Contains("GrpcAddress=http://10.0.0.1:50051", migrated);
+            Assert.Contains("V2SnapshotPublicKeys=club=YWJjZA==", migrated);
+            File.WriteAllText(path, migrated);
+            Assert.Equal("http://10.0.0.1:8100", DeploymentSettings.LoadConfiguration(path)["ServerAddress"]);
+            Assert.Equal(migrated, DeploymentSettings.MigrationConfiguration(path));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void MigrationCannotGuessAnUnknownLegacyHttpOrigin()
+    {
+        var path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(path, "GrpcAddress=http://10.0.0.1:51051");
+            Assert.Throws<InvalidDataException>(() => DeploymentSettings.MigrationConfiguration(path));
+        }
+        finally { File.Delete(path); }
+    }
+
     [Fact]
     public void RuntimeReadsIniBesideExecutableAndAllowsExistingEnvironmentOverride()
     {
@@ -46,6 +93,11 @@ public sealed class DeploymentSettingsTests
     }
 
     [Theory]
+    [InlineData("ServerAddress=")]
+    [InlineData("ServerAddress=https://club.local/subpath")]
+    [InlineData("ServerAddress=https://someone@club.local")]
+    [InlineData("ServerAddress=https://club.local?x=y")]
+    [InlineData("ServerAddress=http://203.0.113.10:8100")]
     [InlineData("GrpcAddress=garbage")]
     [InlineData("GrpcAddress=http://203.0.113.10:50051")]
     [InlineData("GrpcAddress=")]

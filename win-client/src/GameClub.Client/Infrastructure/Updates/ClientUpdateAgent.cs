@@ -278,39 +278,12 @@ public sealed class ClientUpdateAgent
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(TimeSpan.FromMinutes(2));
         token = deadline.Token;
-        var release = $"/api/v1/client-updates/releases/{Uri.EscapeDataString(item.ReleaseId)}/";
-        var bytes = await DownloadAsync(release + "release.json", 16384, token);
-        var signature = await DownloadAsync(release + "release.json.sig", 2048, token);
-        var manifest = ClientUpdatePackage.VerifyManifest(bytes, signature, _publicKey, backendProtocol, 1);
-        if (manifest.ReleaseId != item.ReleaseId || manifest.ExecutableSha256 != item.ExecutableSha256)
+        var source = new ClientReleaseSource(_http, _backend, _publicKey);
+        var manifest = await source.LoadManifestAsync(item.ReleaseId, backendProtocol, token);
+        if (manifest.ExecutableSha256 != item.ExecutableSha256)
             throw new InvalidDataException("Signed package does not match deployment");
         var directory = Path.Combine(_directory, ".updates", item.Id.ToString("N"));
-        Directory.CreateDirectory(directory);
-        if ((File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0)
-            throw new InvalidDataException("Update staging cannot be a link");
-        var staged = Path.Combine(directory, "HubShell.exe.new");
-        if (File.Exists(staged) && ClientExecutableInstaller.Hash(staged) == manifest.ExecutableSha256)
-            return (manifest, staged);
-        if (File.Exists(staged)) File.Delete(staged);
-        var archivePath = Path.Combine(directory, "HubShell.zip");
-        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(_backend, release + "HubShell.zip"));
-        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
-        response.EnsureSuccessStatusCode();
-        await using (var output = new FileStream(archivePath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true))
-        await using (var input = await response.Content.ReadAsStreamAsync(token))
-        {
-            var buffer = new byte[81920];
-            long size = 0;
-            int count;
-            while ((count = await input.ReadAsync(buffer, token)) != 0)
-            {
-                size += count;
-                if (size > manifest.ArchiveBytes) throw new InvalidDataException("Archive exceeds signed size");
-                await output.WriteAsync(buffer.AsMemory(0, count), token);
-            }
-            if (size != manifest.ArchiveBytes) throw new InvalidDataException("Incomplete archive");
-        }
-        return (manifest, await ClientUpdatePackage.ExtractVerifiedExecutableAsync(manifest, archivePath, directory, token));
+        return (manifest, await source.StageAsync(manifest, directory, token));
     }
 
     private object ReportBody(AgentDeployment item, UpdateIpcStatus status, string stage, long sequence,
@@ -354,19 +327,4 @@ public sealed class ClientUpdateAgent
         catch { response.Dispose(); throw; }
     }
 
-    private async Task<byte[]> DownloadAsync(string path, int limit, CancellationToken token)
-    {
-        using var response = await _http.GetAsync(new Uri(_backend, path), HttpCompletionOption.ResponseHeadersRead, token);
-        response.EnsureSuccessStatusCode();
-        await using var input = await response.Content.ReadAsStreamAsync(token);
-        using var output = new MemoryStream();
-        var buffer = new byte[4096];
-        int count;
-        while ((count = await input.ReadAsync(buffer, token)) != 0)
-        {
-            if (output.Length + count > limit) throw new InvalidDataException("Release metadata exceeds limit");
-            output.Write(buffer, 0, count);
-        }
-        return output.ToArray();
-    }
 }

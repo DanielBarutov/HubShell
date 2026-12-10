@@ -2,6 +2,11 @@ namespace GameClub.Client.Windows;
 
 internal static class ClientProcessRecovery
 {
+    internal const string ManagedLaunchArgument = "--watchdog-launch";
+
+    internal static bool ShouldUseWatchdog(string[] args, bool installed, bool consoleSession) =>
+        args.Length == 0 && installed && consoleSession;
+
     public static string ClientExecutable(string installationDirectory) =>
         Path.Combine(installationDirectory, "HubShell.exe");
 

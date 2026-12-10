@@ -131,6 +131,7 @@ public sealed class AvaloniaHostSmokeTests
         Assert.True(window.FindControl<Button>("HideToTrayButton")!.IsVisible);
         Assert.False(window.FindControl<Button>("CompactWidgetButton")!.IsVisible);
         Assert.False(window.FindControl<Button>("OpenDesktopButton")!.IsVisible);
+        Assert.False(window.FindControl<Button>("CheckUpdatesButton")!.IsVisible);
     }
 
     [Theory]

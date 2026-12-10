@@ -9,7 +9,13 @@
     <NuGetAudit>false</NuGetAudit>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="$(HubShellUpdaterFile)" LogicalName="HubShell.Updater.exe"
+                      Condition="'$(HubShellUpdaterFile)' != ''" />
+    <EmbeddedResource Include="$(HubShellReleasePublicKeyFile)" LogicalName="HubShell.ReleasePublicKey.pem"
+                      Condition="'$(HubShellReleasePublicKeyFile)' != ''" />
     <Compile Include="../GameClub.Client/Infrastructure/Updates/*.cs" Link="Updates/%(Filename)%(Extension)" />
+    <Compile Include="../GameClub.Client/Application/V2SnapshotPublicKeyRing.cs" Link="V2SnapshotPublicKeyRing.cs" />
+    <Compile Include="../GameClub.Client/Infrastructure/DeploymentSettings.cs" Link="DeploymentSettings.cs" />
     <Compile Include="../GameClub.Client/Infrastructure/EndpointPolicy.cs" Link="EndpointPolicy.cs" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
     <PackageReference Include="System.ServiceProcess.ServiceController" Version="8.0.0" />

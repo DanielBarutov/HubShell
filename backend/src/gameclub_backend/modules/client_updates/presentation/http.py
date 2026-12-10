@@ -87,6 +87,7 @@ def create_router(
     service: ClientUpdateService | None,
     identity: UpdaterIdentityService | None,
     release_root: str | None,
+    server_release_id: str | None = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/api/v1/client-updates", tags=["client-updates"])
 
@@ -148,17 +149,33 @@ def create_router(
         await credentials().authorize(principal)
         return await updates().agent_command(principal, instance_id)
 
+    @router.get("/gui/facts-confirmed")
+    async def facts_confirmed(
+        principal: Authenticated,
+        response: Response,
+        session_id: uuid.UUID,
+        last_sequence: int = Query(ge=0),
+        last_payload_hash: str | None = Query(default=None, pattern=r"^[a-f0-9]{64}$"),
+    ) -> dict[str, bool]:
+        response.headers["Cache-Control"] = "no-store"
+        return {
+            "confirmed": await updates().facts_confirmed(
+                principal, session_id, last_sequence, last_payload_hash
+            )
+        }
+
     @router.get("/gui/current")
     async def current_gui(
         principal: Authenticated,
         response: Response,
         release_id: str | None = Query(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"),
+        include_deployment: bool = True,
     ) -> dict:
         response.headers["Cache-Control"] = "no-store"
         if principal.subject_type is not SubjectType.DEVICE:
             raise ApplicationError(ErrorCode.PERMISSION_DENIED, "GUI device identity required")
         release_allowed = await updates().observe_gui_release(principal, release_id)
-        value = await updates().current(principal)
+        value = await updates().current(principal) if include_deployment else None
         return {
             "release_allowed": release_allowed,
             "deployment": None
@@ -172,8 +189,7 @@ def create_router(
             },
         }
 
-    @router.get("/releases/{release_id}/{filename}")
-    def release_file(release_id: str, filename: str) -> FileResponse:
+    def release_path(release_id: str, filename: str) -> Path:
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", release_id) or filename not in {
             "release.json",
             "release.json.sig",
@@ -188,7 +204,24 @@ def create_router(
         path = (root / release_id / filename).resolve()
         if not path.is_relative_to(root) or not path.is_file():
             raise ApplicationError(ErrorCode.NOT_FOUND, "Release file not found")
-        return FileResponse(path, media_type="application/octet-stream", filename=filename)
+        return path
+
+    @router.get("/releases/current")
+    def current_release(response: Response) -> dict[str, str]:
+        if not server_release_id:
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Current client release not found")
+        for filename in ("release.json", "release.json.sig", "HubShell.zip"):
+            release_path(server_release_id, filename)
+        response.headers["Cache-Control"] = "no-store"
+        return {"release_id": server_release_id}
+
+    @router.get("/releases/{release_id}/{filename}")
+    def release_file(release_id: str, filename: str) -> FileResponse:
+        return FileResponse(
+            release_path(release_id, filename),
+            media_type="application/octet-stream",
+            filename=filename,
+        )
 
     @router.post("")
     async def create(body: CreateDeployment, principal: Authenticated) -> dict:

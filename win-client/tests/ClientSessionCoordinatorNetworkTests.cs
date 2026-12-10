@@ -43,6 +43,21 @@ public sealed class ClientSessionCoordinatorNetworkTests
     }
 
     [Fact]
+    public async Task HeartbeatReportsLastStartupCheckWithRunningVersion()
+    {
+        var backend = new NetworkBoundaryBackend
+        {
+            SendHeartbeat = _ => throw new DeviceEnrollmentDisabledException(),
+        };
+        await using var coordinator = new ClientSessionCoordinator(backend);
+        await coordinator.RunWorkstationHeartbeatLoopAsync("device-1", "v2",
+            ["v2.local-ledger"], readStartupUpdateResult: () => "rolled_back");
+
+        Assert.Equal("v2", backend.HeartbeatVersion);
+        Assert.Equal(["v2.local-ledger", "startup-update.result=rolled_back"], backend.HeartbeatCapabilities);
+    }
+
+    [Fact]
     public async Task DisabledWorkstationLocksAccessInsteadOfTreatingItAsReconnect()
     {
         var states = new List<ClientConnectionState>();
@@ -128,14 +143,21 @@ public sealed class ClientSessionCoordinatorNetworkTests
             CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
+        public string? HeartbeatVersion { get; private set; }
+        public IReadOnlyCollection<string>? HeartbeatCapabilities { get; private set; }
+
         public Task<WorkstationHeartbeatSnapshot> SendHeartbeatAsync(
             string deviceId,
             string clientVersion,
             IReadOnlyCollection<string> capabilities,
-            CancellationToken cancellationToken = default) =>
-            SendHeartbeat is not null
+            CancellationToken cancellationToken = default)
+        {
+            HeartbeatVersion = clientVersion;
+            HeartbeatCapabilities = capabilities;
+            return SendHeartbeat is not null
                 ? SendHeartbeat(cancellationToken)
                 : throw new NotSupportedException();
+        }
 
         public async IAsyncEnumerable<WorkstationCommandSnapshot> WatchDeviceCommandsAsync(
             string deviceId,

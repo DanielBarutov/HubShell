@@ -18,6 +18,7 @@ export type Workstation = {
   sessionId?: string;
   lastSeen?: string;
   clientVersion?: string;
+  clientUpdateResult?: string;
   position?: number | null;
   mapPosition?: import("./api/types").MapPosition | null;
   groupId?: string | null;

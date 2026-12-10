@@ -153,6 +153,42 @@ async def test_gui_release_controls_new_access_but_preserves_active_play(
     await sessions.save(active)
 
 
+async def test_previous_and_current_gui_can_start_on_different_pcs(
+    http_updates, second_update_pc, release_admission
+):
+    client, _, first, _, app, _ = http_updates
+    provider, _, sessions, publish, _ = release_admission
+    await publish(["previous-v1"])
+    for workstation, release in ((first, "previous-v1"), (second_update_pc, "signed-v1")):
+        token, _ = app.state.jwt_service.issue_access_token(
+            Principal(
+                workstation.device_id,
+                SubjectType.DEVICE,
+                frozenset(),
+                frozenset({"workstations.connect"}),
+                installation_id=workstation.installation_id,
+            )
+        )
+        response = await client.get(
+            f"{PREFIX}/gui/current",
+            params={"release_id": release, "include_deployment": "false"},
+            headers={"Authorization": "Bearer " + token},
+        )
+        assert response.status_code == 200
+        assert response.json() == {"release_allowed": True, "deployment": None}
+    first_session = new_session(first.id)
+    second_session = new_session(second_update_pc.id)
+    try:
+        await asyncio.gather(sessions.save(first_session), sessions.save(second_session))
+        assert await sessions.get(first_session.id) is not None
+        assert await sessions.get(second_session.id) is not None
+    finally:
+        async with provider().begin() as transaction:
+            await transaction.execute(
+                delete(SessionModel).where(SessionModel.id == second_session.id)
+            )
+
+
 async def test_transfer_to_incompatible_pc_preserves_source(
     http_updates, second_update_pc, release_admission
 ):

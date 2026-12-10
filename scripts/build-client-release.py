@@ -47,19 +47,12 @@ def build_release(
     # Refuse to republish a different artifact into an existing release directory.
     output.mkdir(parents=True, exist_ok=False)
     archives = []
-    scripts = Path(__file__).resolve().parents[1] / "win-client"
-    setup_files = [(client, "HubShell.exe"), (watchdog, "HubShell.Watchdog.exe")]
-    setup_files.extend(
-        (scripts / "scripts" / name, name)
-        for name in (
-            "install-windows.ps1",
-            "start-service.ps1",
-            "start-service.cmd",
-            "uninstall-windows.ps1",
-        )
-    )
-    setup_files.append((scripts / "server.ini.example", "server.ini.example"))
-    setup_files.append((scripts / "INSTALL.txt", "README.txt"))
+    client_dir = Path(__file__).resolve().parents[1] / "win-client"
+    setup_files = [
+        (client, "HubShell.exe"),
+        (watchdog, "HubShell.Watchdog.exe"),
+        (client_dir / "server.ini.example", "server.ini"),
+    ]
     packages = [
         ("HubShell.zip", [(client, "HubShell.exe")]),
         ("HubShell.Watchdog.zip", [(watchdog, "HubShell.Watchdog.exe")]),
@@ -84,8 +77,9 @@ def build_release(
                 with archive.open(name) as embedded:
                     if hashlib.file_digest(embedded, "sha256").hexdigest() != sha256(source_path):
                         raise ValueError("Embedded file differs from published file")
-        if archive_path.stat().st_size >= 100_000_000:
-            raise ValueError(f"Archive exceeds 100 MB: {archive_path.name}")
+        limit = 160_000_000 if archive_name == "HubShell.Setup.zip" else 100_000_000
+        if archive_path.stat().st_size >= limit:
+            raise ValueError(f"Archive exceeds {limit // 1_000_000} MB: {archive_path.name}")
         archives.append(archive_path)
     manifest = {
         "schemaVersion": 1,
