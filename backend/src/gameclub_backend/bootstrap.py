@@ -218,6 +218,7 @@ from gameclub_backend.modules.sessions.infrastructure.postgres import (
     PostgresSessionAdmission,
     PostgresSessionRepository,
     PostgresSessionTransactionWriter,
+    read_session_in_transaction,
 )
 from gameclub_backend.modules.sessions.infrastructure.transfers_memory import (
     InMemorySessionTransferRepository,
@@ -330,7 +331,8 @@ def build_application_services(
             postgres_engine_provider
         )
         guest_repository: GuestRepository = PostgresGuestRepository(postgres_engine_provider)
-        catalog_repository: CatalogRepository = PostgresCatalogRepository(postgres_engine_provider)
+        postgres_catalog = PostgresCatalogRepository(postgres_engine_provider)
+        catalog_repository: CatalogRepository = postgres_catalog
         reservation_repository: ReservationRepository = PostgresReservationRepository(
             postgres_engine_provider
         )
@@ -357,7 +359,7 @@ def build_application_services(
             postgres_engine_provider
         )
         sales_repository: ProductSaleRepository = PostgresProductSaleRepository(
-            postgres_engine_provider
+            postgres_engine_provider, postgres_catalog
         )
         payment_method_repository: PaymentMethodRepository = PostgresPaymentMethodRepository(
             postgres_engine_provider
@@ -599,6 +601,7 @@ def build_application_services(
             PostgresV2DepositCreditRepository(
                 postgres_engine_provider,
                 clients=PostgresClientBalanceTransactionWriter(),
+                cash_shifts=cash_shifts,
             )
         )
         if settings.postgres_dsn
@@ -621,6 +624,7 @@ def build_application_services(
                     postgres_engine_provider,
                     PostgresSessionTransactionWriter(release_admission),
                     PostgresEntitlementTransactionWriter(),
+                    read_session=read_session_in_transaction,
                 )
             ),
             signing_key_id=signing_key_id,
@@ -691,7 +695,9 @@ def build_application_services(
             reservations=reservations,
             operations=transfer_operations,
             chains=PostgresV2SessionChainRepository(postgres_engine_provider),
-            snapshots=PostgresV2SnapshotIssueRepository(postgres_engine_provider),
+            snapshots=PostgresV2SnapshotIssueRepository(
+                postgres_engine_provider, read_session=read_session_in_transaction
+            ),
             start=transfer_start,
             portal=client_portal,
             client_groups=client_groups,

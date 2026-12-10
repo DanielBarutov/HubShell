@@ -14,6 +14,12 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from bonus_cleanup import clear_client_bonus_records
 from gameclub.v2 import offline_session_snapshot_pb2
 from gameclub_backend.jobs.reports import project_analytics_events
+from gameclub_backend.modules.analytics.finance import FinanceFilters
+from gameclub_backend.modules.analytics.infrastructure.finance_postgres import (
+    PostgresFinanceAnalyticsRepository,
+)
+from gameclub_backend.modules.cash_shifts.application.service import CashShiftService
+from gameclub_backend.modules.cash_shifts.infrastructure.postgres import PostgresCashShiftRepository
 from gameclub_backend.modules.clients.domain import Client
 from gameclub_backend.modules.clients.infrastructure.balance_transaction import (
     PostgresClientBalanceTransactionWriter,
@@ -66,6 +72,7 @@ from gameclub_backend.modules.sessions.domain import Session, SessionStatus
 from gameclub_backend.modules.sessions.infrastructure.postgres import (
     PostgresSessionRepository,
     PostgresSessionTransactionWriter,
+    read_session_in_transaction,
 )
 
 pytestmark = [pytest.mark.integration, pytest.mark.postgres, pytest.mark.concurrency]
@@ -220,6 +227,7 @@ async def test_postgres_v2_reconciliation_is_atomic_and_inbox_fans_out(
                 lambda: engine,
                 clients=PostgresClientBalanceTransactionWriter(),
                 session_writer=PostgresSessionTransactionWriter(),
+                read_session=read_session_in_transaction,
             )
         )
         async with engine.begin() as connection:
@@ -608,13 +616,18 @@ async def test_faststream_client_facts_worker_reconciles_kafka_event(
 
 
 @pytest.mark.asyncio
-async def test_postgres_v2_deposit_requires_matching_active_lease(postgres_dsn: str) -> None:
-    """Проверяет заявленное поведение backend."""
+@pytest.mark.parametrize("method", ["transfer", "cash"])
+async def test_postgres_v2_deposit_requires_matching_active_lease(
+    postgres_dsn: str, method: str
+) -> None:
+    """Проверяет lease, атомарность наличного пополнения и повтор без второго движения."""
     engine = create_async_engine(postgres_dsn, pool_pre_ping=True)
     now = datetime.datetime.now(datetime.UTC)
     client_id = uuid.uuid4()
     session_id = uuid.uuid4()
     operation_id = uuid.uuid4()
+    cash_shifts = CashShiftService(PostgresCashShiftRepository(lambda: engine))
+    shift = None
     try:
         await PostgresClientRepository(lambda: engine).save(
             Client(
@@ -628,6 +641,10 @@ async def test_postgres_v2_deposit_requires_matching_active_lease(postgres_dsn: 
                 updated_at=now,
             )
         )
+        if method == "cash":
+            shift = await cash_shifts.open(
+                f"v2-deposit-{operation_id}", 0, "integration-test", str(operation_id)
+            )
         command = V2DepositCreditCommand(
             payment_operation_id=operation_id,
             client_id=client_id,
@@ -637,12 +654,14 @@ async def test_postgres_v2_deposit_requires_matching_active_lease(postgres_dsn: 
             currency="RUB",
             reason="V2 lease deposit test",
             actor_id="integration-test",
-            payment_parts=(PaymentPart("transfer", 500),),
+            payment_parts=(PaymentPart(method, 500),),
+            cash_shift_id=shift.id if shift else None,
         )
         service = V2DepositCreditService(
             PostgresV2DepositCreditRepository(
                 lambda: engine,
                 clients=PostgresClientBalanceTransactionWriter(),
+                cash_shifts=cash_shifts,
             )
         )
 
@@ -670,11 +689,40 @@ async def test_postgres_v2_deposit_requires_matching_active_lease(postgres_dsn: 
                 },
             )
 
+        if shift is not None:
+
+            class RejectBalanceWrite(PostgresClientBalanceTransactionWriter):
+                async def apply(self, session, operation):
+                    raise RuntimeError("balance write unavailable")
+
+            failing = V2DepositCreditService(
+                PostgresV2DepositCreditRepository(
+                    lambda: engine, clients=RejectBalanceWrite(), cash_shifts=cash_shifts
+                )
+            )
+            with pytest.raises(RuntimeError, match="balance write unavailable"):
+                await failing.apply(command)
+            assert (await cash_shifts.get(shift.id)).expected_close_cents == 0
+            assert await cash_shifts.list_movements(shift.id) == []
+
         accepted = await service.apply(command)
         duplicate = await service.apply(command)
 
         assert not accepted.is_duplicate
         assert duplicate.is_duplicate
+        if shift is not None:
+            assert (await cash_shifts.get(shift.id)).expected_close_cents == 500
+            (movement,) = await cash_shifts.list_movements(shift.id)
+            assert movement.reference_id == str(operation_id)
+            assert movement.created_at == accepted.accepted_at
+            finance = await PostgresFinanceAnalyticsRepository(lambda: engine).snapshot(
+                FinanceFilters(
+                    start_at=accepted.accepted_at,
+                    end_at=accepted.accepted_at + datetime.timedelta(microseconds=1),
+                )
+            )
+            (credit,) = [fact for fact in finance.wallet_facts or () if fact.client_id == client_id]
+            assert credit.cash_shift_id == str(shift.id)
         assert await service.delivery_acknowledged(client_id, operation_id) is False
         assert await service.delivery_acknowledged(uuid.uuid4(), operation_id) is None
         outbox = PostgresV2ServerOutboxRepository(lambda: engine)
@@ -715,6 +763,13 @@ async def test_postgres_v2_deposit_requires_matching_active_lease(postgres_dsn: 
         }
     finally:
         async with engine.begin() as connection:
+            if shift is not None:
+                await connection.execute(
+                    text("DELETE FROM cash_movements WHERE shift_id = :id"), {"id": shift.id}
+                )
+                await connection.execute(
+                    text("DELETE FROM cash_shifts WHERE id = :id"), {"id": shift.id}
+                )
             await connection.execute(
                 text("DELETE FROM audit_events WHERE request_id = :request_id"),
                 {"request_id": str(operation_id)},
@@ -877,7 +932,9 @@ async def test_postgres_v2_snapshot_issue_persists_exact_snapshot_lease_and_outb
             )
         service = V2SnapshotIssueService(
             PostgresV2SnapshotIssueRepository(
-                lambda: engine, entitlements=PostgresEntitlementTransactionWriter()
+                lambda: engine,
+                entitlements=PostgresEntitlementTransactionWriter(),
+                read_session=read_session_in_transaction,
             )
         )
         stale_payload = offline_session_snapshot_pb2.OfflineSessionSnapshotPayload()
@@ -1050,7 +1107,9 @@ async def test_postgres_v2_snapshot_issue_cleans_lease_for_completed_session(
         )
 
         result = await V2SnapshotIssueService(
-            PostgresV2SnapshotIssueRepository(lambda: engine)
+            PostgresV2SnapshotIssueRepository(
+                lambda: engine, read_session=read_session_in_transaction
+            )
         ).issue(V2SignedSnapshotIssue(next_lease, signed_snapshot))
 
         assert not result.is_duplicate
@@ -1194,6 +1253,7 @@ async def test_postgres_v2_deposit_lease_lookup_ignores_expired_active_status(
         deposits = PostgresV2DepositCreditRepository(
             lambda: engine,
             clients=PostgresClientBalanceTransactionWriter(),
+            cash_shifts=CashShiftService(PostgresCashShiftRepository(lambda: engine)),
         )
 
         assert not await deposits.has_active_lease_for_client(expired_lease.client_id)
@@ -1290,6 +1350,7 @@ async def test_postgres_v2_login_rolls_back_new_session_when_lease_cannot_be_iss
             PostgresV2SnapshotIssueRepository(
                 lambda: engine,
                 PostgresSessionTransactionWriter(),
+                read_session=read_session_in_transaction,
             )
         )
         with pytest.raises(ValueError, match="active V2 lease"):
@@ -1409,6 +1470,7 @@ async def test_confirmed_package_minutes_reduce_operator_snapshot_once(
                 lambda: engine,
                 entitlement_writer=PostgresEntitlementTransactionWriter(),
                 clients=PostgresClientBalanceTransactionWriter(),
+                read_session=read_session_in_transaction,
             )
         )
         previous = None

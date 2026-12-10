@@ -41,6 +41,7 @@ from gameclub_backend.modules.sessions.domain import Session, SessionStatus
 from gameclub_backend.modules.sessions.infrastructure.postgres import (
     PostgresSessionRepository,
     PostgresSessionTransactionWriter,
+    read_session_in_transaction,
 )
 
 pytestmark = [pytest.mark.postgres, pytest.mark.integration]
@@ -157,7 +158,9 @@ async def test_pending_budget_refresh_preserves_old_offline_budget_until_disable
     old = await service.issue(request, principal)
     await service.issue(dataclasses.replace(request, idempotency_key="increase"), principal)
     repo = PostgresV2ClientFactReconciliationRepository(
-        provider, clients=PostgresClientBalanceTransactionWriter()
+        provider,
+        clients=PostgresClientBalanceTransactionWriter(),
+        read_session=read_session_in_transaction,
     )
     first = minute_fact(
         request,
@@ -342,6 +345,7 @@ async def test_bonus_minute_split_disable_release_and_confirmed_money(budget_con
             provider,
             PostgresSessionTransactionWriter(),
             clients=PostgresClientBalanceTransactionWriter(),
+            read_session=read_session_in_transaction,
         )
         bonus = limit // 100
         first = minute_fact(
@@ -408,7 +412,9 @@ async def test_bonus_minute_rejects_forged_price_and_rolls_back_after_wallet_wri
         "bonus_grant_id": str(grant.id),
     }
     repo = PostgresV2ClientFactReconciliationRepository(
-        provider, clients=PostgresClientBalanceTransactionWriter()
+        provider,
+        clients=PostgresClientBalanceTransactionWriter(),
+        read_session=read_session_in_transaction,
     )
     forged = minute_fact(
         request, V2EventType.PER_MINUTE_DEBIT, {**payload, "price_cents": 200, "amount_cents": 180}
@@ -420,7 +426,9 @@ async def test_bonus_minute_rejects_forged_price_and_rolls_back_after_wallet_wri
             assert await super().apply_bonus_minute(transaction, payment)
             raise RuntimeError("after minute wallet write")
 
-    failing = PostgresV2ClientFactReconciliationRepository(provider, clients=FailingWriter())
+    failing = PostgresV2ClientFactReconciliationRepository(
+        provider, clients=FailingWriter(), read_session=read_session_in_transaction
+    )
     event = minute_fact(request, V2EventType.PER_MINUTE_DEBIT, payload)
     with pytest.raises(RuntimeError, match="after minute wallet write"):
         await failing.accept(event)
@@ -650,6 +658,7 @@ async def test_logout_before_package_facts_releases_bonus_reserve(budget_context
             PostgresSessionTransactionWriter(),
             entitlement_writer=PostgresEntitlementTransactionWriter(),
             clients=PostgresClientBalanceTransactionWriter(),
+            read_session=read_session_in_transaction,
         )
         for payload in (
             {"package_id": str(package_id), "tariff_id": str(tariff_id), "remaining_minutes": 1},
@@ -690,6 +699,7 @@ async def test_bonus_can_enable_again_after_disable_in_same_session(budget_conte
         provider,
         PostgresSessionTransactionWriter(),
         clients=PostgresClientBalanceTransactionWriter(),
+        read_session=read_session_in_transaction,
     )
     event = minute_fact(
         request,

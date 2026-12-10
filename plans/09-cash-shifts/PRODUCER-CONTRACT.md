@@ -12,6 +12,7 @@
 | Producer | `reference_type` | `reference_id` | Разрешённое направление |
 | --- | --- | --- | --- |
 | Billing cash settlement | `billing_settlement` | immutable charge/settlement ID | `cash_in` |
+| V2 deposit | `v2_deposit_credit` | `payment_operation_id` | `cash_in` |
 | External Payment | `external_payment` | provider + payment ID | `cash_in` или `cash_out` |
 | Operator correction | отсутствует либо отдельная correction reference | audit/request ID | `correction` |
 
@@ -38,6 +39,10 @@ settlement record, затем вызывает публичный Cash Shifts ap
 Cash Shifts не читает таблицы Billing напрямую и не меняет `SessionCharge`.
 Если settlement ещё не подтверждён, producer не имеет права записывать
 `cash_in`.
+
+При V2-пополнении команда Cash Shifts, запись баланса и outbox фиксируются
+одной PostgreSQL-транзакцией. Кассовое движение сохраняет время принятия
+пополнения. Повтор использует ключ `v2-deposit-cash:<payment_operation_id>`.
 
 ## External Payment boundary
 

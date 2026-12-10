@@ -41,9 +41,11 @@ from gameclub_backend.modules.eventing_v2.infrastructure.postgres import (
     V2SessionChainModel,
     lock_v2_client_session,
 )
-from gameclub_backend.modules.sessions.application.ports import SessionTransactionWriter
+from gameclub_backend.modules.sessions.application.ports import (
+    SessionTransactionReader,
+    SessionTransactionWriter,
+)
 from gameclub_backend.modules.sessions.domain import SessionStatus
-from gameclub_backend.modules.sessions.infrastructure.postgres import SessionModel
 
 CONSUMER_NAME = "client_session_facts"
 ALLOWED_CLIENT_FACT_TYPES = frozenset(
@@ -140,11 +142,13 @@ class PostgresV2ClientFactReconciliationRepository:
         entitlement_writer: EntitlementTransactionWriter | None = None,
         *,
         clients: ClientBalanceTransactionWriter,
+        read_session: SessionTransactionReader,
     ) -> None:
         self._engine_provider = engine_provider
         self._clients = clients
         self._session_writer = session_writer
         self._entitlement_writer = entitlement_writer
+        self._read_session = read_session
 
     async def accept(self, event: V2Event) -> V2ClientFactResult:
         if event.event_type not in ALLOWED_CLIENT_FACT_TYPES:
@@ -422,14 +426,15 @@ class PostgresV2ClientFactReconciliationRepository:
                 return V2SessionChainStatus.GAP, None
         return stored.to_domain().accept(event)
 
-    @staticmethod
-    async def _lease_for_fact(session, event: V2Event) -> tuple[V2SessionLeaseModel | None, bool]:
+    async def _lease_for_fact(
+        self, session, event: V2Event
+    ) -> tuple[V2SessionLeaseModel | None, bool]:
         lease = await session.scalar(
             select(V2SessionLeaseModel)
             .where(V2SessionLeaseModel.session_id == event.session_id)
             .with_for_update()
         )
-        server_session = await session.get(SessionModel, event.session_id)
+        server_session = await self._read_session(session, event.session_id)
         now = datetime.datetime.now(datetime.UTC)
         lease_matches = (
             lease is not None
@@ -446,19 +451,19 @@ class PostgresV2ClientFactReconciliationRepository:
             and session_matches
             and lease.status == "active"
             and (lease.expires_at is None or lease.expires_at >= now)
-            and server_session.status == SessionStatus.ACTIVE.value
+            and server_session.status is SessionStatus.ACTIVE
         )
         fact_occurred_before_stop = (
             lease_matches
             and session_matches
-            and server_session.status == SessionStatus.COMPLETED.value
+            and server_session.status is SessionStatus.COMPLETED
             and server_session.ended_at is not None
             and event.occurred_at <= server_session.ended_at
         )
         acknowledges_closed_session = (
             lease_matches
             and session_matches
-            and server_session.status == SessionStatus.COMPLETED.value
+            and server_session.status is SessionStatus.COMPLETED
             and server_session.ended_at is not None
             and event.occurred_at > server_session.ended_at
             and event.event_type is V2EventType.SESSION_STOPPED

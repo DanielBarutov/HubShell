@@ -190,6 +190,13 @@ class SessionModel(SessionBase):
         )
 
 
+async def read_session_in_transaction(
+    transaction: AsyncSession, session_id: uuid.UUID, *, for_update: bool = False
+) -> Session | None:
+    model = await transaction.get(SessionModel, session_id, with_for_update=for_update)
+    return model.to_domain() if model is not None else None
+
+
 class PostgresSessionRepository:
     def __init__(
         self,
@@ -201,8 +208,7 @@ class PostgresSessionRepository:
 
     async def get(self, session_id: uuid.UUID) -> Session | None:
         async with open_session(self._engine_provider) as session:
-            model = await session.get(SessionModel, session_id)
-            return model.to_domain() if model else None
+            return await read_session_in_transaction(session, session_id)
 
     async def get_active_for_workstation(self, workstation_id: uuid.UUID) -> Session | None:
         async with open_session(self._engine_provider) as session:

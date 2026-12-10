@@ -1,8 +1,12 @@
+import asyncio
 import datetime
+import os
 import typing
 import uuid
 
 import pytest
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import create_async_engine
 
 from gameclub_backend.application.audit import AuditEvent
 from gameclub_backend.application.errors import ApplicationError, ErrorCode
@@ -14,6 +18,9 @@ from gameclub_backend.modules.direct_payments.application.service import GuestSe
 from gameclub_backend.modules.direct_payments.domain import DirectPaymentStatus
 from gameclub_backend.modules.direct_payments.infrastructure.memory import (
     InMemoryGuestSessionPaymentRepository,
+)
+from gameclub_backend.modules.direct_payments.infrastructure.postgres import (
+    PostgresGuestSessionPaymentRepository,
 )
 from gameclub_backend.modules.sales.application.service import ProductSaleService
 from gameclub_backend.modules.sales.infrastructure.memory import InMemoryProductSaleRepository
@@ -67,6 +74,110 @@ class RecordingAudit:
 
     async def list_recent(self, limit: int = 100) -> list[AuditEvent]:
         return self.events[-limit:]
+
+
+async def test_guest_worker_rechecks_review_status_after_waiting() -> None:
+    """Проверяет, что ожидающий повтор не обходит ручную сверку."""
+    catalog = CatalogService(InMemoryCatalogRepository())
+    tariff = await catalog.create_tariff(
+        "Guest hour", "main", 60, 500, datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC), None
+    )
+    repository = InMemoryGuestSessionPaymentRepository()
+    cash = TransientCashSettlement()
+    service = GuestSessionPaymentService(repository, tariffs=catalog, cash=cash)
+    with pytest.raises(ApplicationError):
+        await service.confirm(
+            uuid.uuid4(),
+            tariff.id,
+            1,
+            "Гость",
+            "operator",
+            "guest-review-race",
+            [{"method": "cash", "amount_cents": 500}],
+            cash_shift_id=uuid.uuid4(),
+        )
+    pending = await repository.get_by_idempotency_key("guest-review-race")
+    assert pending is not None
+    async with service._reconciliation_lock:
+        retry = asyncio.create_task(service.retry_pending(pending.id))
+        await asyncio.sleep(0)
+        await repository.save(pending.mark_needs_review("unknown result"))
+    with pytest.raises(ApplicationError, match="supervisor review"):
+        await retry
+    assert len(cash.calls) == 1
+
+
+@pytest.mark.integration
+@pytest.mark.postgres
+@pytest.mark.parametrize("needs_review", [False, True])
+async def test_guest_payment_late_failure_preserves_newer_status(needs_review: bool) -> None:
+    """Проверяет, что запоздалая ошибка не отменяет подтверждение или ручную сверку."""
+    dsn = os.getenv("GAMECLUB_TEST_POSTGRES_DSN")
+    if not dsn:
+        pytest.skip("Set GAMECLUB_TEST_POSTGRES_DSN to check guest settlement concurrency")
+    engine = create_async_engine(dsn)
+    key = f"guest-race-{uuid.uuid4()}"
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    class LateFailureCash:
+        async def settle(self, **kwargs) -> None:
+            entered.set()
+            await release.wait()
+            raise ApplicationError(ErrorCode.DEPENDENCY_UNAVAILABLE, "late failure")
+
+    catalog = CatalogService(InMemoryCatalogRepository())
+    tariff = await catalog.create_tariff(
+        "Guest hour",
+        group_id="main",
+        duration_minutes=60,
+        price_cents=500,
+        valid_from=datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC),
+        valid_to=None,
+    )
+    repository = PostgresGuestSessionPaymentRepository(lambda: engine)
+    checkout = GuestSessionPaymentService(repository, tariffs=catalog, cash=LateFailureCash())
+    worker_cash = ToggleCashSettlement()
+    worker_cash.fail = needs_review
+    worker = GuestSessionPaymentService(
+        PostgresGuestSessionPaymentRepository(lambda: engine), tariffs=catalog, cash=worker_cash
+    )
+    initial = asyncio.create_task(
+        checkout.confirm(
+            uuid.uuid4(),
+            tariff.id,
+            1,
+            "Гость",
+            "operator",
+            key,
+            [{"method": "cash", "amount_cents": 500}],
+            cash_shift_id=uuid.uuid4(),
+        )
+    )
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        pending = await repository.get_by_idempotency_key(key)
+        assert pending is not None
+        if needs_review:
+            with pytest.raises(RuntimeError, match="cash acceptance is unknown"):
+                await worker.retry_pending(pending.id)
+            saved = await repository.get(pending.id)
+            assert saved is not None and saved.status is DirectPaymentStatus.NEEDS_REVIEW
+        else:
+            saved = await worker.retry_pending(pending.id)
+            assert saved.status is DirectPaymentStatus.CONFIRMED
+        release.set()
+        with pytest.raises(ApplicationError, match="late failure"):
+            await initial
+        assert await repository.get(pending.id) == saved
+    finally:
+        release.set()
+        await asyncio.gather(initial, return_exceptions=True)
+        async with engine.begin() as connection:
+            await connection.execute(
+                text("DELETE FROM guest_session_payments WHERE idempotency_key = :key"),
+                {"key": key},
+            )
+        await engine.dispose()
 
 
 @pytest.mark.asyncio

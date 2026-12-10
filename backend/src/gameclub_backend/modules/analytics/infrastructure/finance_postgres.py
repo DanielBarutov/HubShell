@@ -32,6 +32,18 @@ balance_operations = sa.table(
     sa.column("idempotency_key", sa.String()),
     sa.column("payment_parts", sa.JSON()),
 )
+v2_deposit_credits = sa.table(
+    "v2_deposit_credits",
+    sa.column("balance_operation_id", UUID(as_uuid=True)),
+    sa.column("cash_shift_id", UUID(as_uuid=True)),
+)
+balance_facts = (
+    sa.select(balance_operations, v2_deposit_credits.c.cash_shift_id)
+    .outerjoin(
+        v2_deposit_credits, v2_deposit_credits.c.balance_operation_id == balance_operations.c.id
+    )
+    .subquery()
+)
 product_sales = sa.table(
     "product_sales",
     sa.column("id", UUID(as_uuid=True)),
@@ -41,6 +53,7 @@ product_sales = sa.table(
     sa.column("status", sa.String()),
     sa.column("created_at", sa.DateTime(timezone=True)),
     sa.column("sold_by", sa.String()),
+    sa.column("cash_shift_id", UUID(as_uuid=True)),
     sa.column("payment_parts", sa.JSON()),
 )
 guest_session_payments = sa.table(
@@ -55,6 +68,7 @@ guest_session_payments = sa.table(
     sa.column("status", sa.String()),
     sa.column("created_at", sa.DateTime(timezone=True)),
     sa.column("created_by", sa.String()),
+    sa.column("cash_shift_id", UUID(as_uuid=True)),
     sa.column("payment_parts", sa.JSON()),
 )
 client_entitlements = sa.table(
@@ -64,12 +78,18 @@ client_entitlements = sa.table(
     sa.column("price_cents", sa.BigInteger()),
     sa.column("settlement_status", sa.String()),
     sa.column("purchased_at", sa.DateTime(timezone=True)),
+    sa.column("cash_shift_id", UUID(as_uuid=True)),
     sa.column("payment_parts", sa.JSON()),
 )
 
 
 def _as_uuid(value: object) -> uuid.UUID | None:
     return value if isinstance(value, uuid.UUID) else None
+
+
+def _cash_shift_id(row: dict[str, object]) -> str | None:
+    value = _as_uuid(row.get("cash_shift_id"))
+    return str(value) if value is not None else None
 
 
 def _as_parts(value: object) -> list[dict[str, object]]:
@@ -127,6 +147,7 @@ def _wallet_facts_from_balance_row(row: dict[str, object]) -> list[WalletFact]:
         amount_cents = _part_amount(part)
         if amount_cents <= 0:
             continue
+        method_key = _part_method(part)
         facts.append(
             WalletFact(
                 source_id=f"balance_operation:{source_id}:{index}",
@@ -135,7 +156,8 @@ def _wallet_facts_from_balance_row(row: dict[str, object]) -> list[WalletFact]:
                 occurred_at=occurred_at,
                 status="completed",
                 source_reference=f"{row.get('idempotency_key') or source_id}:{index}",
-                payment_method_key=_part_method(part),
+                payment_method_key=method_key,
+                cash_shift_id=_cash_shift_id(row) if method_key == "cash" else None,
                 operation_type=operation_type,
                 operator_key=str(row.get("actor_id") or "") or None,
                 client_id=_as_uuid(row.get("client_id")),
@@ -158,6 +180,7 @@ def _payment_facts_from_parts(
     zone_key: str | None = None,
     workstation_key: str | None = None,
     tariff_key: str | None = None,
+    cash_shift_id: str | None = None,
 ) -> list[FinancialFact]:
     if not is_confirmed_status(status):
         return []
@@ -182,6 +205,7 @@ def _payment_facts_from_parts(
                 zone_key=zone_key,
                 workstation_key=workstation_key,
                 tariff_key=tariff_key,
+                cash_shift_id=cash_shift_id if method_key == "cash" else None,
                 client_id=client_id,
             )
         )
@@ -200,6 +224,7 @@ def _product_sale_facts(row: dict[str, object]) -> list[FinancialFact]:
             parts=parts,
             client_id=_as_uuid(row.get("client_id")),
             operator_key=str(row.get("sold_by") or "") or None,
+            cash_shift_id=_cash_shift_id(row),
         )
     method_key = str(row.get("payment_method") or "")
     if not is_confirmed_status(str(row.get("status") or "")) or method_key == "balance":
@@ -215,6 +240,7 @@ def _product_sale_facts(row: dict[str, object]) -> list[FinancialFact]:
             payment_method_key=method_key,
             operation_type="payment",
             operator_key=str(row.get("sold_by") or "") or None,
+            cash_shift_id=_cash_shift_id(row) if method_key == "cash" else None,
             client_id=_as_uuid(row.get("client_id")),
         )
     ]
@@ -230,6 +256,7 @@ def _entitlement_facts(row: dict[str, object]) -> list[FinancialFact]:
         status=normalized_status,
         parts=_as_parts(row.get("payment_parts")),
         client_id=_as_uuid(row.get("client_id")),
+        cash_shift_id=_cash_shift_id(row),
     )
 
 
@@ -246,6 +273,7 @@ def _guest_payment_facts(row: dict[str, object]) -> list[FinancialFact]:
         workstation_key=str(row.get("workstation_id") or "") or None,
         tariff_key=str(row.get("tariff_id") or "") or None,
         operator_key=str(row.get("created_by") or "") or None,
+        cash_shift_id=_cash_shift_id(row),
     )
 
 
@@ -276,8 +304,8 @@ class PostgresFinanceAnalyticsRepository(FinanceAnalyticsRepository):
         async with open_session(self._engine_provider) as session:
             balance_rows = await self._rows(
                 session,
-                balance_operations,
-                balance_operations.c.created_at,
+                balance_facts,
+                balance_facts.c.created_at,
                 filters,
             )
             sale_rows = await self._rows(
@@ -311,8 +339,8 @@ class PostgresFinanceAnalyticsRepository(FinanceAnalyticsRepository):
     @staticmethod
     async def _rows(
         session: AsyncSession,
-        table: sa.TableClause,
-        timestamp_column: sa.ColumnClause,
+        table: sa.FromClause,
+        timestamp_column: sa.ColumnElement,
         filters: FinanceFilters,
         *conditions: sa.ColumnElement[bool],
     ) -> list[dict[str, object]]:

@@ -364,7 +364,8 @@ async def reconcile_pending_settlements(
         cash_shifts = CashShiftService(
             PostgresCashShiftRepository(engine_provider),
         )
-        catalog = CatalogService(PostgresCatalogRepository(engine_provider))
+        catalog_repository = PostgresCatalogRepository(engine_provider)
+        catalog = CatalogService(catalog_repository)
         guest_repository = PostgresGuestSessionPaymentRepository(engine_provider)
         session_repository = PostgresSessionRepository(engine_provider)
         guest_payments = GuestSessionPaymentService(
@@ -377,7 +378,7 @@ async def reconcile_pending_settlements(
         )
         clients = ClientService(PostgresClientRepository(engine_provider))
         workstation_repository = PostgresWorkstationRepository(engine_provider)
-        sales_repository = PostgresProductSaleRepository(engine_provider)
+        sales_repository = PostgresProductSaleRepository(engine_provider, catalog_repository)
         sales = ProductSaleService(
             sales_repository,
             products=catalog,

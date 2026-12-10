@@ -40,13 +40,15 @@ from gameclub_backend.modules.eventing_v2.infrastructure.postgres import (
 from gameclub_backend.modules.eventing_v2.infrastructure.reconciliation_postgres import (
     V2ConfirmedClientFactModel,
 )
-from gameclub_backend.modules.sessions.application.ports import SessionTransactionWriter
+from gameclub_backend.modules.sessions.application.ports import (
+    SessionTransactionReader,
+    SessionTransactionWriter,
+)
 from gameclub_backend.modules.sessions.application.v2_transfer import (
     V2TransferReservation,
     V2TransferStatus,
 )
 from gameclub_backend.modules.sessions.domain import Session, SessionStatus
-from gameclub_backend.modules.sessions.infrastructure.postgres import SessionModel
 
 
 class PostgresV2SnapshotIssueRepository:
@@ -57,10 +59,13 @@ class PostgresV2SnapshotIssueRepository:
         engine_provider: EngineProvider,
         session_writer: SessionTransactionWriter | None = None,
         entitlements: EntitlementTransactionWriter | None = None,
+        *,
+        read_session: SessionTransactionReader,
     ) -> None:
         self._engine_provider = engine_provider
         self._session_writer = session_writer
         self._entitlements = entitlements
+        self._read_session = read_session
 
     async def has_active_lease(
         self,
@@ -390,14 +395,14 @@ class PostgresV2SnapshotIssueRepository:
                 )
                 has_live_lease = False
                 for active_lease in active:
-                    previous_session = await session.get(
-                        SessionModel,
+                    previous_session = await self._read_session(
+                        session,
                         active_lease.session_id,
-                        with_for_update=True,
+                        for_update=True,
                     )
                     if previous_session is None or (
                         previous_session.source == "local_ledger"
-                        and previous_session.status == SessionStatus.COMPLETED.value
+                        and previous_session.status is SessionStatus.COMPLETED
                     ):
                         active_lease.status = "revoked"
                         active_lease.revoked_at = (

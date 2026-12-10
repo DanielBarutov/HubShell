@@ -96,6 +96,7 @@ from gameclub_backend.modules.sessions.infrastructure.postgres import (
     SessionAdmissionBlockModel,
     SessionModel,
     V2TransferReservationModel,
+    read_session_in_transaction,
 )
 from gameclub_backend.modules.sessions.infrastructure.transfers_postgres import (
     PostgresSessionTransferRepository,
@@ -724,7 +725,9 @@ async def test_transfer_grpc_requires_confirmed_source_chain_and_authenticated_d
     preparation = V2TransferPreparationService(
         WorkstationService(workstations), operations, V2ClientUpdateReadiness(chains)
     )
-    snapshots = PostgresV2SnapshotIssueRepository(provider)
+    snapshots = PostgresV2SnapshotIssueRepository(
+        provider, read_session=read_session_in_transaction
+    )
     original_lease = V2SessionLease(
         session_id=source_session.id,
         client_id=account.id,
@@ -1025,7 +1028,9 @@ async def test_v2_transfer_commits_session_and_confirmed_chain_in_one_transactio
         last_payload_hash="a" * 64,
     )
     assert await chains.save_if_current(initial_chain, None)
-    snapshots = PostgresV2SnapshotIssueRepository(provider)
+    snapshots = PostgresV2SnapshotIssueRepository(
+        provider, read_session=read_session_in_transaction
+    )
     original_lease = V2SessionLease(
         session_id=source.id,
         client_id=source.client_id,
@@ -1213,7 +1218,9 @@ async def test_guest_commit_preserves_receipts_and_does_not_restore_burned_time(
         guest_clock=GuestTransferClock(grants, grants),
     )
     chains = PostgresV2SessionChainRepository(provider)
-    snapshots = PostgresV2SnapshotIssueRepository(provider)
+    snapshots = PostgresV2SnapshotIssueRepository(
+        provider, read_session=read_session_in_transaction
+    )
     commit = V2TransferCommitService(
         workstations=devices,
         reservations=booking,

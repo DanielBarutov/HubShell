@@ -173,7 +173,9 @@ class PostgresGuestSessionPaymentRepository:
             )
             return model.to_domain() if model else None
 
-    async def save(self, payment: GuestSessionPayment) -> GuestSessionPayment:
+    async def save(
+        self, payment: GuestSessionPayment, *, expected: GuestSessionPayment | None = None
+    ) -> GuestSessionPayment:
         async with open_session(self._engine_provider) as session:
             async with begin_session(session):
                 await session.execute(
@@ -198,7 +200,11 @@ class PostgresGuestSessionPaymentRepository:
                         or existing.payment_parts != payment.payment_parts
                     ):
                         raise ValueError("Idempotency key belongs to another payment")
-                    if model.id != payment.id:
+                    if (
+                        model.id != payment.id
+                        or existing.status is DirectPaymentStatus.CONFIRMED
+                        or (expected is not None and existing != expected)
+                    ):
                         return existing
                     model.status = payment.status.value
                     model.created_by = payment.created_by

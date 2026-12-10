@@ -17,8 +17,10 @@ class GuestSessionPaymentRepository(typing.Protocol):
     async def get_by_idempotency_key(self, key: str) -> GuestSessionPayment | None:
         """Return the payment created by the same request."""
 
-    async def save(self, payment: GuestSessionPayment) -> GuestSessionPayment:
-        """Persist a payment state idempotently."""
+    async def save(
+        self, payment: GuestSessionPayment, *, expected: GuestSessionPayment | None = None
+    ) -> GuestSessionPayment:
+        """Persist a payment state, or return the current one if it no longer matches expected."""
 
     async def list_recoverable(
         self,

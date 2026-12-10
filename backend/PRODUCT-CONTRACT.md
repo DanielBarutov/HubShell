@@ -371,6 +371,9 @@ use case. Backend сначала фиксирует остановку сесс�
 - ServerInbox, подтверждённый financial/session факт, audit, projection и
   ServerOutbox сохраняются одной PostgreSQL-транзакцией. Повтор Kafka delivery
   не создаёт второй debit, package, stop или audit fact.
+- Потребитель Kafka подтверждает позицию после коммита своей транзакции
+  или успешной записи отклонённого сообщения в очередь ошибок. Временный
+  сбой до подтверждения оставляет событие для повторной обработки.
 - Пополнение всегда создаётся на сервере. `DepositCredit`, payment parts,
   audit, balance delta и `BalanceCreditApplied` входят в одну транзакцию;
   событие передаёт `deposit_operation_id` и сумму-дельту, а не абсолютный

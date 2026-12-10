@@ -1,4 +1,5 @@
 import datetime
+import threading
 import typing
 import uuid
 
@@ -642,3 +643,24 @@ async def test_guest_mode_management_and_catalog_categories() -> None:
     assert renamed.name == "Холодные напитки"
     await catalog.delete_category("drinks")
     assert await catalog.list_categories() == []
+
+
+async def test_portal_password_work_runs_off_event_loop(monkeypatch) -> None:
+    """Проверяет, что регистрация, вход и смена пароля не блокируют обработку запросов."""
+    import hashlib
+
+    calls = []
+    scrypt = hashlib.scrypt
+
+    def observe_scrypt(*args, **kwargs):
+        calls.append(threading.get_ident())
+        return scrypt(*args, **kwargs)
+
+    monkeypatch.setattr(hashlib, "scrypt", observe_scrypt)
+    service = ClientService(InMemoryClientRepository())
+    client = await service.register_portal("Аудит", "79991230001", "old-pass")
+    assert (await service.authenticate_portal("Аудит", "old-pass")).id == client.id
+    await service.set_portal_password(client.id, "new-pass")
+    assert (await service.authenticate_portal("Аудит", "new-pass")).id == client.id
+    assert len(calls) == 4
+    assert threading.get_ident() not in calls

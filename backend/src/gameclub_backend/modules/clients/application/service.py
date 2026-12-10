@@ -5,6 +5,8 @@ import secrets
 import uuid
 from collections.abc import Mapping, Sequence
 
+from anyio import CapacityLimiter, to_thread
+
 from gameclub_backend.application.errors import ApplicationError, ErrorCode
 from gameclub_backend.modules.auth.domain import Principal, SubjectType
 from gameclub_backend.modules.client_groups.application.ports import ClientGroupRepository
@@ -63,6 +65,7 @@ class ClientService:
         self._repository = repository
         self._clock = clock or UtcClock()
         self._groups = groups
+        self._password_workers = CapacityLimiter(2)
 
     async def _default_group_id(self) -> str | None:
         if self._groups is None:
@@ -136,7 +139,9 @@ class ClientService:
             balance_bonus=0,
             created_at=now,
             updated_at=now,
-            password_hash=self._hash_password(password),
+            password_hash=await to_thread.run_sync(
+                self._hash_password, password, limiter=self._password_workers
+            ),
             client_group_id=await self._default_group_id(),
         )
         try:
@@ -169,7 +174,9 @@ class ClientService:
                     "Invalid client credentials",
                 ) from error
         self._validate_portal_password(password)
-        if not self._verify_password(password, client.password_hash):
+        if not await to_thread.run_sync(
+            self._verify_password, password, client.password_hash, limiter=self._password_workers
+        ):
             raise ApplicationError(ErrorCode.UNAUTHENTICATED, "Invalid client credentials")
         return client
 
@@ -225,7 +232,9 @@ class ClientService:
         return await self._repository.save(
             dataclasses.replace(
                 client,
-                password_hash=self._hash_password(password),
+                password_hash=await to_thread.run_sync(
+                    self._hash_password, password, limiter=self._password_workers
+                ),
                 password_reset_required=False,
                 password_reset_login_used=False,
                 updated_at=self._clock.now(),

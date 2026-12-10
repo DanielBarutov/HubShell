@@ -8,7 +8,7 @@ Kafka DLQ, и только после этого consumer подтверждае
 
 from __future__ import annotations
 
-from faststream import FastStream
+from faststream import AckPolicy, FastStream
 from faststream.kafka import KafkaBroker
 from faststream.kafka.opentelemetry import KafkaTelemetryMiddleware
 from faststream.kafka.prometheus import KafkaPrometheusMiddleware
@@ -40,6 +40,7 @@ from gameclub_backend.modules.eventing_v2.infrastructure.reconciliation_postgres
 )
 from gameclub_backend.modules.sessions.infrastructure.postgres import (
     PostgresSessionTransactionWriter,
+    read_session_in_transaction,
 )
 
 logger = configure_stdout_logger(__name__)
@@ -108,6 +109,7 @@ async def prepare_client_facts_consumer() -> None:
             session_writer=PostgresSessionTransactionWriter(),
             entitlement_writer=PostgresEntitlementTransactionWriter(),
             clients=PostgresClientBalanceTransactionWriter(),
+            read_session=read_session_in_transaction,
         )
     )
     _consumer = V2ClientFactsConsumer(
@@ -125,6 +127,7 @@ async def prepare_client_facts_consumer() -> None:
     "v2.client-events",
     group_id="client_session_facts",
     auto_offset_reset="earliest",
+    ack_policy=AckPolicy.NACK_ON_ERROR,
 )
 async def accept_client_session_fact(message: bytes) -> None:
     """Не подтверждать offset, пока transaction или перенос в DLQ не завершён."""

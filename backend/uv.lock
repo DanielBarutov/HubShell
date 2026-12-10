@@ -290,6 +290,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "alembic" },
+    { name = "anyio" },
     { name = "asyncpg" },
     { name = "cryptography" },
     { name = "dramatiq", extra = ["redis"] },
@@ -322,11 +323,12 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "alembic", specifier = ">=1.14,<2" },
+    { name = "anyio", specifier = ">=4,<5" },
     { name = "asyncpg", specifier = ">=0.30,<1" },
     { name = "cryptography", specifier = ">=46.0,<47" },
     { name = "dramatiq", extras = ["redis"], specifier = ">=1.17,<2" },
     { name = "fastapi", specifier = ">=0.115,<1" },
-    { name = "faststream", extras = ["cli", "kafka", "otel", "prometheus"], specifier = ">=0.5,<1" },
+    { name = "faststream", extras = ["cli", "kafka", "otel", "prometheus"], specifier = ">=0.7.7,<1" },
     { name = "grpcio", specifier = ">=1.68,<2" },
     { name = "grpcio-health-checking", specifier = ">=1.68,<2" },
     { name = "hiredis", specifier = ">=3,<4" },
