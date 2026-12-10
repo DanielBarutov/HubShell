@@ -1,5 +1,4 @@
 import datetime
-import os
 import uuid
 
 import pytest
@@ -82,6 +81,7 @@ def test_postgres_source_rows_keep_deposit_debit_separate_from_direct_payment_pa
 def test_postgres_source_rows_exclude_unconfirmed_guest_payment_and_keep_part_references() -> None:
     """Проверяет отбор подтверждённого гостевого платежа и ссылку его части."""
     payment_id = uuid.uuid4()
+    cash_shift_id = uuid.uuid4()
     snapshot = build_finance_snapshot(
         balance_rows=[],
         sale_rows=[],
@@ -102,6 +102,7 @@ def test_postgres_source_rows_exclude_unconfirmed_guest_payment_and_keep_part_re
                 "status": "confirmed",
                 "created_at": datetime.datetime(2026, 9, 20, 13, tzinfo=UTC),
                 "created_by": "operator",
+                "cash_shift_id": cash_shift_id,
                 "payment_parts": [{"method": "cash", "amount_cents": 500}],
             },
         ],
@@ -114,6 +115,7 @@ def test_postgres_source_rows_exclude_unconfirmed_guest_payment_and_keep_part_re
     fact = financial_facts[0]
     assert fact.amount_cents == 500
     assert fact.payment_method_key == "cash"
+    assert fact.cash_shift_id == str(cash_shift_id)
     assert fact.source_reference == f"guest_session_payment:{payment_id}:0"
 
 
@@ -153,28 +155,25 @@ def test_settled_entitlement_is_normalized_to_confirmed_payment_fact() -> None:
 
 @pytest.mark.integration
 @pytest.mark.postgres
-async def test_postgres_finance_repository_reads_seeded_rows() -> None:
+async def test_postgres_finance_repository_reads_seeded_rows(postgres_finance_facts) -> None:
     """Проверяет чтение посеянных финансовых фактов из настоящего PostgreSQL."""
-    dsn = os.getenv("GAMECLUB_TEST_POSTGRES_DSN")
-    if not dsn:
-        pytest.skip("Set GAMECLUB_TEST_POSTGRES_DSN to run PostgreSQL finance integration test")
-
+    dsn, now, client_id = postgres_finance_facts
     engine = create_async_engine(dsn, pool_pre_ping=True)
     try:
         repository = PostgresFinanceAnalyticsRepository(lambda: engine)
         snapshot = await repository.snapshot(
             FinanceFilters(
-                start_at=datetime.datetime(2026, 9, 20, tzinfo=UTC),
-                end_at=datetime.datetime(2026, 9, 21, tzinfo=UTC),
+                start_at=now,
+                end_at=now + datetime.timedelta(microseconds=1),
             )
         )
     finally:
         await engine.dispose()
 
-    assert {fact.amount_cents for fact in snapshot.wallet_facts or ()} == {300, 1000}
-    assert len(snapshot.financial_facts or ()) == 3
-    assert {fact.payment_method_key for fact in snapshot.financial_facts or ()} == {
-        "cash",
-        "transfer",
-    }
-    assert all(fact.fact_type is FinanceFactType.PAYMENT for fact in snapshot.financial_facts or ())
+    wallet = [fact for fact in snapshot.wallet_facts or () if fact.client_id == client_id]
+    payments = [fact for fact in snapshot.financial_facts or () if fact.client_id == client_id]
+    assert {fact.amount_cents for fact in wallet} == {300, 1000}
+    assert len(payments) == 3
+    assert {fact.payment_method_key for fact in payments} == {"cash", "transfer"}
+    assert all(fact.fact_type is FinanceFactType.PAYMENT for fact in payments)
+    assert all(bool(fact.cash_shift_id) == (fact.payment_method_key == "cash") for fact in payments)

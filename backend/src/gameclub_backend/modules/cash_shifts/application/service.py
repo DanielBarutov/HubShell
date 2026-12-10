@@ -271,6 +271,8 @@ class CashShiftService:
         reference_type: str | None = None,
         reference_id: str | None = None,
         approval_id: uuid.UUID | None = None,
+        *,
+        occurred_at: datetime.datetime | None = None,
     ) -> tuple[CashShift, CashMovement]:
         normalized_key = self._required_key(idempotency_key, "Movement idempotency key")
         try:
@@ -318,7 +320,7 @@ class CashShiftService:
                 reason=reason,
                 actor_id=actor_id,
                 idempotency_key=normalized_key,
-                created_at=self._clock.now(),
+                created_at=occurred_at or self._clock.now(),
                 reference_type=reference.reference_type if reference else None,
                 reference_id=reference.reference_id if reference else None,
             )

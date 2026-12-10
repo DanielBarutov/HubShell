@@ -3,6 +3,7 @@ from __future__ import annotations
 import datetime
 import typing
 
+from faststream import AckPolicy
 from faststream.kafka import KafkaBroker
 
 from gameclub_backend.logging_setup import configure_stdout_logger
@@ -223,6 +224,7 @@ def register_client_session_facts_consumer(
         "v2.client-events",
         group_id="client_session_facts",
         auto_offset_reset="earliest",
+        ack_policy=AckPolicy.NACK_ON_ERROR,
     )
     async def accept_client_session_fact(message: bytes) -> None:
         await consumer.accept_payload(message)
@@ -238,6 +240,7 @@ def register_confirmed_analytics_consumer(
         "v2.confirmed-domain-events",
         group_id="confirmed_analytics",
         auto_offset_reset="earliest",
+        ack_policy=AckPolicy.NACK_ON_ERROR,
     )
     async def accept_confirmed_domain_event(message: bytes) -> None:
         await consumer.accept_payload(message)

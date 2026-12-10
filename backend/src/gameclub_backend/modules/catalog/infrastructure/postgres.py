@@ -7,7 +7,7 @@ from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from gameclub_backend.domain.equipment import EquipmentType
-from gameclub_backend.infrastructure.database import EngineProvider, open_session
+from gameclub_backend.infrastructure.database import EngineProvider, begin_session, open_session
 from gameclub_backend.modules.catalog.domain import (
     BillingMode,
     DiscountRule,
@@ -204,6 +204,36 @@ class DiscountRuleModel(CatalogBase):
 class PostgresCatalogRepository:
     def __init__(self, engine_provider: EngineProvider) -> None:
         self._engine_provider = engine_provider
+
+    async def reserve_stock(
+        self,
+        product_id: uuid.UUID,
+        quantity: int,
+        expected_price_cents: int,
+        expected_cost_price_cents: int,
+    ) -> None:
+        async with open_session(self._engine_provider) as session:
+            async with begin_session(session):
+                product = await session.get(ProductModel, product_id, with_for_update=True)
+                if product is None:
+                    raise ValueError("Product not found")
+                if not product.active:
+                    raise ValueError("Product is inactive")
+                if product.stock_quantity < quantity:
+                    raise ValueError("Insufficient product stock")
+                if (
+                    product.price_cents != expected_price_cents
+                    or product.cost_price_cents != expected_cost_price_cents
+                ):
+                    raise ValueError("Product price changed, retry the sale")
+                product.stock_quantity -= quantity
+
+    async def release_stock(self, product_id: uuid.UUID, quantity: int) -> None:
+        async with open_session(self._engine_provider) as session:
+            async with begin_session(session):
+                product = await session.get(ProductModel, product_id, with_for_update=True)
+                if product is not None:
+                    product.stock_quantity += quantity
 
     async def save_product(self, product: Product) -> Product:
         async with open_session(self._engine_provider) as session:
