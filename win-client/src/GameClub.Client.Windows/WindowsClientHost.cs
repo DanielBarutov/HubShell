@@ -90,7 +90,7 @@ public sealed class WindowsClientHost : IClientHost
                     v2Ledger,
                     new V2HttpClientEventPublisher(
                         _v2EventsHttpClient,
-                        eventsAddress,
+                        DeploymentSettings.DefaultClientFactsEndpoint(eventsAddress),
                         _enrollment)));
             v2ServerEventsEndpoint = new Uri(eventsAddress, "/api/events/server");
         }

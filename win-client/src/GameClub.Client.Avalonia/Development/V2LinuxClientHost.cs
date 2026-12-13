@@ -47,7 +47,7 @@ public sealed class V2LinuxClientHost : IClientHost
         _outboxWorker = new V2ClientOutboxWorker(
             new V2ClientOutboxPublisher(
                 ledger,
-                new V2HttpClientEventPublisher(_eventsHttpClient, eventsAddress, _enrollment)));
+                new V2HttpClientEventPublisher(_eventsHttpClient, new Uri(eventsAddress, "/api/events/client-facts"), _enrollment)));
         var verifier = new V2Ed25519OfflineSnapshotSignatureVerifier(
             V2SnapshotPublicKeyRing.Parse(
                 Environment.GetEnvironmentVariable("GAMECLUB_V2_SNAPSHOT_PUBLIC_KEYS")
