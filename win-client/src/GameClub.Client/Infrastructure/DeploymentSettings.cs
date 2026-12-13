@@ -21,6 +21,10 @@ public static class DeploymentSettings
 
     internal static Uri DefaultGrpcEndpoint(Uri server) => new UriBuilder(server) { Port = 51051 }.Uri;
 
+    /// Отправка фактов идёт по абсолютному пути: в server.ini адрес сервера может быть origin'ом.
+    internal static Uri DefaultClientFactsEndpoint(Uri events) =>
+        new(events, "/api/events/client-facts");
+
     public static Uri GrpcAddress => ResolveAddress(
         "GAMECLUB_GRPC_ADDRESS",
         "GameClubGrpcAddress",

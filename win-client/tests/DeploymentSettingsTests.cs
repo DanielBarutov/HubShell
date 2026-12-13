@@ -35,6 +35,16 @@ public sealed class DeploymentSettingsTests
         finally { File.Delete(path); }
     }
 
+    [Theory]
+    [InlineData("http://192.168.1.10:8100")]
+    [InlineData("http://192.168.1.10:8100/api/events/client-facts")]
+    public void ClientFactsEndpointAlwaysUsesIngressPath(string address)
+    {
+        Assert.Equal(
+            new Uri("http://192.168.1.10:8100/api/events/client-facts"),
+            DeploymentSettings.DefaultClientFactsEndpoint(new Uri(address)));
+    }
+
     [Fact]
     public void MigrationPreservesExistingSettingsAndUsesExistingHttpOrigin()
     {
