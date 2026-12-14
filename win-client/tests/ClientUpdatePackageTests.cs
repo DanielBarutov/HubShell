@@ -10,6 +10,37 @@ namespace GameClub.Client.Tests;
 public sealed class ClientUpdatePackageTests
 {
     [Theory]
+    [InlineData("updated", 2, "updated")]
+    [InlineData("unavailable", 3, "unavailable")]
+    [InlineData("deferred", 1, "deferred")]
+    [InlineData("rolled_back", 1, "rolled_back")]
+    [InlineData("current", 1, "current")]
+    public async Task StartupWaitsForNetworkAndRetriesOnlyUnavailable(
+        string outcome, int expectedAttempts, string expectedResult)
+    {
+        var delays = new List<TimeSpan>();
+        var attempts = 0;
+        using var lifetime = new CancellationTokenSource();
+
+        var result = await StartupClientUpdate.RunWithStartupRetriesAsync(token =>
+        {
+            Assert.Equal(lifetime.Token, token);
+            Assert.Equal(++attempts, delays.Count);
+            return Task.FromResult(outcome == "updated" && attempts == 1 ? "unavailable" : outcome);
+        }, (delay, token) =>
+        {
+            Assert.Equal(lifetime.Token, token);
+            delays.Add(delay);
+            return Task.CompletedTask;
+        }, lifetime.Token);
+
+        Assert.Equal(expectedResult, result);
+        Assert.Equal(expectedAttempts, attempts);
+        Assert.Equal(TimeSpan.FromSeconds(10), delays[0]);
+        Assert.All(delays.Skip(1), delay => Assert.Equal(TimeSpan.FromSeconds(5), delay));
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task CurrentReleaseStagesOnlyWithTrustedSignature(bool trusted)

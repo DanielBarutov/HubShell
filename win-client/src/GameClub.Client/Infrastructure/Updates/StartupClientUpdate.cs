@@ -21,6 +21,23 @@ internal sealed class StartupClientUpdate
 
     internal TimeSpan DownloadTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
+    internal static async Task<string> RunWithStartupRetriesAsync(
+        Func<CancellationToken, Task<string>> check,
+        Func<TimeSpan, CancellationToken, Task> delay,
+        CancellationToken token)
+    {
+        // The console user can be ready before the network is ready after boot.
+        await delay(TimeSpan.FromSeconds(10), token);
+        for (var attempt = 1; ; attempt++)
+        {
+            var result = await check(token);
+            if (result != "unavailable" || attempt == 3)
+                return result;
+
+            await delay(TimeSpan.FromSeconds(5), token);
+        }
+    }
+
     internal async Task<string> RunAsync(Func<CancellationToken, Task<bool>> canReplace,
         Func<ClientReleaseManifest, CancellationToken, Task<bool>> startAndCheck,
         Func<CancellationToken, Task> stopCandidate, CancellationToken token,
