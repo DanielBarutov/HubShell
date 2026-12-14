@@ -73,12 +73,15 @@ describe("GameClubApi", () => {
     expect(await api.uploadZoneWallpaper("vip hall", file)).toEqual(wallpaper);
     const preview = await api.getZoneWallpaper("vip hall", wallpaper.id);
     expect(preview.type).toBe("image/png");
-    const previewBytes = await new Promise<ArrayBuffer>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(reader.result as ArrayBuffer);
-      reader.onerror = reject;
-      reader.readAsArrayBuffer(preview);
-    });
+    // Node's Blob supports arrayBuffer(); jsdom's Blob needs its own FileReader.
+    const previewBytes = typeof preview.arrayBuffer === "function"
+      ? await preview.arrayBuffer()
+      : await new Promise<ArrayBuffer>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result as ArrayBuffer);
+        reader.onerror = reject;
+        reader.readAsArrayBuffer(preview);
+      });
     expect(new Uint8Array(previewBytes)).toEqual(image);
     await expect(api.clearZoneWallpaper("vip hall")).resolves.toBeUndefined();
 
