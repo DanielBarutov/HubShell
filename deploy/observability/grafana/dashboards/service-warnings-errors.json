@@ -20,7 +20,7 @@
       },
       "targets": [
         {
-          "expr": "{container=~\"gameshell-.*\", container!~\"gameshell-(alloy|prometheus|grafana|loki|tempo|pyroscope)-.*\"} | regexp \"(?:\\\\[|level=)(?P<level>WARN(?:ING)?|ERROR|warn(?:ing)?|error)(?:\\\\]|\\\\s|$)\" | level=~\"WARN|WARNING|ERROR|warn|warning|error\"",
+          "expr": "{container=~\"(gameshell|hubshell)-.*\", container!~\"(gameshell|hubshell)-(alloy|prometheus|grafana|loki|tempo|pyroscope|otel-collector)-.*\"} | regexp \"(?:\\\\[|level=)(?P<level>WARN(?:ING)?|ERROR|warn(?:ing)?|error)(?:\\\\]|\\\\s|$)\" | level=~\"WARN|WARNING|ERROR|warn|warning|error\"",
           "refId": "A"
         }
       ],
@@ -45,7 +45,7 @@
       },
       "targets": [
         {
-          "expr": "{container=~\"gameshell-.*\", container!~\"gameshell-(alloy|prometheus|grafana|loki|tempo|pyroscope)-.*\"} |~ \"HTTP/[0-9.]+\\\" 4[0-9]{2} \"",
+          "expr": "{container=~\"(gameshell|hubshell)-.*\", container!~\"(gameshell|hubshell)-(alloy|prometheus|grafana|loki|tempo|pyroscope|otel-collector)-.*\"} |~ \"HTTP/[0-9.]+\\\" 4[0-9]{2} \"",
           "refId": "A"
         }
       ],
@@ -70,7 +70,7 @@
       },
       "targets": [
         {
-          "expr": "{container=~\"gameshell-.*\", container!~\"gameshell-(alloy|prometheus|grafana|loki|tempo|pyroscope)-.*\"} |~ \"HTTP/[0-9.]+\\\" 5[0-9]{2} \"",
+          "expr": "{container=~\"(gameshell|hubshell)-.*\", container!~\"(gameshell|hubshell)-(alloy|prometheus|grafana|loki|tempo|pyroscope|otel-collector)-.*\"} |~ \"HTTP/[0-9.]+\\\" 5[0-9]{2} \"",
           "refId": "A"
         }
       ],
@@ -85,5 +85,5 @@
   "time": {"from": "now-24h", "to": "now"},
   "title": "GameClub — проблемные логи сервисов",
   "uid": "gameclub-service-warnings-errors",
-  "version": 1
+  "version": 2
 }
