@@ -17,7 +17,7 @@
       "gridPos": {"h": 8, "w": 16, "x": 8, "y": 0},
       "id": 2,
       "options": {"dedupStrategy": "none", "enableLogDetails": true, "prettifyJSON": true, "showCommonLabels": false, "showLabels": false, "showTime": true, "sortOrder": "Descending", "wrapLogMessage": true},
-      "targets": [{"expr": "{container=~\"gameshell-v2-server-outbox-.*\"}", "refId": "A"}],
+      "targets": [{"expr": "{container=~\"(gameshell|hubshell)-v2-server-outbox-[0-9]+\"}", "refId": "A"}],
       "title": "V2 server outbox logs",
       "type": "logs"
     },
@@ -36,7 +36,7 @@
       "gridPos": {"h": 8, "w": 16, "x": 8, "y": 8},
       "id": 4,
       "options": {"dedupStrategy": "none", "enableLogDetails": true, "prettifyJSON": true, "showCommonLabels": false, "showLabels": false, "showTime": true, "sortOrder": "Descending", "wrapLogMessage": true},
-      "targets": [{"expr": "{container=~\"gameshell-v2-client-facts-.*\"}", "refId": "A"}],
+      "targets": [{"expr": "{container=~\"(gameshell|hubshell)-v2-client-facts-[0-9]+\"}", "refId": "A"}],
       "title": "V2 client facts logs",
       "type": "logs"
     },
@@ -55,7 +55,7 @@
       "gridPos": {"h": 8, "w": 16, "x": 8, "y": 16},
       "id": 6,
       "options": {"dedupStrategy": "none", "enableLogDetails": true, "prettifyJSON": true, "showCommonLabels": false, "showLabels": false, "showTime": true, "sortOrder": "Descending", "wrapLogMessage": true},
-      "targets": [{"expr": "{container=~\"gameshell-v2-confirmed-analytics-.*\"}", "refId": "A"}],
+      "targets": [{"expr": "{container=~\"(gameshell|hubshell)-v2-confirmed-analytics-[0-9]+\"}", "refId": "A"}],
       "title": "V2 confirmed analytics logs",
       "type": "logs"
     },
@@ -132,5 +132,5 @@
   "time": {"from": "now-1h", "to": "now"},
   "title": "GameClub V2 Event Platform",
   "uid": "gameclub-v2-event-platform",
-  "version": 3
+  "version": 4
 }
