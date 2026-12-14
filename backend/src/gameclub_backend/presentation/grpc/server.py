@@ -14,6 +14,7 @@ from gameclub_backend.bootstrap import ApplicationServices, build_application_se
 from gameclub_backend.config import Settings
 from gameclub_backend.infrastructure.resources import InfrastructureResources
 from gameclub_backend.modules.auth.infrastructure.jwt import JwtTokenService
+from gameclub_backend.observability import GrpcMetricsInterceptor, create_tracer_provider
 from gameclub_backend.presentation.grpc.interceptors import GrpcAuditInterceptor
 from gameclub_backend.presentation.grpc.services import (
     ClientPortalGrpcService,
@@ -74,9 +75,12 @@ def create_server(
     current_resources = resources or InfrastructureResources(checks={})
     current_services = services or build_application_services(settings, current_resources)
     token_service = JwtTokenService(settings) if settings.jwt_secret else None
-    server = grpc.aio.server(
-        interceptors=[GrpcAuditInterceptor(current_services.audit_repository, token_service)]
-    )
+    interceptors: list[grpc.aio.ServerInterceptor] = [
+        GrpcAuditInterceptor(current_services.audit_repository, token_service)
+    ]
+    if create_tracer_provider(settings, "gameclub-backend-grpc") is not None:
+        interceptors.append(GrpcMetricsInterceptor("gameclub-backend-grpc"))
+    server = grpc.aio.server(interceptors=interceptors)
 
     # gRPC служит границей для устройств и нативного клиента. Операторский CRUD
     # остаётся в HTTP BFF; protobuf-сообщения сохраняются для совместимости и

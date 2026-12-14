@@ -7,6 +7,7 @@ import uuid
 import pytest
 from faststream import AckPolicy
 from google.protobuf.timestamp_pb2 import Timestamp
+from prometheus_client import CollectorRegistry
 
 from gameclub.v2 import events_pb2, offline_session_snapshot_pb2
 from gameclub_backend.jobs import v2_client_facts_transport, v2_confirmed_analytics_transport
@@ -47,6 +48,7 @@ from gameclub_backend.modules.eventing_v2.infrastructure.snapshot_protobuf impor
     serialize_snapshot_payload,
     sign_offline_session_snapshot,
 )
+from gameclub_backend.observability import create_consumer_metrics, create_outbox_metrics
 
 CLIENT_SESSION_FACTS = "client_session_facts"
 
@@ -362,6 +364,12 @@ async def test_client_facts_consumer_confirms_offset_only_after_transaction_or_d
     source = make_event()
     payload = event_to_protobuf(source).SerializeToString()
     rejected = RecordingRejectedEvents()
+    registry = CollectorRegistry()
+    fact_metrics = create_consumer_metrics(
+        registry,
+        name="test_client_facts_total",
+        description="test",
+    )
     accepted = V2ClientFactsConsumer(
         ResultHandler(
             V2ClientFactResult(
@@ -372,6 +380,7 @@ async def test_client_facts_consumer_confirms_offset_only_after_transaction_or_d
             )
         ),
         rejected,
+        metrics=fact_metrics,
     )
 
     result = await accepted.accept_payload(payload)
@@ -389,6 +398,7 @@ async def test_client_facts_consumer_confirms_offset_only_after_transaction_or_d
             )
         ),
         rejected,
+        metrics=fact_metrics,
     )
     await conflict.accept_payload(payload)
     invalid = await conflict.accept_payload(b"not-protobuf")
@@ -398,6 +408,11 @@ async def test_client_facts_consumer_confirms_offset_only_after_transaction_or_d
         (payload, "reconciliation_conflict"),
         (b"not-protobuf", "invalid_envelope"),
     ]
+    assert registry.get_sample_value("test_client_facts_total", {"status": "accepted"}) == 1.0
+    assert registry.get_sample_value("test_client_facts_total", {"status": "conflict"}) == 1.0
+    assert (
+        registry.get_sample_value("test_client_facts_total", {"status": "invalid_envelope"}) == 1.0
+    )
 
 
 def test_v2_transport_payload_keeps_immutable_event_envelope() -> None:
@@ -585,6 +600,22 @@ async def test_faststream_outbox_publisher_keeps_event_after_transport_error() -
     assert pending[0].event.event_id == event.event.event_id
     assert pending[0].attempts == 1
     assert pending[0].last_error == "Kafka is unavailable"
+
+
+@pytest.mark.asyncio
+async def test_outbox_metrics_expose_failure_and_oldest_pending_age() -> None:
+    """Проверяет, что задержка очереди и сбой отправки видны без идентификаторов."""
+    registry = CollectorRegistry()
+    metrics = create_outbox_metrics(registry)
+    outbox = V2ServerOutboxService(InMemoryV2ServerOutboxRepository())
+    await outbox.enqueue(make_outgoing())
+    publisher = _RecordingPublisher(RuntimeError("Kafka is unavailable"))
+
+    await V2ServerOutboxPublisher(outbox, publisher, metrics).publish_pending()
+
+    assert registry.get_sample_value("gameclub_v2_outbox_published_total") == 0.0
+    assert registry.get_sample_value("gameclub_v2_outbox_failed_total") == 1.0
+    assert registry.get_sample_value("gameclub_v2_outbox_oldest_pending_seconds") >= 0.0
 
 
 class _RecordingBroker:

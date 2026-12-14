@@ -18,6 +18,7 @@ from gameclub_backend.bootstrap import ApplicationServices, build_application_se
 from gameclub_backend.config import Settings, get_settings
 from gameclub_backend.infrastructure.resources import InfrastructureResources, create_resources
 from gameclub_backend.jobs.reports import generate_analytics_report
+from gameclub_backend.logging_setup import configure_logging
 from gameclub_backend.modules.analytics.presentation.finance_http import (
     create_v2_router as create_analytics_v2_router,
 )
@@ -107,6 +108,11 @@ from gameclub_backend.modules.workstations.presentation.http import (
 from gameclub_backend.modules.workstations.presentation.v2_http import (
     create_router as create_workstation_commands_router,
 )
+from gameclub_backend.observability import (
+    create_http_middleware,
+    start_metrics_server,
+    stop_metrics_server,
+)
 from gameclub_backend.presentation.http.audit import create_router as create_audit_router
 from gameclub_backend.presentation.http.auth import router as auth_router
 
@@ -174,7 +180,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @contextlib.asynccontextmanager
     async def lifespan(application: FastAPI) -> typing.AsyncIterator[None]:
+        configure_logging()
         stop_pyroscope = _start_pyroscope(current_settings)
+        metrics_server = (
+            start_metrics_server(current_settings.server_metrics_port)
+            if current_settings.v2_observability_enabled
+            else None
+        )
         application.state.settings = current_settings
         application.state.jwt_service = (
             JwtTokenService(current_settings) if current_settings.jwt_secret else None
@@ -185,6 +197,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await services.xbox.expire()
             yield
         finally:
+            stop_metrics_server(metrics_server)
             if stop_pyroscope is not None:
                 try:
                     stop_pyroscope()
@@ -409,6 +422,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             status="ready" if readiness.ready else "not_ready",
             checks=readiness.checks,
         )
+
+    observability_middleware = create_http_middleware(current_settings, "gameclub-backend-http")
+    if observability_middleware is not None:
+        application.middleware("http")(observability_middleware)
 
     return application
 

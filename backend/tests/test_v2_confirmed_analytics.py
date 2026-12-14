@@ -5,6 +5,7 @@ import uuid
 
 import pytest
 from aiokafka import AIOKafkaProducer
+from prometheus_client import CollectorRegistry
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -41,6 +42,7 @@ from gameclub_backend.modules.eventing_v2.infrastructure.reconciliation_postgres
     confirmed_per_minute_debit_event as build_confirmed_per_minute_debit_event,
 )
 from gameclub_backend.modules.payment_methods.domain import PaymentPart
+from gameclub_backend.observability import create_consumer_metrics
 
 
 def confirmed_deposit_event():
@@ -171,7 +173,13 @@ async def test_confirmed_analytics_consumer_commits_or_moves_invalid_event_to_dl
         ),
     )
     rejected = RecordingRejectedEvents()
-    consumer = V2ConfirmedAnalyticsConsumer(accepted_service, rejected)
+    registry = CollectorRegistry()
+    metrics = create_consumer_metrics(
+        registry,
+        name="test_confirmed_analytics_total",
+        description="test",
+    )
+    consumer = V2ConfirmedAnalyticsConsumer(accepted_service, rejected, metrics=metrics)
     payload = event_to_protobuf(source).SerializeToString()
 
     accepted = await consumer.accept_payload(payload)
@@ -180,6 +188,15 @@ async def test_confirmed_analytics_consumer_commits_or_moves_invalid_event_to_dl
     assert accepted is not None and accepted.status is V2InboxStatus.ACCEPTED
     assert invalid is None
     assert rejected.items == [(b"not-protobuf", "invalid_confirmed_event")]
+    assert (
+        registry.get_sample_value("test_confirmed_analytics_total", {"status": "accepted"}) == 1.0
+    )
+    assert (
+        registry.get_sample_value(
+            "test_confirmed_analytics_total", {"status": "invalid_confirmed_event"}
+        )
+        == 1.0
+    )
 
 
 @pytest.mark.asyncio

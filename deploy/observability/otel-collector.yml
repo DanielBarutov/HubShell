@@ -10,6 +10,19 @@ processors:
   memory_limiter:
     check_interval: 1s
     limit_mib: 256
+  # Значения секретов не должны попадать в Tempo даже при будущей инструментации.
+  attributes/redact:
+    actions:
+      - key: password
+        action: delete
+      - key: token
+        action: delete
+      - key: authorization
+        action: delete
+      - key: http.request.header.authorization
+        action: delete
+      - key: db.statement
+        action: delete
   batch:
     timeout: 2s
 
@@ -25,5 +38,5 @@ service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [memory_limiter, batch]
+      processors: [memory_limiter, attributes/redact, batch]
       exporters: [otlp/tempo, debug]

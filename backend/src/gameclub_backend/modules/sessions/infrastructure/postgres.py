@@ -220,6 +220,7 @@ class PostgresSessionRepository:
                 )
                 .order_by(SessionModel.started_at.desc())
                 .limit(1)
+                .execution_options(gameclub_query_name="sessions.active_for_workstation")
             )
             return model.to_domain() if model else None
 
@@ -233,6 +234,7 @@ class PostgresSessionRepository:
                 )
                 .order_by(SessionModel.started_at.desc())
                 .limit(1)
+                .execution_options(gameclub_query_name="sessions.active_for_client")
             )
             return model.to_domain() if model else None
 

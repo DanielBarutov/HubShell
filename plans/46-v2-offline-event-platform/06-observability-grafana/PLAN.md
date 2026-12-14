@@ -94,3 +94,118 @@
   backup и Windows instrumentation;
 - production-параметры retention/доступа и проверка восстановления после
   outage остаются отдельной эксплуатационной работой.
+
+## CP-032 — 2026-12-14: единый контур и третий V2-воркер
+
+Выполнено:
+
+- добавлен общий модуль `backend/src/gameclub_backend/observability.py`:
+  OTel-провайдер, Kafka middleware, Prometheus-сервер, HTTP-middleware и
+  gRPC-интерцептор. Три копии настройки в воркерах заменены одним вызовом;
+- `v2-confirmed-analytics` получил OTel/Prometheus middleware и metrics-сервер
+  на `9110`, который уже скрейпит Prometheus. Ранее панель
+  `V2 confirmed analytics process` всегда была красной;
+- HTTP и gRPC процессы получили spans и метрики длительности запросов на
+  отдельном порту `9111`; Prometheus скрейпит `backend-http` и `backend-grpc`.
+  В labels нет `client_id`/`session_id`/`operation_id`;
+- логи пишутся как `level=... trace_id=... span_id=...`, поэтому лог можно
+  связать с активным span и сработал фильтр warning/error в Loki;
+- `docker compose config` для `compose.local.yml` и `compose.deploy.yml`
+  проходит; unit-тесты наблюдаемости и логирования проходят.
+
+Не проверено:
+
+- живой прогон Compose и Grafana: не подтверждено, что Collector, Tempo и
+  Prometheus получают новые спаны и метрики, а `up{job="backend-http"}` и
+  `up{job="backend-grpc"}` равны 1;
+- redaction секретов в спанах Collector, метрика→трейс→лог→audit drill-down,
+  Kafka/PostgreSQL/host exporter-ы, alerts, RBAC, backup и Windows
+  instrumentation остаются открытыми.
+
+## CP-033 — 2026-12-14: бизнес-метрики V2-воркеров
+
+Выполнено:
+
+- `gameclub_v2_outbox_published_total`, `gameclub_v2_outbox_failed_total` и
+  `gameclub_v2_outbox_oldest_pending_seconds` на порту `9108`: видно застрявшую
+  очередь и повторяющиеся сбои отправки в Kafka;
+- `gameclub_v2_client_facts_total{status}` и
+  `gameclub_v2_confirmed_analytics_total{status}` на `9109`/`9110`: статус —
+  замкнутый enum (`accepted`, `duplicate`, `gap`, `conflict`,
+  `invalid_envelope`/`invalid_confirmed_event`), без `client_id`, `session_id`
+  и `operation_id`;
+- метрики заводятся только при включённом `GAMECLUB_V2_OBSERVABILITY_ENABLED`
+  и в registry своего процесса; в Prometheus новые скрейп-джобы не нужны.
+
+Проверено: unit-тесты метрик outbox и consumers, импорт трёх воркеров с
+включённым флагом, Ruff.
+
+Не проверено: панели Grafana под новые метрики и alert rules не добавлены;
+живой прогон Compose не выполнялся.
+
+## CP-034 — 2026-12-14: живая проверка контура и redaction
+
+Выполнено и проверено на `compose.local.yml` (Docker 28.4.0):
+
+- Prometheus видит `up=1` у `v2-server-outbox`, `v2-client-facts`,
+  `v2-confirmed-analytics`, `backend-http` и `backend-grpc`; ранее
+  `v2-confirmed-analytics` не отдавал метрики;
+- метрики отдаются на `9108`–`9111`: outbox `published/failed/oldest_pending`,
+  HTTP `gameclub_http_request_duration_seconds{endpoint="live"}` и gRPC
+  `gameclub_grpc_request_duration_seconds{method=...,status="OK"}` после
+  реального вызова `SystemService/GetHealth`;
+- невалидный Kafka-факт дал `gameclub_v2_client_facts_total{status="invalid_envelope"}=1`,
+  лог с `trace_id=17bf07c65f…`, и этот же trace найден в Tempo с событиями
+  `v2.client-events process` и `v2.failed-events publish`; Loki отдаёт строку
+  лога с `level=WARNING` и `trace_id`;
+- Collector получил `attributes/redact` (address-процессор удаляет `password`,
+  `token`, `authorization`, `http.request.header.authorization`, `db.statement`);
+  проверочный span с этими атрибутами дошёл до Tempo только с `kept=yes`;
+- dashboard `gameclub-v2-event-platform` провижинится с 9 панелями: добавлены
+  `V2 outbox oldest pending`, `V2 outbox delivery rate`, `V2 fact statuses`;
+- конфиг Collector проверен `otelcol-contrib validate`.
+
+Осталось: alert rules и маршрутизация (Alertmanager/получатель не выбран),
+Kafka/PostgreSQL/host exporters, RBAC, retention и backup.
+
+Дополнение к CP-034: в datasource Loki добавлено derived field `TraceID`
+(`trace_id=([0-9a-f]{32})`) со ссылкой на datasource Tempo, поэтому из лога в
+Explore/dashboard можно сразу открыть связанный trace. Применяется после
+перезапуска Grafana (провижининг datasource не перечитывается на лету).
+
+## Задержка HTTP и PostgreSQL
+
+- Панель `HTTP latency by endpoint` показывает p50/p95/p99 по методу и имени
+  обработчика без health-check. Без запросов к ручке данных для неё нет.
+- SQLAlchemy создаёт дочерний `db.query` под активным записываемым спаном.
+  Видно время выполнения вызова драйвера, а не ожидание пула или commit.
+  Текст SQL, параметры и сообщение ошибки в спан не пишутся.
+
+## Идентификация SQL-вызовов в Tempo
+
+1. На общем движке размечать каждый SQL-спан: тип операции из SQLAlchemy
+   или из фиксированного списка SQL-ключевых слов. Для неизвестных — `OTHER`.
+2. Для бизнес-запросов задавать короткое статическое `gameclub_query_name`
+   через `execution_options`. Начать с поиска активной сессии, списка ПК и
+   истории баланса. Не подставлять в имя пользовательские данные.
+3. Проверить именованный и обычный запрос, ошибку и отсутствие SQL, параметров
+   и текста исключения в спане. На стенде найти запрос по `db.query.summary`.
+
+Полное автоматическое покрытие относится к SQL-вызовам внутри записываемых
+трейсов общего движка. Ручные бизнес-имена не обязательны: иначе пришлось бы
+дублировать разметку при каждом изменении репозитория. Миграции, прямые вызовы
+драйвера, ожидание пула и операции вне записываемого трейса не входят в покрытие.
+
+Локальная проверка после пересборки: `/health/ready` вернул `postgres: ok`.
+Tempo нашёл трейс `d267c730910a305f0ba5eeeeda8854e8` по
+`{ span.db.query.summary = "health.postgres" }`. В дочернем `db.query` только
+`db.system.name=postgresql`, `db.operation.name=SELECT` и
+`db.query.summary=health.postgres`. Бизнес-запросы на живом стенде не проверены.
+
+## Медленные запросы в Grafana
+
+Таблица показывает p95, число SQL-вызовов и число вызовов дольше 200 мс за
+15 минут для HTTP/gRPC. Источник — `gameclub_db_query_duration_seconds`.
+Измерение не зависит от записи трейса и включает ошибки. Имена берутся только
+из `DB_QUERY_NAMES`, остальные группируются как `unnamed` по типу операции.
+Проверка БД исключена из таблицы; 200 мс — ориентир, не правило алерта.
