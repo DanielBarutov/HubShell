@@ -33,7 +33,9 @@ internal static class Program
         var key = ClientReleaseSource.EmbeddedPublicKey();
         var service = origin is not null && key is not null
             ? new ClientWatchdogService(beforeFirstLaunch: (session, token) =>
-                WindowsStartupUpdate.RunAsync(origin, key, session, token),
+                StartupClientUpdate.RunWithStartupRetriesAsync(
+                    attemptToken => WindowsStartupUpdate.RunAsync(origin, key, session, attemptToken),
+                    Task.Delay, token),
                 whileRunning: (session, token) => WindowsStartupUpdate.CheckManualAsync(origin, key, session, token))
             : new ClientWatchdogService(WindowsClientUpdateRuntime.RunAsync, WindowsClientUpdateRuntime.RequiresRecovery());
         ServiceBase.Run(service);
