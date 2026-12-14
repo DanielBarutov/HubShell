@@ -19,7 +19,7 @@ from gameclub_backend.modules.workstations.application.ports import (
 )
 from gameclub_backend.modules.workstations.domain import LockdownPolicy, Wallpaper, WorkstationGroup
 
-MAX_WALLPAPER_BYTES = 1024 * 1024
+MAX_WALLPAPER_BYTES = 5 * 1024 * 1024
 MAX_WALLPAPER_SIDE = 4096
 WALLPAPER_FORMATS = {"image/jpeg": "JPEG", "image/png": "PNG"}
 _wallpaper_decoder_limit = CapacityLimiter(2)

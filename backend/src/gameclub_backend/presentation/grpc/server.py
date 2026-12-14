@@ -80,6 +80,8 @@ def create_server(
     ]
     if create_tracer_provider(settings, "gameclub-backend-grpc") is not None:
         interceptors.append(GrpcMetricsInterceptor("gameclub-backend-grpc"))
+    # gRPC has no default send cap: DownloadWallpaper fits with protobuf overhead
+    # without raising the default receive limit for incoming RPCs.
     server = grpc.aio.server(interceptors=interceptors)
 
     # gRPC служит границей для устройств и нативного клиента. Операторский CRUD

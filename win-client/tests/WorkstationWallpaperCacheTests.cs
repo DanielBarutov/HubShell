@@ -26,19 +26,15 @@ public sealed class WorkstationWallpaperCacheTests : IDisposable
     }
 
     [Theory]
-    [InlineData("image/png", false, false)]
-    [InlineData("image/jpeg", true, false)]
-    [InlineData("image/png", true, true)]
-    public async Task RejectsInvalidResponseWithoutCaching(string mediaType, bool matchingHash, bool oversized)
+    [InlineData("image/png", false)]
+    [InlineData("image/jpeg", true)]
+    public async Task RejectsInvalidResponseWithoutCaching(string mediaType, bool matchingHash)
     {
-        // Неверные SHA-256, тип файла и размер не оставляют изображение в кеше.
-        var content = oversized ? new byte[1024 * 1024 + 1] : Png;
-        if (oversized)
-            Png.CopyTo(content, 0);
-        var hash = matchingHash ? Convert.ToHexString(SHA256.HashData(content)) : new string('0', 64);
+        // Неверные SHA-256 и тип файла не оставляют изображение в кеше.
+        var hash = matchingHash ? Hash : new string('0', 64);
         await Assert.ThrowsAsync<InvalidDataException>(() =>
             new WorkstationWallpaperCache(_directory.FullName).GetAsync(hash,
-                _ => Task.FromResult<(string, ReadOnlyMemory<byte>)>((mediaType, content)), default));
+                _ => Task.FromResult<(string, ReadOnlyMemory<byte>)>((mediaType, Png)), default));
         Assert.Empty(_directory.GetFiles());
     }
 

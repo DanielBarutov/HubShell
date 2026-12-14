@@ -119,7 +119,7 @@
     <Grid IsVisible="{Binding IsAccessGateVisible}" Background="#07090D">
       <Image Name="AccessGateBackground" Source="/Assets/LoginBackground.png" Stretch="UniformToFill"
              IsVisible="{Binding !#ZoneAccessGateBackground.IsVisible}"/>
-      <Image Name="ZoneAccessGateBackground" Stretch="UniformToFill" Opacity="0.35" IsHitTestVisible="False">
+      <Image Name="ZoneAccessGateBackground" Stretch="UniformToFill" Opacity="0.9" IsHitTestVisible="False">
         <Image.IsVisible>
           <MultiBinding Converter="{x:Static converters:BoolConverters.And}">
             <Binding Path="#ZoneAccessGateBackground.Source" Converter="{x:Static converters:ObjectConverters.IsNotNull}"/>
@@ -130,7 +130,7 @@
           </MultiBinding>
         </Image.IsVisible>
       </Image>
-      <Border Background="#3007090D"/>
+      <Border Background="#3007090D" IsVisible="{Binding !#ZoneAccessGateBackground.IsVisible}"/>
       <Grid RowDefinitions="Auto,*,Auto" Margin="28,22">
         <StackPanel Orientation="Horizontal" Spacing="14">
           <Border Width="48" Height="48" Background="{DynamicResource AccentBrush}" CornerRadius="14">

@@ -5,7 +5,6 @@ import { ZoneWallpaperSettings } from "./ZoneWallpaperSettings";
 
 afterEach(() => {
   vi.restoreAllMocks();
-  vi.unstubAllGlobals();
 });
 
 it("сохраняет текущее превью при отказе загрузки и очищает его только после подтверждённого сброса", async () => {
@@ -46,16 +45,39 @@ it("сохраняет текущее превью при отказе загр�
   expect(changed).toHaveBeenCalledTimes(1);
 });
 
-it("не передаёт серверу файл больше 1 МиБ", async () => {
+it("не передаёт серверу файл на один байт больше 5 МиБ", () => {
   const api = new GameClubApi();
   const upload = vi.spyOn(api, "uploadZoneWallpaper");
   render(<ZoneWallpaperSettings api={api} groupId="vip" initialWallpaper={null} onChanged={vi.fn()} />);
 
   fireEvent.change(screen.getByLabelText(/Файл обоев/), {
-    target: { files: [new File([new Uint8Array(1024 * 1024 + 1)], "large.jpg", { type: "image/jpeg" })] },
+    target: { files: [new File([new Uint8Array(5_242_881)], "large.jpg", { type: "image/jpeg" })] },
   });
   fireEvent.click(screen.getByRole("button", { name: "Назначить обои" }));
 
-  expect(screen.getByRole("alert")).toHaveTextContent("до 1 МиБ");
+  expect(screen.getByRole("alert")).toHaveTextContent("до 5 МиБ");
   expect(upload).not.toHaveBeenCalled();
+});
+
+it("отправляет файл ровно 5 МиБ без преобразования и показывает подтверждение", async () => {
+  const api = new GameClubApi();
+  const fetcher = vi.fn()
+    .mockResolvedValueOnce(Response.json({ id: "image-1", media_type: "image/png", sha256: "hash" }))
+    .mockResolvedValueOnce(new Response("image", { headers: { "Content-Type": "image/png" } }));
+  vi.stubGlobal("fetch", fetcher);
+  vi.stubGlobal("URL", Object.assign(class extends URL {}, {
+    createObjectURL: () => "blob:wallpaper", revokeObjectURL: vi.fn(),
+  }));
+  render(<ZoneWallpaperSettings api={api} groupId="vip" initialWallpaper={null} onChanged={vi.fn()} />);
+
+  const file = new File([new Uint8Array(5_242_880)], "wallpaper.png", { type: "image/png" });
+  fireEvent.change(screen.getByLabelText(/Файл обоев/), { target: { files: [file] } });
+  fireEvent.click(screen.getByRole("button", { name: "Назначить обои" }));
+
+  expect(await screen.findByText("Обои назначены.")).toBeInTheDocument();
+  expect(fetcher).toHaveBeenCalledWith(
+    "/api/v1/workstation-groups/vip/wallpaper",
+    expect.objectContaining({ method: "PUT" }),
+  );
+  expect(fetcher.mock.calls[0]?.[1].body).toBe(file);
 });

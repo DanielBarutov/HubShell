@@ -225,7 +225,7 @@ def create_router(service: WorkstationGroupService) -> APIRouter:
         content = bytearray()
         async for chunk in request.stream():
             if len(content) + len(chunk) > MAX_WALLPAPER_BYTES:
-                raise HTTPException(413, "Wallpaper is larger than 1 MiB")
+                raise HTTPException(413, f"Wallpaper is larger than {MAX_WALLPAPER_BYTES} bytes")
             content.extend(chunk)
         wallpaper = await service.set_wallpaper(principal, group_id, bytes(content), media_type)
         assert wallpaper is not None

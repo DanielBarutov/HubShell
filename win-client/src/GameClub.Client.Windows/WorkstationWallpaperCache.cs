@@ -4,7 +4,7 @@ namespace GameClub.Client.Windows;
 
 internal sealed class WorkstationWallpaperCache(string directory)
 {
-    private const int MaxBytes = 1024 * 1024;
+    private const int MaxBytes = 5 * 1024 * 1024;
     private static readonly byte[] PngSignature = [137, 80, 78, 71, 13, 10, 26, 10];
     private static readonly byte[] JpegSignature = [255, 216, 255];
 

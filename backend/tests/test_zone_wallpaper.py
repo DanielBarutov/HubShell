@@ -8,6 +8,7 @@ import uuid
 import grpc
 import pytest
 from PIL import Image
+from PIL.PngImagePlugin import PngInfo
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -43,12 +44,47 @@ from gameclub_backend.modules.workstations.infrastructure.postgres import (
 from gameclub_backend.presentation.grpc.services import DeviceControlGrpcService
 
 GROUPS = "/api/v1/workstation-groups"
+WALLPAPER_LIMIT = 5_242_880
 
 
 def image_bytes(image_format="PNG", size=(10, 10)) -> bytes:
     output = io.BytesIO()
     Image.new("RGB", size).save(output, format=image_format)
     return output.getvalue()
+
+
+def png_with_size(byte_count: int) -> bytes:
+    metadata = PngInfo()
+    # Дополняем корректным вспомогательным блоком PNG (12 байт заголовка и CRC).
+    metadata.add(b"npAD", b"\0" * (byte_count - len(image_bytes()) - 12))
+    output = io.BytesIO()
+    Image.new("RGB", (10, 10)).save(output, format="PNG", pnginfo=metadata)
+    return output.getvalue()
+
+
+async def test_wallpaper_upload_accepts_exactly_five_mib_and_preserves_bytes(api_context) -> None:
+    """Ровно 5 МиБ принимаются без изменения байтов, а лишний байт не заменяет обои."""
+    client, headers = api_context.client, api_context.headers
+    group = f"{GROUPS}/vip"
+    url = f"{group}/wallpaper"
+    assert (await client.put(group, headers=headers, json={"name": "VIP"})).status_code == 200
+    original = png_with_size(WALLPAPER_LIMIT)
+    oversized = png_with_size(WALLPAPER_LIMIT + 1)
+    assert len(original) == WALLPAPER_LIMIT
+    assert len(oversized) == WALLPAPER_LIMIT + 1
+    upload_headers = {**headers, "Content-Type": "image/png"}
+    accepted = await client.put(url, content=original, headers=upload_headers)
+    assert accepted.status_code == 200, accepted.text
+    metadata = accepted.json()
+    assert metadata["sha256"] == hashlib.sha256(original).hexdigest()
+
+    rejected = await client.put(url, content=oversized, headers=upload_headers)
+    assert rejected.status_code == 413, rejected.text
+    groups = (await client.get(GROUPS, headers=headers)).raise_for_status().json()
+    assert next(item for item in groups if item["id"] == "vip")["wallpaper"] == metadata
+    preview = await client.get(f"{url}/{metadata['id']}", headers=headers)
+    assert preview.status_code == 200
+    assert preview.content == original
 
 
 async def test_wallpaper_upload_preview_and_clear_are_authorized_and_audited(api_context) -> None:
@@ -72,7 +108,6 @@ async def test_wallpaper_upload_preview_and_clear_are_authorized_and_audited(api
     assert (await client.delete(url, headers=denied_headers)).status_code == 403
 
     for data, expected in (
-        (b"x" * (1024 * 1024 + 1), 413),
         (jpeg[:-10], 400),
         (image_bytes(), 400),
         (image_bytes("JPEG", (4097, 1)), 400),

@@ -43,7 +43,7 @@ public sealed class AccessGateWallpaperTests
     public async Task VerifiedZoneImageStaysOnBothAccessFormsUntilExplicitResetEvenIfDesktopFails(
         bool desktopCanBeCaptured)
     {
-        // При сбое рабочего стола вход и регистрация показывают проверенную картинку зоны.
+        // При сбое рабочего стола вход и регистрация показывают проверенную картинку зоны с затемнением 10%.
         // Обслуживание показывает только штатный фон; при выходе из него картинка зоны возвращается.
         // Старый heartbeat без поля сохраняет фон, виджет не наследует его, явный сброс возвращает штатный фон.
         using var session = HeadlessUnitTestSession.StartNew(typeof(SkiaTestApp));
@@ -97,9 +97,10 @@ public sealed class AccessGateWallpaperTests
             var login = window.FindControl<Button>("PortalLoginButton")!;
             var register = window.FindControl<Button>("PortalRegisterButton")!;
             var maintenance = window.FindControl<StackPanel>("MaintenancePanel")!;
-            var defaultPixel = RenderBackground(window, defaultImage, zoneImage);
+            var defaultPixel = RenderBackground(window);
             Assert.True(login.IsEffectivelyVisible);
             Assert.True(defaultImage.IsEffectivelyVisible);
+            AssertStockShade(defaultPixel, RenderPixel(defaultImage));
 
             var assignment = new WorkstationWallpaperSnapshot(TestId.ToString(), Convert.ToHexString(SHA256.HashData(ZoneImage)));
             wallpaper.Observe(Device, assignment, token);
@@ -109,8 +110,13 @@ public sealed class AccessGateWallpaperTests
             Assert.False(defaultImage.IsEffectivelyVisible);
             Assert.True(zoneImage.IsEffectivelyVisible);
             var zoneBitmap = Assert.IsType<Bitmap>(zoneImage.Source);
-            var zonePixel = RenderBackground(window, defaultImage, zoneImage);
+            var zonePixel = RenderBackground(window);
             Assert.NotEqual(defaultPixel, zonePixel);
+            // Пурпурный PNG на тёмной подложке: допускаем округление Skia на один уровень.
+            Assert.Equal(255, zonePixel.Alpha);
+            Assert.InRange(zonePixel.Red, 229, 231);
+            Assert.InRange(zonePixel.Green, 0, 2);
+            Assert.InRange(zonePixel.Blue, 230, 232);
 
             viewModel.ShowManagerLogin();
             viewModel.ManagerPassword = ManagerPassword;
@@ -119,29 +125,29 @@ public sealed class AccessGateWallpaperTests
             Assert.True(maintenance.IsEffectivelyVisible);
             Assert.False(zoneImage.IsEffectivelyVisible);
             Assert.True(defaultImage.IsEffectivelyVisible);
-            Assert.Equal(defaultPixel, RenderBackground(window, defaultImage, zoneImage));
+            Assert.Equal(defaultPixel, RenderBackground(window));
 
             Assert.True(await viewModel.LogoutAsync());
             Dispatcher.UIThread.RunJobs();
             Assert.True(login.IsEffectivelyVisible);
             Assert.False(maintenance.IsEffectivelyVisible);
-            Assert.Equal(zonePixel, RenderBackground(window, defaultImage, zoneImage));
+            Assert.Equal(zonePixel, RenderBackground(window));
 
             viewModel.ShowPortalRegistration();
             Dispatcher.UIThread.RunJobs();
             Assert.True(register.IsEffectivelyVisible);
             Assert.False(login.IsEffectivelyVisible);
             Assert.Same(zoneBitmap, zoneImage.Source);
-            Assert.Equal(zonePixel, RenderBackground(window, defaultImage, zoneImage));
+            Assert.Equal(zonePixel, RenderBackground(window));
 
             wallpaper.Observe(Device, assignment: null, token);
             Assert.Same(zoneBitmap, zoneImage.Source);
-            Assert.Equal(zonePixel, RenderBackground(window, defaultImage, zoneImage));
+            Assert.Equal(zonePixel, RenderBackground(window));
 
             wallpaper.Observe(Device, WorkstationWallpaperSnapshot.Unassigned, token);
             Assert.Null(zoneImage.Source);
             Assert.True(defaultImage.IsEffectivelyVisible);
-            Assert.Equal(defaultPixel, RenderBackground(window, defaultImage, zoneImage));
+            Assert.Equal(defaultPixel, RenderBackground(window));
 
             shown = new(TaskCreationOptions.RunContinuationsAsynchronously);
             wallpaper.Observe(Device, assignment, token);
@@ -166,14 +172,41 @@ public sealed class AccessGateWallpaperTests
         }
     }
 
-    private static SKColor RenderBackground(Window window, params Image[] backgrounds)
+    private static SKColor RenderBackground(Window window)
     {
         Dispatcher.UIThread.RunJobs();
         window.UpdateLayout();
-        var image = Assert.Single(backgrounds, image => image.IsEffectivelyVisible && image.Source is not null);
-        var size = new PixelSize((int)image.Bounds.Width, (int)image.Bounds.Height);
+        var gate = (Panel)window.FindControl<Image>("AccessGateBackground")!.Parent!;
+        // Рисуем только слои фона: Skia не может рисовать заглушки глифов другого headless-теста.
+        var foreground = Assert.Single(gate.Children.OfType<Grid>());
+        var opacity = foreground.Opacity;
+        try
+        {
+            foreground.Opacity = 0;
+            return RenderPixel(gate);
+        }
+        finally
+        {
+            foreground.Opacity = opacity;
+        }
+    }
+
+    private static void AssertStockShade(SKColor shown, SKColor stock)
+    {
+        // Штатный фон сохраняет прежнюю подложку #3007090D независимо от фона зоны.
+        static int WithStockOverlay(int channel, int overlay) => (207 * channel + 48 * overlay) / 255;
+        static void AssertChannel(int actual, int expected) => Assert.InRange(actual, expected - 1, expected + 1);
+        Assert.Equal(255, shown.Alpha);
+        AssertChannel(shown.Red, WithStockOverlay(stock.Red, 7));
+        AssertChannel(shown.Green, WithStockOverlay(stock.Green, 9));
+        AssertChannel(shown.Blue, WithStockOverlay(stock.Blue, 13));
+    }
+
+    private static SKColor RenderPixel(Control surface)
+    {
+        var size = new PixelSize((int)surface.Bounds.Width, (int)surface.Bounds.Height);
         using var frame = new RenderTargetBitmap(size);
-        frame.Render(image);
+        frame.Render(surface);
         using var encoded = new MemoryStream();
         frame.Save(encoded);
         encoded.Position = 0;
