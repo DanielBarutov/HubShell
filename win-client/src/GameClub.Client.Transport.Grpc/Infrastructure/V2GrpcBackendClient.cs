@@ -19,8 +19,10 @@ public sealed partial class V2GrpcBackendClient :
     IV2SessionTransferGateway
 {
     private readonly GrpcChannel _channel;
+    private readonly GrpcChannel _wallpaperChannel;
     private readonly OfflineSessionsV2.OfflineSessionServiceClient _offlineSessionClient;
     private readonly DevicesV2.DeviceControlService.DeviceControlServiceClient _deviceControlClient;
+    private readonly DevicesV2.DeviceControlService.DeviceControlServiceClient _wallpaperClient;
     private readonly ITokenProvider _tokenProvider;
     private string? _clientPortalAccessToken;
 
@@ -34,8 +36,14 @@ public sealed partial class V2GrpcBackendClient :
         }
 
         _channel = GrpcChannel.ForAddress(backendAddress);
+        _wallpaperChannel = GrpcChannel.ForAddress(backendAddress, new GrpcChannelOptions
+        {
+            // The receive limit includes protobuf fields in addition to the image bytes.
+            MaxReceiveMessageSize = 5 * 1024 * 1024 + 1024,
+        });
         _offlineSessionClient = new OfflineSessionsV2.OfflineSessionServiceClient(_channel);
         _deviceControlClient = new DevicesV2.DeviceControlService.DeviceControlServiceClient(_channel);
+        _wallpaperClient = new DevicesV2.DeviceControlService.DeviceControlServiceClient(_wallpaperChannel);
         _tokenProvider = tokenProvider;
         ClientLog.Info("transport", $"v2 grpc channel created endpoint={backendAddress}");
     }
@@ -234,7 +242,7 @@ public sealed partial class V2GrpcBackendClient :
     public async Task<(string MediaType, ReadOnlyMemory<byte> Content)> DownloadWallpaperAsync(
         string deviceId, string wallpaperId, CancellationToken cancellationToken)
     {
-        var response = await _deviceControlClient.DownloadWallpaperAsync(
+        var response = await _wallpaperClient.DownloadWallpaperAsync(
             new DevicesV2.DeviceWallpaperRequest { DeviceId = deviceId, WallpaperId = wallpaperId },
             headers: await CreateDeviceMetadataAsync(cancellationToken),
             deadline: DateTime.UtcNow.AddSeconds(5),
@@ -550,6 +558,7 @@ public sealed partial class V2GrpcBackendClient :
     }
     public ValueTask DisposeAsync()
     {
+        _wallpaperChannel.Dispose();
         _channel.Dispose();
         return ValueTask.CompletedTask;
     }

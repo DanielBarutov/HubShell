@@ -1,6 +1,8 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { ApiError, type BackendZoneWallpaper, type GameClubApi } from "../../api";
 
+const WALLPAPER_MAX_MIB = 5;
+
 function WallpaperPreview({ api, groupId, wallpaper }: {
   api: GameClubApi;
   groupId: string;
@@ -74,7 +76,7 @@ export function ZoneWallpaperSettings({ api, groupId, initialWallpaper, onChange
       if (failure instanceof ApiError && failure.status === 403) {
         setError("Недостаточно прав для изменения обоев.");
       } else if (upload && failure instanceof ApiError && [400, 413, 415, 422].includes(failure.status)) {
-        setError("Сервер отклонил файл. Выберите статичный JPEG или PNG до 1 МиБ и 4096 × 4096 пикселей.");
+        setError(`Сервер отклонил файл. Выберите статичный JPEG или PNG до ${WALLPAPER_MAX_MIB} МиБ и 4096 × 4096 пикселей.`);
       } else {
         setError(upload ? "Не удалось назначить обои. Повторите попытку." : "Не удалось сбросить обои. Повторите попытку.");
       }
@@ -89,8 +91,8 @@ export function ZoneWallpaperSettings({ api, groupId, initialWallpaper, onChange
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!file || busy) return;
-    if ((file.type !== "image/jpeg" && file.type !== "image/png") || file.size === 0 || file.size > 1024 * 1024) {
-      setError("Выберите непустой файл JPEG или PNG размером до 1 МиБ.");
+    if ((file.type !== "image/jpeg" && file.type !== "image/png") || file.size === 0 || file.size > WALLPAPER_MAX_MIB * 1024 * 1024) {
+      setError(`Выберите непустой файл JPEG или PNG размером до ${WALLPAPER_MAX_MIB} МиБ.`);
       setNotice(undefined);
       return;
     }
@@ -121,7 +123,7 @@ export function ZoneWallpaperSettings({ api, groupId, initialWallpaper, onChange
             setNotice(undefined);
           }}
         />
-        <span className="text-xs text-base-content/70">JPEG или PNG без анимации, до 1 МиБ и 4096 × 4096 пикселей.</span>
+        <span className="text-xs text-base-content/70">JPEG или PNG без анимации, до {WALLPAPER_MAX_MIB} МиБ и 4096 × 4096 пикселей.</span>
       </label>
       <div className="flex flex-wrap gap-2">
         <button type="submit" className="btn btn-sm" disabled={!file || Boolean(busy)}>
