@@ -270,10 +270,9 @@ class ClientSyncTests(unittest.TestCase):
                 running_server=lambda: next(observations),
                 download_release=lambda *args: self.bundle,
                 require_running_bundle=lambda *args: checked.append("checked"),
-            ),
+            ),self.assertRaises(ValueError)
         ):
-            with self.assertRaises(ValueError):
-                main()
+            main()
         self.assertEqual(checked, [])
         self.assertFalse((self.root / "jobs/v-new/assignment.json").exists())
 

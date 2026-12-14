@@ -10,8 +10,13 @@ public sealed record WorkstationHeartbeatSnapshot(
     string WorkstationName = "",
     DateTimeOffset? ReservationStartsAt = null,
     DateTimeOffset? ReservationEndsAt = null,
-    IReadOnlyList<TimeNotificationSnapshot>? TimeNotificationRules = null);
+    IReadOnlyList<TimeNotificationSnapshot>? TimeNotificationRules = null,
+    WorkstationWallpaperSnapshot? Wallpaper = null);
 
+public sealed record WorkstationWallpaperSnapshot(string Id, string Sha256, bool IsUnassigned = false)
+{
+    public static WorkstationWallpaperSnapshot Unassigned { get; } = new("", "", true);
+}
 
 public sealed record WorkstationReservationWindow(DateTimeOffset StartsAt, DateTimeOffset EndsAt)
 {

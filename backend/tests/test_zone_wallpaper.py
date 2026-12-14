@@ -1,0 +1,366 @@
+import asyncio
+import datetime
+import hashlib
+import io
+import os
+import uuid
+
+import grpc
+import pytest
+from PIL import Image
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import create_async_engine
+
+from gameclub.v2 import device_control_service_pb2 as pb
+from gameclub.v2 import device_control_service_pb2_grpc as rpc
+from gameclub_backend.config import Settings
+from gameclub_backend.modules.auth.domain import Principal, SubjectType
+from gameclub_backend.modules.auth.infrastructure.jwt import JwtTokenService
+from gameclub_backend.modules.workstations.application.service import WorkstationService
+from gameclub_backend.modules.workstations.domain import (
+    Wallpaper,
+    WorkstationGroup,
+    WorkstationSessionMode,
+    WorkstationStatus,
+)
+from gameclub_backend.modules.workstations.infrastructure.deployment_freeze import (
+    WorkstationFreezeBase,
+)
+from gameclub_backend.modules.workstations.infrastructure.groups_memory import (
+    InMemoryWorkstationGroupRepository,
+)
+from gameclub_backend.modules.workstations.infrastructure.groups_postgres import (
+    PostgresWorkstationGroupRepository,
+    WorkstationGroupBase,
+)
+from gameclub_backend.modules.workstations.infrastructure.memory import (
+    InMemoryWorkstationRepository,
+)
+from gameclub_backend.modules.workstations.infrastructure.postgres import (
+    PostgresWorkstationRepository,
+    WorkstationBase,
+)
+from gameclub_backend.presentation.grpc.services import DeviceControlGrpcService
+
+GROUPS = "/api/v1/workstation-groups"
+
+
+def image_bytes(image_format="PNG", size=(10, 10)) -> bytes:
+    output = io.BytesIO()
+    Image.new("RGB", size).save(output, format=image_format)
+    return output.getvalue()
+
+
+async def test_wallpaper_upload_preview_and_clear_are_authorized_and_audited(api_context) -> None:
+    """Проверяет право на загрузку, сохранение прежних обоев при ошибке, превью и аудит сброса."""
+    app, client, headers = api_context.application, api_context.client, api_context.headers
+    group = f"{GROUPS}/vip"
+    url = f"{group}/wallpaper"
+    assert (await client.put(group, headers=headers, json={"name": "VIP"})).status_code == 200
+    token, _ = app.state.jwt_service.issue_access_token(
+        Principal("operator-no-manage", SubjectType.OPERATOR, frozenset(), frozenset())
+    )
+    denied_headers = {"Authorization": f"Bearer {token}"}
+    jpeg = image_bytes("JPEG")
+    upload_headers = {**headers, "Content-Type": "image/jpeg"}
+    denied = await client.put(url, content=jpeg, headers={**upload_headers, **denied_headers})
+    assert denied.status_code == 403
+    uploaded = await client.put(url, content=jpeg, headers=upload_headers)
+    assert uploaded.status_code == 200, uploaded.text
+    metadata = uploaded.json()
+    assert metadata["sha256"] == hashlib.sha256(jpeg).hexdigest()
+    assert (await client.delete(url, headers=denied_headers)).status_code == 403
+
+    for data, expected in (
+        (b"x" * (1024 * 1024 + 1), 413),
+        (jpeg[:-10], 400),
+        (image_bytes(), 400),
+        (image_bytes("JPEG", (4097, 1)), 400),
+    ):
+        response = await client.put(url, content=data, headers=upload_headers)
+        assert response.status_code == expected, response.text
+
+    updated = await client.put(group, headers=headers, json={"name": "New VIP"})
+    assert updated.json()["wallpaper"] == metadata
+    preview_url = f"{url}/{metadata['id']}"
+    preview = await client.get(preview_url, headers=headers)
+    assert preview.content == jpeg
+    assert preview.headers["content-type"] == "image/jpeg"
+    assert (await client.delete(url, headers=headers)).status_code == 204
+    assert (await client.get(preview_url, headers=headers)).status_code == 404
+    groups = (await client.get(GROUPS, headers=headers)).json()
+    assert next(item for item in groups if item["id"] == "vip")["wallpaper"] is None
+
+    events = await app.state.audit_repository.list_recent()
+    assert {
+        (event.action, event.status_code, event.actor_id)
+        for event in events
+        if event.resource_path == url
+    } >= {
+        ("PUT", 403, "operator-no-manage"),
+        ("PUT", 200, "dev-operator"),
+        ("DELETE", 403, "operator-no-manage"),
+        ("DELETE", 204, "dev-operator"),
+    }
+
+
+async def test_v2_wallpaper_download_follows_current_zone_and_installation(api_context) -> None:
+    """Проверяет смену обоев при переносе ПК, запрет старой загрузки и явный сброс."""
+    app, client, headers = api_context.application, api_context.client, api_context.headers
+    workstations = app.state.workstations
+    images = {"first": image_bytes(), "second": image_bytes(size=(12, 12))}
+    wallpaper_ids = {}
+    for group, content in images.items():
+        assert (
+            await client.put(f"{GROUPS}/{group}", headers=headers, json={"name": group})
+        ).status_code == 200
+        uploaded = await client.put(
+            f"{GROUPS}/{group}/wallpaper",
+            content=content,
+            headers={**headers, "Content-Type": "image/png"},
+        )
+        assert uploaded.status_code == 200
+        wallpaper_ids[group] = uploaded.json()["id"]
+    device_id = "wallpaper-pc"
+    mac = "00:11:22:33:44:55"
+    pc = await workstations.register(
+        device_id,
+        "PC",
+        group_id="first",
+        mac_address=mac,
+        session_mode=WorkstationSessionMode.LOCAL_LEDGER,
+    )
+    server = grpc.aio.server()
+    rpc.add_DeviceControlServiceServicer_to_server(
+        DeviceControlGrpcService(workstations, app.state.jwt_service), server
+    )
+    port = server.add_insecure_port("127.0.0.1:0")
+    await server.start()
+    try:
+        async with grpc.aio.insecure_channel(f"127.0.0.1:{port}") as channel:
+            device = rpc.DeviceControlServiceStub(channel)
+            enrollment = await device.Enroll(
+                pb.DeviceEnrollmentRequest(mac_addresses=[mac], installation_id="installation")
+            )
+            auth = (("authorization", f"Bearer {enrollment.access_token}"),)
+            heartbeat = pb.DeviceHeartbeatRequest(device_id=device_id)
+            download = pb.DeviceWallpaperRequest(
+                device_id=device_id, wallpaper_id=wallpaper_ids["first"]
+            )
+            assigned = await device.Heartbeat(heartbeat, metadata=auth)
+            assert assigned.wallpaper.WhichOneof("assignment") == "assigned"
+            assert assigned.wallpaper.assigned.id == wallpaper_ids["first"]
+            assert assigned.wallpaper.assigned.sha256 == hashlib.sha256(images["first"]).hexdigest()
+            repeated = await device.Heartbeat(heartbeat, metadata=auth)
+            assert repeated.wallpaper == assigned.wallpaper
+            image = await device.DownloadWallpaper(download, metadata=auth)
+            assert image.media_type == "image/png"
+            assert image.content == images["first"]
+            wrong_token, _ = app.state.jwt_service.issue_access_token(
+                Principal(
+                    device_id,
+                    SubjectType.DEVICE,
+                    frozenset(),
+                    frozenset({"workstations.connect"}),
+                    installation_id="old-installation",
+                )
+            )
+            with pytest.raises(grpc.aio.AioRpcError) as denied:
+                await device.DownloadWallpaper(
+                    download, metadata=(("authorization", f"Bearer {wrong_token}"),)
+                )
+            assert denied.value.code() is grpc.StatusCode.PERMISSION_DENIED
+            await workstations.update(pc.id, "PC", "second", None, mac_address=mac)
+            transferred = await device.Heartbeat(heartbeat, metadata=auth)
+            assert transferred.wallpaper.WhichOneof("assignment") == "assigned"
+            assert transferred.wallpaper.assigned.id == wallpaper_ids["second"]
+            second_image = images["second"]
+            assert transferred.wallpaper.assigned.sha256 == hashlib.sha256(second_image).hexdigest()
+            with pytest.raises(grpc.aio.AioRpcError) as previous:
+                await device.DownloadWallpaper(download, metadata=auth)
+            assert previous.value.code() is grpc.StatusCode.NOT_FOUND
+            download.wallpaper_id = wallpaper_ids["second"]
+            image = await device.DownloadWallpaper(download, metadata=auth)
+            assert image.content == second_image
+
+            response = await client.delete(f"{GROUPS}/second/wallpaper", headers=headers)
+            assert response.status_code == 204
+            unassigned = await device.Heartbeat(heartbeat, metadata=auth)
+            assert unassigned.HasField("wallpaper")
+            assert unassigned.wallpaper.WhichOneof("assignment") == "unassigned"
+            assert not pb.DeviceHeartbeatResponse.FromString(b"").HasField("wallpaper")
+            with pytest.raises(grpc.aio.AioRpcError) as cleared:
+                await device.DownloadWallpaper(download, metadata=auth)
+            assert cleared.value.code() is grpc.StatusCode.NOT_FOUND
+    finally:
+        await server.stop(0)
+
+
+@pytest.fixture(
+    params=[
+        "memory",
+        pytest.param("postgres", marks=[pytest.mark.integration, pytest.mark.postgres]),
+    ]
+)
+async def workstation_repositories(request):
+    if request.param == "memory":
+        yield InMemoryWorkstationRepository(), InMemoryWorkstationGroupRepository()
+        return
+    dsn = os.getenv("GAMECLUB_TEST_POSTGRES_DSN")
+    if not dsn:
+        pytest.skip("Set GAMECLUB_TEST_POSTGRES_DSN to run PostgreSQL integration tests")
+    schema = f"wallpaper_race_{uuid.uuid4().hex}"
+    admin = create_async_engine(dsn)
+    engine = create_async_engine(dsn, connect_args={"server_settings": {"search_path": schema}})
+
+    def engine_provider():
+        return engine
+
+    try:
+        async with admin.begin() as connection:
+            await connection.execute(text(f'CREATE SCHEMA "{schema}"'))
+        async with engine.begin() as connection:
+            for base in (WorkstationBase, WorkstationGroupBase, WorkstationFreezeBase):
+                await connection.run_sync(base.metadata.create_all)
+        yield (
+            PostgresWorkstationRepository(engine_provider),
+            PostgresWorkstationGroupRepository(engine_provider),
+        )
+    finally:
+        await engine.dispose()
+        async with admin.begin() as connection:
+            await connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+        await admin.dispose()
+
+
+HEARTBEAT_TIME = datetime.datetime(2026, 12, 14, 12, tzinfo=datetime.UTC)
+
+
+class HeartbeatClock:
+    def now(self) -> datetime.datetime:
+        return HEARTBEAT_TIME
+
+
+@pytest.fixture
+async def paused_heartbeat(workstation_repositories, monkeypatch):
+    repository, groups = workstation_repositories
+    operator = WorkstationService(repository, groups=groups)
+    device_service = WorkstationService(repository, clock=HeartbeatClock(), groups=groups)
+    wallpapers = {}
+    for zone, size, number in (("zone-a", (10, 10), 1), ("zone-b", (12, 12), 2)):
+        await groups.save(WorkstationGroup(id=zone, name=zone, updated_at=HEARTBEAT_TIME))
+        content = image_bytes(size=size)
+        wallpaper = Wallpaper(
+            uuid.UUID(int=number), hashlib.sha256(content).hexdigest(), "image/png"
+        )
+        assert await groups.set_wallpaper(zone, wallpaper, content)
+        wallpapers[zone] = wallpaper
+    mac = "00:11:22:33:44:55"
+    pc = await operator.register(
+        "wallpaper-race",
+        "Original PC",
+        group_id="zone-a",
+        mac_address=mac,
+        client_version="1.0",
+        capabilities=("old-feature",),
+        session_mode=WorkstationSessionMode.LOCAL_LEDGER,
+    )
+    tokens = JwtTokenService(
+        Settings(_env_file=None, jwt_secret="test-secret-with-at-least-32-bytes-long")
+    )
+    server = grpc.aio.server()
+    rpc.add_DeviceControlServiceServicer_to_server(
+        DeviceControlGrpcService(device_service, tokens), server
+    )
+    port = server.add_insecure_port("127.0.0.1:0")
+    await server.start()
+    try:
+        async with grpc.aio.insecure_channel(f"127.0.0.1:{port}") as channel:
+            device = rpc.DeviceControlServiceStub(channel)
+            enrollment = await device.Enroll(
+                pb.DeviceEnrollmentRequest(mac_addresses=[mac], installation_id="installation"),
+                timeout=10,
+            )
+            assert enrollment.state == "approved"
+            read = asyncio.Event()
+            resume = asyncio.Event()
+            original_lookup = repository.get_by_device_id
+
+            async def pause_after_lookup(device_id):
+                current = await original_lookup(device_id)
+                assert current is not None
+                assert current.group_id == "zone-a"
+                read.set()
+                await resume.wait()
+                return current
+
+            monkeypatch.setattr(repository, "get_by_device_id", pause_after_lookup)
+            call = device.Heartbeat(
+                pb.DeviceHeartbeatRequest(
+                    device_id=pc.device_id, client_version="2.0", capabilities=["new-feature"]
+                ),
+                metadata=(("authorization", f"Bearer {enrollment.access_token}"),),
+                timeout=10,
+            )
+            try:
+                await asyncio.wait_for(read.wait(), timeout=5)
+                yield operator, pc, wallpapers["zone-b"], call, resume
+            finally:
+                call.cancel()
+                resume.set()
+    finally:
+        await server.stop(0)
+
+
+@pytest.mark.concurrency
+async def test_v2_heartbeat_keeps_committed_zone_and_name_and_returns_new_wallpaper(
+    paused_heartbeat,
+) -> None:
+    """
+    Пока heartbeat ждёт со старой зоной, оператор переносит и переименовывает ПК.
+    Heartbeat сохраняет правку и обновляет телеметрию, а в ответе отдаёт обои новой зоны.
+    """
+    operator, pc, expected_wallpaper, call, resume = paused_heartbeat
+    await asyncio.wait_for(
+        operator.update(pc.id, "Renamed PC", "zone-b", None, mac_address=pc.mac_address),
+        timeout=5,
+    )
+    resume.set()
+    reply = await call
+
+    current = await operator.get(pc.id)
+    assert current is not None
+    assert (current.group_id, current.name) == ("zone-b", "Renamed PC")
+    assert current.status is WorkstationStatus.ONLINE
+    assert current.last_seen_at == HEARTBEAT_TIME
+    assert current.client_version == "2.0"
+    assert current.capabilities == ("new-feature",)
+    assert (reply.group_id, reply.workstation_name) == ("zone-b", "Renamed PC")
+    assert reply.wallpaper.WhichOneof("assignment") == "assigned"
+    assert reply.wallpaper.assigned.id == str(expected_wallpaper.id)
+    assert reply.wallpaper.assigned.sha256 == expected_wallpaper.sha256
+
+
+@pytest.mark.concurrency
+async def test_v2_heartbeat_cannot_restore_workstation_disabled_after_read(
+    paused_heartbeat,
+) -> None:
+    """
+    Оператор отключает ПК, пока heartbeat ждёт со старым состоянием.
+    Запрос отклоняется, причина отключения и прежняя телеметрия сохраняются.
+    """
+    operator, pc, _, call, resume = paused_heartbeat
+    await asyncio.wait_for(operator.disable(pc.id, "Scheduled maintenance"), timeout=5)
+    resume.set()
+
+    with pytest.raises(grpc.aio.AioRpcError) as rejected:
+        await call
+    assert rejected.value.code() is grpc.StatusCode.ALREADY_EXISTS
+
+    current = await operator.get(pc.id)
+    assert current is not None
+    assert current.status is WorkstationStatus.DISABLED
+    assert current.disabled_reason == "Scheduled maintenance"
+    assert current.last_seen_at is None
+    assert current.client_version == "1.0"
+    assert current.capabilities == ("old-feature",)

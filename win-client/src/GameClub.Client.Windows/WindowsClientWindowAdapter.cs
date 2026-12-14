@@ -51,6 +51,9 @@ public sealed class WindowsClientWindowAdapter : IClientWindowAdapter, ITimeNoti
 
     public bool UsesTransparentWindow => true;
 
+    internal bool SetAccessGateBackground(string? path) =>
+        _window is GameClub.Client.Avalonia.MainWindow window && window.SetAccessGateBackground(path);
+
     public void Attach(Window window)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);

@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import builtins
-import dataclasses
 import contextlib
+import dataclasses
 import datetime
 import uuid
 from collections.abc import AsyncIterator

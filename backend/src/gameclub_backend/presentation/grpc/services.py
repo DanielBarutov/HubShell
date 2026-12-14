@@ -808,6 +808,15 @@ class DeviceControlGrpcService(device_control_service_pb2_grpc.DeviceControlServ
             else []
         )
         return device_control_service_pb2.DeviceHeartbeatResponse(
+            wallpaper=(
+                device_control_service_pb2.DeviceWallpaperState(
+                    assigned=device_control_service_pb2.DeviceWallpaper(
+                        id=str(workstation.wallpaper.id), sha256=workstation.wallpaper.sha256
+                    )
+                )
+                if workstation.wallpaper is not None
+                else device_control_service_pb2.DeviceWallpaperState(unassigned=empty_pb2.Empty())
+            ),
             time_notification_rules=[
                 device_control_service_pb2.TimeNotificationRule(
                     id=str(rule.id),
@@ -843,6 +852,24 @@ class DeviceControlGrpcService(device_control_service_pb2_grpc.DeviceControlServ
                 allowed_application_ids=list(policy.allowed_application_ids),
                 version=policy.version,
             ),
+        )
+
+    async def DownloadWallpaper(
+        self,
+        request: device_control_service_pb2.DeviceWallpaperRequest,
+        context: grpc.aio.ServicerContext,
+    ) -> device_control_service_pb2.DeviceWallpaperResponse:
+        principal = await require_device(context, self._token_service, request.device_id)
+        try:
+            wallpaper, content = await self._service.download_wallpaper(
+                principal, parse_uuid(request.wallpaper_id, "wallpaper_id")
+            )
+        except ValueError as error:
+            await context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(error))
+        except ApplicationError as error:
+            await abort_application_error(context, error)
+        return device_control_service_pb2.DeviceWallpaperResponse(
+            media_type=wallpaper.media_type, content=content
         )
 
     async def WatchCommands(

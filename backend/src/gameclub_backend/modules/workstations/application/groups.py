@@ -2,15 +2,47 @@ import base64
 import dataclasses
 import datetime
 import hashlib
+import io
 import secrets
+import struct
+import uuid
+
+from anyio import CapacityLimiter, to_thread
+from PIL import Image
 
 from gameclub_backend.application.errors import ApplicationError, ErrorCode
+from gameclub_backend.modules.auth.domain import Principal, SubjectType
 from gameclub_backend.modules.workstations.application.ports import (
     Clock,
     WorkstationGroupRepository,
     ZoneRateSynchronizer,
 )
-from gameclub_backend.modules.workstations.domain import LockdownPolicy, WorkstationGroup
+from gameclub_backend.modules.workstations.domain import LockdownPolicy, Wallpaper, WorkstationGroup
+
+MAX_WALLPAPER_BYTES = 1024 * 1024
+MAX_WALLPAPER_SIDE = 4096
+WALLPAPER_FORMATS = {"image/jpeg": "JPEG", "image/png": "PNG"}
+_wallpaper_decoder_limit = CapacityLimiter(2)
+
+
+def _validate_wallpaper(content: bytes, media_type: str) -> None:
+    try:
+        formats = [WALLPAPER_FORMATS[media_type]]
+        with Image.open(io.BytesIO(content), formats=formats) as image:
+            if max(image.size) > MAX_WALLPAPER_SIDE or getattr(image, "is_animated", False):
+                raise ValueError("Invalid image dimensions or animation")
+            image.verify()
+        with Image.open(io.BytesIO(content), formats=formats) as image:
+            image.load()
+    except (
+        KeyError,
+        OSError,
+        ValueError,
+        SyntaxError,
+        struct.error,
+        Image.DecompressionBombError,
+    ) as error:
+        raise ApplicationError(ErrorCode.INVALID_ARGUMENT, "Invalid wallpaper image") from error
 
 
 class UtcClock:
@@ -80,6 +112,7 @@ class WorkstationGroupService:
             ),
             updated_at=self._clock.now(),
             manager_password_verifier=(existing.manager_password_verifier if existing else None),
+            wallpaper=existing.wallpaper if existing else None,
             lockdown_policy=(
                 lockdown_policy
                 if lockdown_policy is not None
@@ -156,3 +189,35 @@ class WorkstationGroupService:
             return "standard"
         group = await self._repository.get(group_id)
         return group.theme if group is not None else "standard"
+
+    async def set_wallpaper(
+        self, principal: Principal, group_id: str, content: bytes | None, media_type: str = ""
+    ) -> Wallpaper | None:
+        self.require_wallpaper_manager(principal)
+        wallpaper = None
+        if content is not None:
+            if not 0 < len(content) <= MAX_WALLPAPER_BYTES:
+                raise ApplicationError(ErrorCode.INVALID_ARGUMENT, "Invalid wallpaper size")
+            await to_thread.run_sync(
+                _validate_wallpaper, content, media_type, limiter=_wallpaper_decoder_limit
+            )
+            wallpaper = Wallpaper(uuid.uuid4(), hashlib.sha256(content).hexdigest(), media_type)
+        if not await self._repository.set_wallpaper(group_id.strip().lower(), wallpaper, content):
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Workstation group not found")
+        return wallpaper
+
+    async def preview_wallpaper(
+        self, principal: Principal, group_id: str, wallpaper_id: uuid.UUID
+    ) -> tuple[Wallpaper, bytes]:
+        self.require_wallpaper_manager(principal)
+        result = await self._repository.get_wallpaper(group_id.strip().lower(), wallpaper_id)
+        if result is None:
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Wallpaper not found")
+        return result
+
+    @staticmethod
+    def require_wallpaper_manager(principal: Principal) -> None:
+        if principal.subject_type is not SubjectType.OPERATOR or not principal.can(
+            "workstations.manage"
+        ):
+            raise ApplicationError(ErrorCode.PERMISSION_DENIED, "Wallpaper management is forbidden")

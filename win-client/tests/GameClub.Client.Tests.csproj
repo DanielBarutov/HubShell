@@ -31,5 +31,8 @@
     <Compile Include="..\src\GameClub.Client.Windows\AccessGateKeyboardGuard.cs" Link="AccessGateKeyboardGuard.cs" />
     <Compile Include="..\src\GameClub.Client.Windows\ClientProcessRecovery.cs" Link="ClientProcessRecovery.cs" />
     <Compile Include="..\src\GameClub.Client.Windows\V2WindowsCommandExecutor.cs" Link="V2WindowsCommandExecutor.cs" />
+    <Compile Include="..\src\GameClub.Client.Windows\WindowsDesktopWallpaper.cs" Link="WindowsDesktopWallpaper.cs" />
+    <Compile Include="..\src\GameClub.Client.Windows\WorkstationWallpaper.cs" Link="WorkstationWallpaper.cs" />
+    <Compile Include="..\src\GameClub.Client.Windows\WorkstationWallpaperCache.cs" Link="WorkstationWallpaperCache.cs" />
   </ItemGroup>
 </Project>

@@ -9,6 +9,23 @@
 - Список мест возвращает `map_position`. У прежних записей без координат
   значение `null`, номер ячейки остаётся в поле `position`.
 
+## Обои Windows по зонам
+
+- Зона хранит одно назначение или `null`. Ответы `/api/v1/workstation-groups`
+  содержат поле `wallpaper`: `null` или `{id, sha256, media_type}`.
+- `PUT /api/v1/workstation-groups/{group_id}/wallpaper` принимает JPEG или PNG
+  сырым телом запроса с `Content-Type: image/jpeg` или `image/png`, возвращает
+  назначение. Лимиты: 1 МиБ, до 4096 пикселей по каждой стороне, без анимации.
+  Сервер декодирует файл перед записью; неудачная загрузка не меняет обои.
+- `GET /api/v1/workstation-groups/{group_id}/wallpaper/{wallpaper_id}` возвращает
+  текущее изображение для превью. `DELETE .../{group_id}/wallpaper` очищает
+  назначение и возвращает `204`. Все три действия требуют оператора с
+  `workstations.manage`; загрузка и сброс записываются в аудит.
+- V2 heartbeat передаёт `wallpaper.assigned` (`id` и `sha256`) или явно
+  `wallpaper.unassigned`. Отсутствие `wallpaper` от старого сервера не означает
+  сброс. V2 `DeviceControlService.DownloadWallpaper` выдаёт файл только по
+  действующему JWT установки ПК и только для его текущего назначения.
+
 ## Назначение
 
 Этот документ фиксирует продуктовые правила backend для MVP игрового клуба.

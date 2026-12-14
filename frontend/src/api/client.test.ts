@@ -57,6 +57,55 @@ describe("GameClubApi", () => {
     );
   });
 
+  it("загружает сырые байты обоев, читает защищённое превью и принимает пустой ответ сброса", async () => {
+    const fetchMock = vi.mocked(fetch);
+    const wallpaper = { id: "image-1", sha256: "hash", media_type: "image/png" };
+    const image = new Uint8Array([137, 80, 78, 71]);
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse({ access_token: "access-1", refresh_token: "refresh-1" }))
+      .mockResolvedValueOnce(jsonResponse(wallpaper))
+      .mockResolvedValueOnce(new Response(image, { headers: { "Content-Type": "image/png" } }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const api = new GameClubApi();
+    await api.login("operator", "secret");
+    const file = new File([image], "wallpaper.png", { type: "image/png" });
+
+    expect(await api.uploadZoneWallpaper("vip hall", file)).toEqual(wallpaper);
+    const preview = await api.getZoneWallpaper("vip hall", wallpaper.id);
+    expect(preview.type).toBe("image/png");
+    const previewBytes = await new Promise<ArrayBuffer>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result as ArrayBuffer);
+      reader.onerror = reject;
+      reader.readAsArrayBuffer(preview);
+    });
+    expect(new Uint8Array(previewBytes)).toEqual(image);
+    await expect(api.clearZoneWallpaper("vip hall")).resolves.toBeUndefined();
+
+    const path = "/api/v1/workstation-groups/vip%20hall/wallpaper";
+    expect(fetchMock).toHaveBeenNthCalledWith(2, path, expect.objectContaining({ method: "PUT", body: file }));
+    expect(fetchMock).toHaveBeenNthCalledWith(3, `${path}/image-1`, expect.anything());
+    expect(fetchMock).toHaveBeenNthCalledWith(4, path, expect.objectContaining({ method: "DELETE" }));
+    const [upload, read, clear] = fetchMock.mock.calls.slice(1).map(([, init]) => new Headers(init?.headers));
+    expect(upload.get("Content-Type")).toBe("image/png");
+    for (const headers of [upload, read, clear]) {
+      expect(headers.get("Authorization")).toBe("Bearer access-1");
+    }
+  });
+
+  it("оставляет оператора в системе при отказе в доступе к превью обоев", async () => {
+    const fetchMock = vi.mocked(fetch);
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse({ access_token: "access-1", refresh_token: "refresh-1" }))
+      .mockResolvedValueOnce(jsonResponse({ detail: "Forbidden" }, 403));
+    const api = new GameClubApi();
+    await api.login("operator", "secret");
+
+    await expect(api.getZoneWallpaper("vip", "image-1")).rejects.toMatchObject({ status: 403 });
+    expect(api.isAuthenticated).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it("повторяет защищённый запрос после успешного refresh токена", async () => {
     const fetchMock = vi.mocked(fetch);
     fetchMock

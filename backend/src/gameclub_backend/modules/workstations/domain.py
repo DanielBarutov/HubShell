@@ -84,6 +84,13 @@ class LockdownPolicy:
 
 
 @dataclasses.dataclass(frozen=True)
+class Wallpaper:
+    id: uuid.UUID
+    sha256: str
+    media_type: str
+
+
+@dataclasses.dataclass(frozen=True)
 class WorkstationGroup:
     id: str
     name: str
@@ -92,6 +99,7 @@ class WorkstationGroup:
     updated_at: datetime.datetime | None = None
     manager_password_verifier: str | None = None
     lockdown_policy: LockdownPolicy = dataclasses.field(default_factory=LockdownPolicy)
+    wallpaper: Wallpaper | None = None
 
     def __post_init__(self) -> None:
         if not self.id.strip() or not self.name.strip():
@@ -149,6 +157,7 @@ class Workstation:
     equipment_type: EquipmentType = EquipmentType.PC
     relay_settings: RelaySettings | None = None
     map_position: MapPosition | None = None
+    wallpaper: Wallpaper | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "equipment_type", EquipmentType(self.equipment_type))
@@ -189,7 +198,6 @@ class Workstation:
             status=WorkstationStatus.ONLINE,
             last_seen_at=now,
             client_version=client_version or self.client_version,
-            disabled_reason=None,
             capabilities=tuple(capabilities) if capabilities is not None else self.capabilities,
         )
 

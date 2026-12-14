@@ -11,7 +11,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from gameclub_backend.application.errors import ApplicationError, ErrorCode
 from gameclub_backend.domain.equipment import EquipmentType
-from gameclub_backend.infrastructure.database import EngineProvider, open_session
+from gameclub_backend.infrastructure.database import EngineProvider, begin_session, open_session
 from gameclub_backend.modules.workstations.domain import (
     MapPosition,
     Workstation,
@@ -189,6 +189,30 @@ class PostgresWorkstationRepository:
                         setattr(model, key, value)
             await session.commit()
             return workstation
+
+    async def record_heartbeat(
+        self,
+        workstation_id: uuid.UUID,
+        device_id: str,
+        now: datetime.datetime,
+        client_version: str | None,
+        capabilities: tuple[str, ...],
+    ) -> Workstation | None:
+        async with open_session(self._engine_provider) as session, begin_session(session):
+            model = await session.get(
+                WorkstationModel, workstation_id, with_for_update=True, populate_existing=True
+            )
+            if model is None or model.device_id != device_id:
+                return None
+            current = model.to_domain()
+            if current.status is WorkstationStatus.DISABLED:
+                return current
+            updated = current.heartbeat(now, client_version, capabilities)
+            model.status = updated.status.value
+            model.last_seen_at = updated.last_seen_at
+            model.client_version = updated.client_version
+            model.capabilities = list(updated.capabilities)
+            return updated
 
     async def save_map_positions(self, positions: Mapping[uuid.UUID, MapPosition]) -> None:
         async with open_session(self._engine_provider) as session:
