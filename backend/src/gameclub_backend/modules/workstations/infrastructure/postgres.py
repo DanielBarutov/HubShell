@@ -152,6 +152,7 @@ class PostgresWorkstationRepository:
                     WorkstationModel.position.is_(None),
                     WorkstationModel.position,
                 )
+                .execution_options(gameclub_query_name="workstations.list")
             )
             return [model.to_domain() for model in result]
 

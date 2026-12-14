@@ -10,14 +10,6 @@ from __future__ import annotations
 
 from faststream import AckPolicy, FastStream
 from faststream.kafka import KafkaBroker
-from faststream.kafka.opentelemetry import KafkaTelemetryMiddleware
-from faststream.kafka.prometheus import KafkaPrometheusMiddleware
-from opentelemetry import trace
-from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
-from opentelemetry.sdk.resources import Resource
-from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.sdk.trace.export import BatchSpanProcessor
-from prometheus_client import CollectorRegistry, start_http_server
 
 from gameclub_backend.config import Settings, get_settings
 from gameclub_backend.infrastructure.resources import InfrastructureResources, create_resources
@@ -42,6 +34,12 @@ from gameclub_backend.modules.sessions.infrastructure.postgres import (
     PostgresSessionTransactionWriter,
     read_session_in_transaction,
 )
+from gameclub_backend.observability import (
+    create_broker_middlewares,
+    create_consumer_metrics,
+    start_metrics_server,
+    stop_metrics_server,
+)
 
 logger = configure_stdout_logger(__name__)
 SERVICE_NAME = "gameclub-v2-client-facts"
@@ -55,32 +53,21 @@ def _require_worker_configuration(settings: Settings) -> str:
     return settings.kafka_bootstrap_servers
 
 
-def _create_observability_middlewares(
-    settings: Settings,
-) -> tuple[tuple[object, ...], CollectorRegistry | None]:
-    if not settings.v2_observability_enabled:
-        return (), None
-
-    tracer_provider = TracerProvider(resource=Resource.create({"service.name": SERVICE_NAME}))
-    if settings.otel_exporter_otlp_endpoint:
-        tracer_provider.add_span_processor(
-            BatchSpanProcessor(
-                OTLPSpanExporter(endpoint=settings.otel_exporter_otlp_endpoint, insecure=True)
-            )
-        )
-    trace.set_tracer_provider(tracer_provider)
-    registry = CollectorRegistry()
-    return (
-        (
-            KafkaTelemetryMiddleware(tracer_provider=tracer_provider),
-            KafkaPrometheusMiddleware(registry=registry, app_name="gameclub_v2_client_facts"),
-        ),
-        registry,
-    )
-
-
 settings = get_settings()
-_broker_middlewares, _metrics_registry = _create_observability_middlewares(settings)
+_broker_middlewares, _metrics_registry = create_broker_middlewares(
+    settings,
+    service_name=SERVICE_NAME,
+    app_name="gameclub_v2_client_facts",
+)
+_fact_metrics = (
+    create_consumer_metrics(
+        _metrics_registry,
+        name="gameclub_v2_client_facts_total",
+        description="Число принятых клиентских фактов по статусу.",
+    )
+    if _metrics_registry is not None
+    else None
+)
 broker = KafkaBroker(
     settings.kafka_bootstrap_servers or "localhost:9092",
     client_id="gameclub-v2-client-facts",
@@ -115,9 +102,10 @@ async def prepare_client_facts_consumer() -> None:
     _consumer = V2ClientFactsConsumer(
         reconciliation,
         FastStreamV2RejectedEventPublisher(broker),
+        metrics=_fact_metrics,
     )
     if _metrics_registry is not None:
-        _metrics_http_server, _ = start_http_server(
+        _metrics_http_server = start_metrics_server(
             settings.v2_client_facts_metrics_port,
             registry=_metrics_registry,
         )
@@ -154,8 +142,6 @@ async def close_client_facts_consumer() -> None:
     _consumer = None
     if _resources is not None:
         await _resources.close()
-    if _metrics_http_server is not None:
-        _metrics_http_server.shutdown()  # type: ignore[union-attr]
-        _metrics_http_server.server_close()  # type: ignore[union-attr]
+    stop_metrics_server(_metrics_http_server)
     _resources = None
     _metrics_http_server = None

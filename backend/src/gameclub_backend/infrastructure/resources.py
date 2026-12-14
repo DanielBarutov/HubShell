@@ -5,6 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from gameclub_backend.application.health import HealthCheck
 from gameclub_backend.config import Settings
+from gameclub_backend.observability import instrument_database
 
 
 class PostgresHealthCheck:
@@ -14,7 +15,9 @@ class PostgresHealthCheck:
     async def check(self) -> bool:
         try:
             async with self._engine.connect() as connection:
-                await connection.exec_driver_sql("SELECT 1")
+                await connection.exec_driver_sql(
+                    "SELECT 1", execution_options={"gameclub_query_name": "health.postgres"}
+                )
         except Exception:
             return False
         return True
@@ -51,6 +54,8 @@ def create_resources(settings: Settings) -> InfrastructureResources:
 
     if settings.postgres_dsn:
         engine = create_async_engine(settings.postgres_dsn, pool_pre_ping=True)
+        if settings.v2_observability_enabled:
+            instrument_database(engine.sync_engine)
         checks["postgres"] = PostgresHealthCheck(engine)
 
     if settings.redis_url:

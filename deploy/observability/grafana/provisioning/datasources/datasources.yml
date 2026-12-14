@@ -15,6 +15,13 @@ datasources:
     access: proxy
     url: http://loki:3100
     editable: false
+    jsonData:
+      derivedFields:
+        # Клик по trace_id в логе открывает тот же trace в Tempo.
+        - name: TraceID
+          matcherRegex: "trace_id=([0-9a-f]{32})"
+          datasourceUid: tempo
+          url: "$${__value.raw}"
 
   - name: Tempo
     type: tempo

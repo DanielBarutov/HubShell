@@ -396,6 +396,7 @@ class PostgresClientRepository:
                 .where(BalanceOperationModel.client_id == client_id)
                 .order_by(BalanceOperationModel.created_at.desc())
                 .limit(bounded_limit)
+                .execution_options(gameclub_query_name="clients.balance_history")
             )
             return [model.to_domain() for model in result]
 

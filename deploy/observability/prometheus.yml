@@ -18,3 +18,11 @@ scrape_configs:
   - job_name: v2-confirmed-analytics
     static_configs:
       - targets: ["v2-confirmed-analytics:9110"]
+
+  - job_name: backend-http
+    static_configs:
+      - targets: ["backend-http:9111"]
+
+  - job_name: backend-grpc
+    static_configs:
+      - targets: ["backend-grpc:9111"]

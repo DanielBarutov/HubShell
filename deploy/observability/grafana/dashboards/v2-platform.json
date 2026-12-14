@@ -58,6 +58,72 @@
       "targets": [{"expr": "{container=~\"gameshell-v2-confirmed-analytics-.*\"}", "refId": "A"}],
       "title": "V2 confirmed analytics logs",
       "type": "logs"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"color": {"mode": "thresholds"}, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "yellow", "value": 60}, {"color": "red", "value": 300}]}, "unit": "s"}, "overrides": []},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 24},
+      "id": 7,
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "single", "sort": "none"}},
+      "targets": [{"expr": "gameclub_v2_outbox_oldest_pending_seconds", "refId": "A"}],
+      "title": "V2 outbox oldest pending",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"color": {"mode": "palette-classic"}, "unit": "reqps"}, "overrides": []},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 24},
+      "id": 8,
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "single", "sort": "none"}},
+      "targets": [
+        {"expr": "sum(rate(gameclub_v2_outbox_published_total[5m]))", "legendFormat": "published", "refId": "A"},
+        {"expr": "sum(rate(gameclub_v2_outbox_failed_total[5m]))", "legendFormat": "failed", "refId": "B"}
+      ],
+      "title": "V2 outbox delivery rate",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"color": {"mode": "palette-classic"}, "unit": "reqps"}, "overrides": []},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 24},
+      "id": 9,
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "single", "sort": "none"}},
+      "targets": [
+        {"expr": "sum by (status) (rate(gameclub_v2_client_facts_total[5m]))", "legendFormat": "client {{status}}", "refId": "A"},
+        {"expr": "sum by (status) (rate(gameclub_v2_confirmed_analytics_total[5m]))", "legendFormat": "analytics {{status}}", "refId": "B"}
+      ],
+      "title": "V2 fact statuses",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []},
+      "gridPos": {"h": 9, "w": 24, "x": 0, "y": 24},
+      "id": 10,
+      "targets": [
+        {"expr": "histogram_quantile(0.50, sum by (le, method, endpoint) (rate(gameclub_http_request_duration_seconds_bucket{job=\"backend-http\",endpoint!~\"live|ready|unmatched\"}[$__rate_interval])))", "legendFormat": "{{method}} {{endpoint}} p50", "refId": "A"},
+        {"expr": "histogram_quantile(0.95, sum by (le, method, endpoint) (rate(gameclub_http_request_duration_seconds_bucket{job=\"backend-http\",endpoint!~\"live|ready|unmatched\"}[$__rate_interval])))", "legendFormat": "{{method}} {{endpoint}} p95", "refId": "B"},
+        {"expr": "histogram_quantile(0.99, sum by (le, method, endpoint) (rate(gameclub_http_request_duration_seconds_bucket{job=\"backend-http\",endpoint!~\"live|ready|unmatched\"}[$__rate_interval])))", "legendFormat": "{{method}} {{endpoint}} p99", "refId": "C"}
+      ],
+      "title": "HTTP latency by endpoint (p50/p95/p99)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "description": "HTTP/gRPC, последние 15 минут. Время вызова SQL без ожидания пула. 200 мс — ориентир, не порог оповещения.",
+      "gridPos": {"h": 9, "w": 24, "x": 0, "y": 33},
+      "id": 11,
+      "options": {"sortBy": [{"displayName": "p95, мс", "desc": true}]},
+      "targets": [{
+        "expr": "label_replace(label_join(1000 * (histogram_quantile(0.95, sum by (le, operation, query) (increase(gameclub_db_query_duration_seconds_bucket{query!=\"health.postgres\"}[15m]))) and on (operation, query) (sum by (operation, query) (increase(gameclub_db_query_duration_seconds_count{query!=\"health.postgres\"}[15m])) > 0)), \"Запрос\", \" · \", \"operation\", \"query\"), \"Показатель\", \"p95, мс\", \"query\", \".+\") or label_replace(label_join(round(sum by (operation, query) (increase(gameclub_db_query_duration_seconds_count{query!=\"health.postgres\"}[15m])) > 0), \"Запрос\", \" · \", \"operation\", \"query\"), \"Показатель\", \"Вызовов\", \"query\", \".+\") or label_replace(label_join(round((sum by (operation, query) (increase(gameclub_db_query_duration_seconds_count{query!=\"health.postgres\"}[15m])) - sum by (operation, query) (increase(gameclub_db_query_duration_seconds_bucket{query!=\"health.postgres\",le=\"0.2\"}[15m]))) and on (operation, query) (sum by (operation, query) (increase(gameclub_db_query_duration_seconds_count{query!=\"health.postgres\"}[15m])) > 0)), \"Запрос\", \" · \", \"operation\", \"query\"), \"Показатель\", \"Дольше 200 мс\", \"query\", \".+\")",
+        "format": "table",
+        "instant": true,
+        "range": false,
+        "refId": "A"
+      }],
+      "transformations": [{"id": "groupingToMatrix", "options": {"columnField": "Показатель", "rowField": "Запрос", "valueField": "Value"}}],
+      "title": "Медленные запросы к PostgreSQL",
+      "type": "table"
     }
   ],
   "schemaVersion": 41,
@@ -66,5 +132,5 @@
   "time": {"from": "now-1h", "to": "now"},
   "title": "GameClub V2 Event Platform",
   "uid": "gameclub-v2-event-platform",
-  "version": 1
+  "version": 3
 }

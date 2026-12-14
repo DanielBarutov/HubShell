@@ -51,6 +51,7 @@ class Settings(BaseSettings):
     v2_metrics_port: int = 9108
     v2_client_facts_metrics_port: int = 9109
     v2_confirmed_analytics_metrics_port: int = 9110
+    server_metrics_port: int = 9111
     otel_exporter_otlp_endpoint: str | None = None
 
 

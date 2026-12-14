@@ -5,6 +5,7 @@ import typing
 
 from faststream import AckPolicy
 from faststream.kafka import KafkaBroker
+from prometheus_client import Counter
 
 from gameclub_backend.logging_setup import configure_stdout_logger
 from gameclub_backend.modules.eventing_v2.application.outbox import V2ServerOutboxService
@@ -22,6 +23,7 @@ from gameclub_backend.modules.eventing_v2.infrastructure.protobuf import (
     event_from_protobuf_bytes,
     event_to_protobuf,
 )
+from gameclub_backend.observability import OutboxMetrics
 
 logger = configure_stdout_logger(__name__)
 
@@ -62,17 +64,30 @@ class V2ServerOutboxPublisher:
         self,
         outbox: V2ServerOutboxService,
         publisher: V2EventPublisher,
+        metrics: OutboxMetrics | None = None,
     ) -> None:
         self._outbox = outbox
         self._publisher = publisher
+        self._metrics = metrics
 
     async def publish_pending(self, limit: int = 100) -> int:
         """Записать результат Kafka в outbox; не терять запись при ошибке транспорта."""
         published = 0
-        for event in await self._outbox.pending(limit):
+        events = await self._outbox.pending(limit)
+        if self._metrics is not None:
+            oldest_created_at = min((e.created_at for e in events), default=None)
+            oldest_age = (
+                (datetime.datetime.now(datetime.UTC) - oldest_created_at).total_seconds()
+                if oldest_created_at is not None
+                else 0.0
+            )
+            self._metrics.oldest_pending_seconds.set(max(oldest_age, 0.0))
+        for event in events:
             try:
                 await self._publisher.publish(event)
             except Exception as error:
+                if self._metrics is not None:
+                    self._metrics.failed_total.inc()
                 await self._outbox.record_publish_failure(event, str(error))
                 logger.exception(
                     "v2_server_outbox_event_publish_failed event_id=%s operation_id=%s "
@@ -85,6 +100,8 @@ class V2ServerOutboxPublisher:
             else:
                 await self._outbox.mark_published(event, datetime.datetime.now(datetime.UTC))
                 published += 1
+                if self._metrics is not None:
+                    self._metrics.published_total.inc()
                 logger.info(
                     "v2_server_outbox_event_published event_id=%s operation_id=%s "
                     "event_type=%s topic=%s",
@@ -135,9 +152,11 @@ class V2ClientFactsConsumer:
         self,
         handler: V2ClientFactsHandler,
         rejected_events: V2RejectedEventPublisher,
+        metrics: Counter | None = None,
     ) -> None:
         self._handler = handler
         self._rejected_events = rejected_events
+        self._metrics = metrics
 
     async def accept_payload(self, payload: bytes) -> V2ClientFactResult | None:
         try:
@@ -145,9 +164,13 @@ class V2ClientFactsConsumer:
         except ValueError as error:
             await self._rejected_events.publish_rejected(payload, "invalid_envelope")
             logger.warning("v2_client_fact_invalid_envelope reason=%s", str(error))
+            if self._metrics is not None:
+                self._metrics.labels(status="invalid_envelope").inc()
             return None
 
         result = await self._handler.accept(event)
+        if self._metrics is not None:
+            self._metrics.labels(status=result.status.value).inc()
         if result.status in {V2ClientFactStatus.ACCEPTED, V2ClientFactStatus.DUPLICATE}:
             logger.info(
                 "v2_client_fact_reconciled status=%s event_type=%s event_id=%s "
@@ -192,9 +215,11 @@ class V2ConfirmedAnalyticsConsumer:
         self,
         handler: V2ConfirmedAnalyticsHandler,
         rejected_events: V2RejectedEventPublisher,
+        metrics: Counter | None = None,
     ) -> None:
         self._handler = handler
         self._rejected_events = rejected_events
+        self._metrics = metrics
 
     async def accept_payload(self, payload: bytes) -> V2InboxResult | None:
         try:
@@ -202,7 +227,12 @@ class V2ConfirmedAnalyticsConsumer:
             result = await self._handler.accept(event)
         except ValueError:
             await self._rejected_events.publish_rejected(payload, "invalid_confirmed_event")
+            if self._metrics is not None:
+                self._metrics.labels(status="invalid_confirmed_event").inc()
             return None
+
+        if self._metrics is not None:
+            self._metrics.labels(status=result.status.value).inc()
 
         if result.status in {V2InboxStatus.ACCEPTED, V2InboxStatus.DUPLICATE}:
             return result
