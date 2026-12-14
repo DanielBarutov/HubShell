@@ -3,6 +3,7 @@ syntax = "proto3";
 package gameclub.devices.v2;
 
 import "google/protobuf/timestamp.proto";
+import "google/protobuf/empty.proto";
 
 option csharp_namespace = "GameClub.Client.Contracts.Devices.V2";
 
@@ -12,6 +13,7 @@ service DeviceControlService {
   rpc GetHealth(DeviceHealthRequest) returns (DeviceHealthResponse);
   rpc Enroll(DeviceEnrollmentRequest) returns (DeviceEnrollmentResponse);
   rpc Heartbeat(DeviceHeartbeatRequest) returns (DeviceHeartbeatResponse);
+  rpc DownloadWallpaper(DeviceWallpaperRequest) returns (DeviceWallpaperResponse);
   rpc WatchCommands(DeviceCommandWatchRequest) returns (stream DeviceCommand);
   rpc AcknowledgeCommand(DeviceCommandAcknowledgementRequest) returns (DeviceCommand);
 }
@@ -55,6 +57,30 @@ message DeviceHeartbeatResponse {
   google.protobuf.Timestamp reservation_starts_at = 8;
   google.protobuf.Timestamp reservation_ends_at = 9;
   repeated TimeNotificationRule time_notification_rules = 10;
+  // Absent on legacy servers; never remove local wallpaper based on absence.
+  DeviceWallpaperState wallpaper = 11;
+}
+
+message DeviceWallpaperState {
+  oneof assignment {
+    DeviceWallpaper assigned = 1;
+    google.protobuf.Empty unassigned = 2;
+  }
+}
+
+message DeviceWallpaper {
+  string id = 1;
+  string sha256 = 2;
+}
+
+message DeviceWallpaperRequest {
+  string device_id = 1;
+  string wallpaper_id = 2;
+}
+
+message DeviceWallpaperResponse {
+  string media_type = 1;
+  bytes content = 2;
 }
 
 message TimeNotificationRule {

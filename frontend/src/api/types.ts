@@ -45,6 +45,12 @@ export type BackendLockdownPolicy = {
   version: number;
 };
 
+export type BackendZoneWallpaper = {
+  id: string;
+  sha256: string;
+  media_type: "image/jpeg" | "image/png";
+};
+
 export type BackendWorkstationGroup = {
   id: string;
   name: string;
@@ -52,6 +58,7 @@ export type BackendWorkstationGroup = {
   per_minute_price_cents: number;
   updated_at: string | null;
   lockdown_policy?: BackendLockdownPolicy;
+  wallpaper?: BackendZoneWallpaper | null;
 };
 
 export type BackendClient = {

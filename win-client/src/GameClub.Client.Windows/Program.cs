@@ -7,7 +7,7 @@ using GameClub.Client.Infrastructure;
 
 namespace GameClub.Client.Windows;
 
-[SupportedOSPlatform("windows")]
+[SupportedOSPlatform("windows8.0")]
 internal static class Program
 {
     [STAThread]

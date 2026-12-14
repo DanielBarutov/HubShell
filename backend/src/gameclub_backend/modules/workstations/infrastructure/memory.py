@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import dataclasses
+import datetime
 import uuid
 from collections.abc import Mapping
 
@@ -8,6 +9,7 @@ from gameclub_backend.application.errors import ApplicationError, ErrorCode
 from gameclub_backend.modules.workstations.domain import (
     MapPosition,
     Workstation,
+    WorkstationStatus,
     validate_map_layout,
 )
 
@@ -46,6 +48,23 @@ class InMemoryWorkstationRepository:
             workstation = dataclasses.replace(workstation, map_position=previous.map_position)
         self._items[workstation.id] = workstation
         return workstation
+
+    async def record_heartbeat(
+        self,
+        workstation_id: uuid.UUID,
+        device_id: str,
+        now: datetime.datetime,
+        client_version: str | None,
+        capabilities: tuple[str, ...],
+    ) -> Workstation | None:
+        current = self._items.get(workstation_id)
+        if current is None or current.device_id != device_id:
+            return None
+        if current.status is WorkstationStatus.DISABLED:
+            return current
+        updated = current.heartbeat(now, client_version, capabilities)
+        self._items[workstation_id] = updated
+        return updated
 
     async def save_map_positions(self, positions: Mapping[uuid.UUID, MapPosition]) -> None:
         active = {item.id: item for item in self._items.values() if item.archived_at is None}

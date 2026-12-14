@@ -6,6 +6,7 @@ from collections.abc import Mapping
 
 from gameclub_backend.application.errors import ApplicationError, ErrorCode
 from gameclub_backend.domain.equipment import EquipmentType
+from gameclub_backend.modules.auth.domain import Principal, SubjectType
 from gameclub_backend.modules.workstations.application.ports import (
     Clock,
     RelayControl,
@@ -15,6 +16,7 @@ from gameclub_backend.modules.workstations.application.ports import (
 )
 from gameclub_backend.modules.workstations.domain import (
     MapPosition,
+    Wallpaper,
     Workstation,
     WorkstationSessionMode,
     WorkstationStatus,
@@ -121,19 +123,24 @@ class WorkstationService:
         client_version: str | None = None,
         capabilities: typing.Sequence[str] = (),
     ) -> Workstation:
-        workstation = await self._repository.get_by_device_id(device_id.strip())
+        device_id = device_id.strip()
+        workstation = await self._repository.get_by_device_id(device_id)
         if workstation is None:
             raise ApplicationError(ErrorCode.NOT_FOUND, "Workstation not found")
         if workstation.equipment_type is EquipmentType.XBOX:
             raise ApplicationError(ErrorCode.CONFLICT, "Xbox has no PC heartbeat")
-        if workstation.status is WorkstationStatus.DISABLED:
-            raise ApplicationError(ErrorCode.CONFLICT, "Workstation is disabled")
-        updated = workstation.heartbeat(
+        saved = await self._repository.record_heartbeat(
+            workstation.id,
+            device_id,
             self._clock.now(),
             client_version,
             self._normalize_capabilities(capabilities),
         )
-        saved = await self._with_group_theme(await self._repository.save(updated))
+        if saved is None:
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Workstation not found")
+        if saved.status is WorkstationStatus.DISABLED:
+            raise ApplicationError(ErrorCode.CONFLICT, "Workstation is disabled")
+        saved = await self._with_group_theme(saved)
         await self._invalidate_cache()
         return saved
 
@@ -142,6 +149,32 @@ class WorkstationService:
         if workstation is None or workstation.archived_at is not None:
             raise ApplicationError(ErrorCode.NOT_FOUND, "Workstation not found")
         return await self._with_group_theme(workstation)
+
+    async def download_wallpaper(
+        self, principal: Principal, wallpaper_id: uuid.UUID
+    ) -> tuple[Wallpaper, bytes]:
+        if (
+            principal.subject_type is not SubjectType.DEVICE
+            or not principal.can("workstations.connect")
+            or not principal.installation_id
+        ):
+            raise ApplicationError(ErrorCode.PERMISSION_DENIED, "Device identity is not permitted")
+        workstation = await self._repository.get_by_device_id(principal.subject_id)
+        if (
+            workstation is None
+            or workstation.archived_at is not None
+            or workstation.status is WorkstationStatus.DISABLED
+            or workstation.equipment_type is not EquipmentType.PC
+            or workstation.installation_id != principal.installation_id
+        ):
+            raise ApplicationError(ErrorCode.PERMISSION_DENIED, "Device enrollment is not active")
+        if self._groups is not None and workstation.group_id:
+            result = await self._groups.get_wallpaper(
+                workstation.group_id, wallpaper_id, device=workstation
+            )
+            if result is not None:
+                return result
+        raise ApplicationError(ErrorCode.NOT_FOUND, "Wallpaper not assigned to device")
 
     async def get(self, workstation_id: uuid.UUID) -> Workstation | None:
         workstation = await self._repository.get(workstation_id)
@@ -318,6 +351,7 @@ class WorkstationService:
             theme=group.theme if group else "standard",
             manager_password_verifier=group.manager_password_verifier if group else None,
             lockdown_policy=group.lockdown_policy if group else workstation.lockdown_policy,
+            wallpaper=group.wallpaper if group else None,
         )
 
     @staticmethod

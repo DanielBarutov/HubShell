@@ -11,6 +11,7 @@ import type {
   RelaySettings,
   BackendLockdownPolicy,
   BackendWorkstationGroup,
+  BackendZoneWallpaper,
   BackendClient,
   BackendGuest,
   BackendBalanceOperation,
@@ -230,6 +231,24 @@ export class GameClubApi {
 
   async deleteWorkstationGroup(groupId: string): Promise<void> {
     await this.request<void>(`/workstation-groups/${encodeURIComponent(groupId)}`, { method: "DELETE" });
+  }
+
+  async uploadZoneWallpaper(groupId: string, file: File): Promise<BackendZoneWallpaper> {
+    return this.request(`/workstation-groups/${encodeURIComponent(groupId)}/wallpaper`, {
+      method: "PUT",
+      headers: { "Content-Type": file.type },
+      body: file,
+    });
+  }
+
+  async getZoneWallpaper(groupId: string, wallpaperId: string): Promise<Blob> {
+    return this.requestBlob(`/workstation-groups/${encodeURIComponent(groupId)}/wallpaper/${encodeURIComponent(wallpaperId)}`);
+  }
+
+  async clearZoneWallpaper(groupId: string): Promise<void> {
+    return this.request(`/workstation-groups/${encodeURIComponent(groupId)}/wallpaper`, {
+      method: "DELETE",
+    });
   }
 
   async setWorkstationGroupManagerPassword(groupId: string, password: string): Promise<void> {
@@ -1093,47 +1112,30 @@ export class GameClubApi {
 
   private async request<T>(path: string, init: RequestInit = {}, retry = true, baseUrl = this.baseUrl): Promise<T> {
     const headers = new Headers(init.headers);
-    headers.set("Content-Type", "application/json");
-    if (this.accessToken) {
-      headers.set("Authorization", `Bearer ${this.accessToken}`);
-    }
-    const response = await fetch(`${baseUrl}${path}`, { ...init, headers });
-    if ((response.status === 401 || response.status === 403) && retry && this.refreshToken && path !== "/auth/refresh") {
-      if (await this.refreshAccessToken()) {
-        return this.request<T>(path, init, false, baseUrl);
-      }
-    } else if ((response.status === 401 || response.status === 403) && (this.accessToken || this.refreshToken)) {
-      this.clearSession(true);
-    }
-    if (!response.ok) {
-      const body = (await response.json().catch(() => ({}))) as {
-        message?: string;
-        detail?: string;
-        code?: string;
-      };
-      throw new ApiError(
-        response.status,
-        body.message ?? body.detail ?? "Не удалось выполнить запрос",
-        body.code,
-      );
-    }
+    if (!headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+    const response = await this.requestResponse(path, { ...init, headers }, baseUrl, retry);
     if (response.status === 204) {
       return undefined as T;
     }
     return (await response.json()) as T;
   }
 
-  private async requestBlob(path: string, retry = true): Promise<Blob> {
-    const headers = new Headers();
+  private async requestBlob(path: string): Promise<Blob> {
+    const response = await this.requestResponse(path);
+    return response.blob();
+  }
+
+  private async requestResponse(path: string, init: RequestInit = {}, baseUrl = this.baseUrl, retry = true): Promise<Response> {
+    const headers = new Headers(init.headers);
     if (this.accessToken) {
       headers.set("Authorization", `Bearer ${this.accessToken}`);
     }
-    const response = await fetch(`${this.baseUrl}${path}`, { headers });
-    if ((response.status === 401 || response.status === 403) && retry && this.refreshToken && path !== "/auth/refresh") {
+    const response = await fetch(`${baseUrl}${path}`, { ...init, headers });
+    if (response.status === 401 && retry && this.refreshToken && path !== "/auth/refresh") {
       if (await this.refreshAccessToken()) {
-        return this.requestBlob(path, false);
+        return this.requestResponse(path, init, baseUrl, false);
       }
-    } else if ((response.status === 401 || response.status === 403) && (this.accessToken || this.refreshToken)) {
+    } else if (response.status === 401 && (this.accessToken || this.refreshToken)) {
       this.clearSession(true);
     }
     if (!response.ok) {
@@ -1148,7 +1150,7 @@ export class GameClubApi {
         body.code,
       );
     }
-    return response.blob();
+    return response;
   }
 
   private async refreshAccessToken(): Promise<boolean> {

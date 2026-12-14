@@ -13,7 +13,13 @@ import zipfile
 from pathlib import Path
 
 from cd_http import JsonApi
-from client_release import IMAGE_ROOT, download_release, publish_mirror_key, release_id, verify_bundle
+from client_release import (
+    IMAGE_ROOT,
+    download_release,
+    publish_mirror_key,
+    release_id,
+    verify_bundle,
+)
 from client_update_cd import write_json
 
 PREFIX = "/api/v1/client-updates"

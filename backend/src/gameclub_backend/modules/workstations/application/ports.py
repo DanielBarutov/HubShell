@@ -5,7 +5,12 @@ import typing
 import uuid
 from collections.abc import Mapping
 
-from gameclub_backend.modules.workstations.domain import MapPosition, Workstation, WorkstationGroup
+from gameclub_backend.modules.workstations.domain import (
+    MapPosition,
+    Wallpaper,
+    Workstation,
+    WorkstationGroup,
+)
 from gameclub_backend.modules.workstations.domain_commands import WorkstationCommand
 from gameclub_backend.modules.workstations.domain_relay import RelaySettings
 
@@ -27,6 +32,16 @@ class WorkstationGroupRepository(typing.Protocol):
 
     async def delete(self, group_id: str) -> None:
         """Delete a workstation group configuration."""
+
+    async def set_wallpaper(
+        self, group_id: str, wallpaper: Wallpaper | None, content: bytes | None
+    ) -> bool:
+        """Replace or clear the current assignment; return false if the zone is missing."""
+
+    async def get_wallpaper(
+        self, group_id: str, wallpaper_id: uuid.UUID, *, device: Workstation | None = None
+    ) -> tuple[Wallpaper, bytes] | None:
+        """Read the current assignment, optionally checking current device membership."""
 
 
 class ZoneRateSynchronizer(typing.Protocol):
@@ -58,6 +73,16 @@ class WorkstationRepository(typing.Protocol):
 
     async def save(self, workstation: Workstation) -> Workstation:
         """Persist a workstation."""
+
+    async def record_heartbeat(
+        self,
+        workstation_id: uuid.UUID,
+        device_id: str,
+        now: datetime.datetime,
+        client_version: str | None,
+        capabilities: tuple[str, ...],
+    ) -> Workstation | None:
+        """Update telemetry on the current row; return disabled rows without changing them."""
 
     async def save_map_positions(self, positions: Mapping[uuid.UUID, MapPosition]) -> None:
         """Validate and atomically update coordinates of active places."""

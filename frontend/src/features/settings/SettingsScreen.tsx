@@ -17,6 +17,7 @@ import { BonusProgramSettings } from "./BonusProgramSettings";
 import { ClientUpdateStatus } from "./ClientUpdateStatus";
 import { RightPanel } from "../../shared/components/RightPanel";
 import { ClientGroupEditor, NotificationRuleEditor } from "./SettingsResourceEditors";
+import { ZoneWallpaperSettings } from "./ZoneWallpaperSettings";
 
 export function SettingsView({
   api,
@@ -429,11 +430,13 @@ export function GroupSettingsPanel({
   group,
   onClose,
   onSaved,
+  onWallpaperChanged,
 }: {
   api: GameClubApi;
   group?: BackendWorkstationGroup;
   onClose: () => void;
   onSaved: () => void;
+  onWallpaperChanged: () => void;
 }) {
   const [groupId, setGroupId] = useState(group?.id ?? "");
   const [name, setName] = useState(group?.name ?? "");
@@ -569,6 +572,15 @@ export function GroupSettingsPanel({
         subtitle={group ? "Изменение группы" : "Новая группа ПК"}
         onClose={onClose}
       />
+      {group && group.wallpaper !== undefined && (
+        <ZoneWallpaperSettings
+          key={group.id}
+          api={api}
+          groupId={group.id}
+          initialWallpaper={group.wallpaper}
+          onChanged={onWallpaperChanged}
+        />
+      )}
       <form className="booking-form flex flex-col gap-3" onSubmit={submit}>
         <label className="flex min-w-0 flex-col gap-2 text-sm">
           Идентификатор группы

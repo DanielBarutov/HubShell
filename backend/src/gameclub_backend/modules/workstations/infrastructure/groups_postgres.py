@@ -1,15 +1,21 @@
 import datetime
 import json
+import uuid
 
-from sqlalchemy import BigInteger, DateTime, String, Text, select
+from sqlalchemy import BigInteger, DateTime, LargeBinary, String, Text, Uuid, select, update
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
+from gameclub_backend.domain.equipment import EquipmentType
 from gameclub_backend.infrastructure.database import EngineProvider, open_session
 from gameclub_backend.modules.workstations.domain import (
     LockdownDeploymentMode,
     LockdownPolicy,
+    Wallpaper,
+    Workstation,
     WorkstationGroup,
+    WorkstationStatus,
 )
+from gameclub_backend.modules.workstations.infrastructure.postgres import WorkstationModel
 
 
 def policy_to_json(policy: LockdownPolicy) -> str:
@@ -96,6 +102,10 @@ class WorkstationGroupModel(WorkstationGroupBase):
     updated_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True))
     manager_password_verifier: Mapped[str | None] = mapped_column(String(4096), nullable=True)
     lockdown_policy_json: Mapped[str] = mapped_column(Text, default="{}")
+    wallpaper_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    wallpaper_sha256: Mapped[str | None] = mapped_column(String(64))
+    wallpaper_media_type: Mapped[str | None] = mapped_column(String(10))
+    wallpaper_content: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
 
     def to_domain(self) -> WorkstationGroup:
         return WorkstationGroup(
@@ -106,6 +116,11 @@ class WorkstationGroupModel(WorkstationGroupBase):
             updated_at=self.updated_at,
             manager_password_verifier=self.manager_password_verifier,
             lockdown_policy=policy_from_json(self.lockdown_policy_json),
+            wallpaper=(
+                Wallpaper(self.wallpaper_id, self.wallpaper_sha256, self.wallpaper_media_type)
+                if self.wallpaper_id and self.wallpaper_sha256 and self.wallpaper_media_type
+                else None
+            ),
         )
 
     @classmethod
@@ -141,7 +156,8 @@ class PostgresWorkstationGroupRepository:
         async with open_session(self._engine_provider) as session:
             model = await session.get(WorkstationGroupModel, group.id)
             if model is None:
-                session.add(WorkstationGroupModel.from_domain(group))
+                model = WorkstationGroupModel.from_domain(group)
+                session.add(model)
             else:
                 model.name = group.name
                 model.theme = group.theme
@@ -150,7 +166,7 @@ class PostgresWorkstationGroupRepository:
                 model.manager_password_verifier = group.manager_password_verifier
                 model.lockdown_policy_json = policy_to_json(group.lockdown_policy)
             await session.commit()
-            return group
+            return model.to_domain()
 
     async def delete(self, group_id: str) -> None:
         async with open_session(self._engine_provider) as session:
@@ -158,3 +174,52 @@ class PostgresWorkstationGroupRepository:
             if model is not None:
                 await session.delete(model)
                 await session.commit()
+
+    async def set_wallpaper(
+        self, group_id: str, wallpaper: Wallpaper | None, content: bytes | None
+    ) -> bool:
+        async with open_session(self._engine_provider) as session:
+            updated_id = await session.scalar(
+                update(WorkstationGroupModel)
+                .where(WorkstationGroupModel.id == group_id)
+                .values(
+                    wallpaper_id=wallpaper.id if wallpaper else None,
+                    wallpaper_sha256=wallpaper.sha256 if wallpaper else None,
+                    wallpaper_media_type=wallpaper.media_type if wallpaper else None,
+                    wallpaper_content=content,
+                )
+                .returning(WorkstationGroupModel.id)
+            )
+            await session.commit()
+            return updated_id is not None
+
+    async def get_wallpaper(
+        self, group_id: str, wallpaper_id: uuid.UUID, *, device: Workstation | None = None
+    ) -> tuple[Wallpaper, bytes] | None:
+        query = select(
+            WorkstationGroupModel.wallpaper_sha256,
+            WorkstationGroupModel.wallpaper_media_type,
+            WorkstationGroupModel.wallpaper_content,
+        ).where(
+            WorkstationGroupModel.id == group_id,
+            WorkstationGroupModel.wallpaper_id == wallpaper_id,
+        )
+        if device is not None:
+            # Match the assignment and enrollment in the same database snapshot.
+            query = query.join(
+                WorkstationModel, WorkstationModel.group_id == WorkstationGroupModel.id
+            ).where(
+                WorkstationModel.id == device.id,
+                WorkstationModel.device_id == device.device_id,
+                WorkstationModel.installation_id == device.installation_id,
+                WorkstationModel.archived_at.is_(None),
+                WorkstationModel.equipment_type == EquipmentType.PC.value,
+                WorkstationModel.status != WorkstationStatus.DISABLED.value,
+            )
+        async with open_session(self._engine_provider) as session:
+            model = (await session.execute(query)).one_or_none()
+            if model is None:
+                return None
+            sha256, media_type, content = model
+            assert sha256 is not None and media_type is not None and content is not None
+            return Wallpaper(wallpaper_id, sha256, media_type), content

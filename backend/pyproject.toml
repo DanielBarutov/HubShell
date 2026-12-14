@@ -23,6 +23,7 @@ dependencies = [
     "uvicorn[standard]>=0.34,<1",
     "pyroscope-io>=1.2.4,<2",
     "httpx>=0.28.1",
+    "pillow>=12,<13",
 ]
 
 [dependency-groups]
@@ -47,7 +48,8 @@ packages = ["src/gameclub_backend", "src/gameclub"]
 target-version = "py312"
 line-length = 100
 src = ["src", "tests", "scripts"]
-exclude = ["src/gameclub/v1"]
+# Generated protobuf imports register descriptors even when they look unused.
+exclude = ["src/gameclub/v1", "src/gameclub/v2"]
 
 [tool.ruff.lint]
 select = ["ASYNC", "B", "E", "F", "I", "UP"]

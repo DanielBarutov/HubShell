@@ -168,7 +168,8 @@ public sealed class ClientSessionCoordinator
         CancellationToken cancellationToken = default,
         Action<DateTimeOffset?, DateTimeOffset?>? onReservationReceived = null,
         Action<IReadOnlyList<TimeNotificationSnapshot>>? onTimeNotificationRulesReceived = null,
-        Func<string?>? readStartupUpdateResult = null)
+        Func<string?>? readStartupUpdateResult = null,
+        Action<WorkstationWallpaperSnapshot?>? onWallpaperReceived = null)
     {
         ClientConnectionState? lastLoggedHeartbeatState = null;
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(10));
@@ -191,6 +192,7 @@ public sealed class ClientSessionCoordinator
                     lastLoggedHeartbeatState = ClientConnectionState.Online;
                 }
                 onConnectionStateChanged?.Invoke(ClientConnectionState.Online);
+                onWallpaperReceived?.Invoke(heartbeat.Wallpaper);
                 onReservationReceived?.Invoke(heartbeat.ReservationStartsAt, heartbeat.ReservationEndsAt);
                 if (!string.IsNullOrWhiteSpace(heartbeat.Theme))
                 {

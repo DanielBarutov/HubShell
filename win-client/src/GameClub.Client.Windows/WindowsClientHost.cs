@@ -11,6 +11,7 @@ using System.Text.Json;
 using GameClub.Client.Infrastructure.Updates;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Threading;
+using System.ComponentModel;
 
 namespace GameClub.Client.Windows;
 
@@ -18,7 +19,7 @@ namespace GameClub.Client.Windows;
 /// Production-сборка общего окна Avalonia. Только здесь подключаются журнал DPAPI,
 /// перезапуск Windows и цикл команд устройства. Linux developer-host их не имитирует.
 /// </summary>
-[SupportedOSPlatform("windows")]
+[SupportedOSPlatform("windows8.0")]
 public sealed class WindowsClientHost : IClientHost
 {
     private readonly V2DeviceEnrollmentTokenProvider _enrollment;
@@ -28,6 +29,8 @@ public sealed class WindowsClientHost : IClientHost
     private readonly V2ServerEventWorker? _v2ServerEventWorker;
     private readonly IWorkstationPowerController _powerController;
     private readonly WindowsClientWindowAdapter _windowAdapter;
+    private readonly WorkstationWallpaper _wallpaper;
+    private bool _accessWasLocked;
     private bool _started;
     private bool _updateRecoveryCompleted;
     private bool _updateStateFault;
@@ -79,6 +82,12 @@ public sealed class WindowsClientHost : IClientHost
         _powerController = new WindowsWorkstationPowerController();
         _windowAdapter = new WindowsClientWindowAdapter();
         var backend = new V2GrpcBackendClient(DeploymentSettings.GrpcAddress, _enrollment);
+        _wallpaper = new WorkstationWallpaper(
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "HubShell", "wallpaper"),
+            backend.DownloadWallpaperAsync,
+            _windowAdapter.SetAccessGateBackground,
+            new WindowsDesktopWallpaper());
         var v2Ledger = _v2Ledger = new V2LocalLedgerCoordinator(new ProtectedV2LocalLedgerStore());
         _v2Recovery = new V2LocalLedgerRecoveryCoordinator(v2Ledger);
         Uri? v2ServerEventsEndpoint = null;
@@ -113,6 +122,8 @@ public sealed class WindowsClientHost : IClientHost
             v2MinuteRunner: new V2MinuteLedgerRunner(v2Ledger),
             v2SignatureVerifier: v2Verifier,
             v2GuestSession: backend);
+        _accessWasLocked = ViewModel.IsAccessLocked;
+        ViewModel.PropertyChanged += OnAccessChanged;
         if (v2ServerEventsEndpoint is not null)
         {
             _v2ServerEventWorker = new V2ServerEventWorker(
@@ -189,10 +200,33 @@ public sealed class WindowsClientHost : IClientHost
 
     public async ValueTask DisposeAsync()
     {
+        ViewModel.PropertyChanged -= OnAccessChanged;
+        _wallpaper.Cancel();
         WindowAdapter?.Dispose();
         await ViewModel.DisposeAsync();
         _v2EventsHttpClient?.Dispose();
         _enrollment.Dispose();
+    }
+
+    private void OnAccessChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName != nameof(MainViewModel.IsAccessLocked))
+            return;
+        var locked = ViewModel.IsAccessLocked;
+        DispatchWallpaper(() =>
+        {
+            if (locked && !_accessWasLocked)
+                _wallpaper.Cancel();
+            _accessWasLocked = locked;
+        });
+    }
+
+    private static void DispatchWallpaper(Action action)
+    {
+        if (Dispatcher.UIThread.CheckAccess())
+            action();
+        else
+            Dispatcher.UIThread.Post(action);
     }
 
     private async Task ActivateEnrollmentAsync()
@@ -239,10 +273,17 @@ public sealed class WindowsClientHost : IClientHost
                 ViewModel.ApplyManagerPasswordVerifier,
                 ViewModel.ApplyLockdownPolicy,
                 ViewModel.ApplySessionSnapshotFromHeartbeat,
-                ViewModel.ApplyHeartbeatConnectionState,
+                state =>
+                {
+                    if (state != ClientConnectionState.Online)
+                        DispatchWallpaper(_wallpaper.Cancel);
+                    ViewModel.ApplyHeartbeatConnectionState(state);
+                },
                 () => ViewModel.LockClient("Место отключено администратором"),
                 readStartupUpdateResult: DeploymentSettings.ServerAddress is null ? null
-                    : () => UpdateIpcProtocol.ReadStartupResult(AppContext.BaseDirectory)));
+                    : () => UpdateIpcProtocol.ReadStartupResult(AppContext.BaseDirectory),
+                onWallpaperReceived: assignment => DispatchWallpaper(() =>
+                    _wallpaper.Observe(deviceId, assignment, ViewModel.LifetimeToken))));
         ViewModel.TrackBackgroundTask(
             ViewModel.RunCommandLoopAsync(
                 new V2WindowsCommandExecutor(

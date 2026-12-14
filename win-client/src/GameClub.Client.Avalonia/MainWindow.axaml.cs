@@ -6,6 +6,7 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using GameClub.Client.Avalonia.Hosting;
 using GameClub.Client.Presentation;
@@ -62,6 +63,29 @@ public partial class MainWindow : Window
 
     private MainViewModel ViewModel => _clientHost.ViewModel;
 
+    public bool SetAccessGateBackground(string? path)
+    {
+        var image = this.FindControl<Image>("ZoneAccessGateBackground")!;
+        Bitmap? bitmap = null;
+        if (path is not null)
+        {
+            try
+            {
+                bitmap = new Bitmap(path);
+            }
+            catch (Exception error) when (error is IOException or ArgumentException or
+                UnauthorizedAccessException or InvalidOperationException or NotSupportedException)
+            {
+                // The built-in image stays visible if decoding fails.
+            }
+        }
+
+        var previous = image.Source as Bitmap;
+        image.Source = bitmap;
+        previous?.Dispose();
+        return path is null || bitmap is not null;
+    }
+
     private async void MainWindowOpened(object? sender, EventArgs args)
     {
         // Avalonia raises Opened again after Hide/Show; recovery must run only once.
@@ -90,6 +114,7 @@ public partial class MainWindow : Window
 
     private async void MainWindowClosed(object? sender, EventArgs args)
     {
+        SetAccessGateBackground(null);
         _widgetAnimation?.Stop();
         _accountHistoryWindow?.Close();
         ViewModel.PropertyChanged -= ViewModelPropertyChanged;

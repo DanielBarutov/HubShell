@@ -1,12 +1,13 @@
 import datetime
+from collections.abc import Iterable as _Iterable
+from collections.abc import Mapping as _Mapping
+from typing import ClassVar as _ClassVar
 
+from google.protobuf import descriptor as _descriptor
+from google.protobuf import message as _message
 from google.protobuf import timestamp_pb2 as _timestamp_pb2
 from google.protobuf.internal import containers as _containers
 from google.protobuf.internal import enum_type_wrapper as _enum_type_wrapper
-from google.protobuf import descriptor as _descriptor
-from google.protobuf import message as _message
-from collections.abc import Iterable as _Iterable, Mapping as _Mapping
-from typing import ClassVar as _ClassVar, Optional as _Optional, Union as _Union
 
 DESCRIPTOR: _descriptor.FileDescriptor
 
@@ -43,7 +44,7 @@ class OfflinePackageSnapshot(_message.Message):
     usage_window_end_minute: int
     window_timezone: str
     usage_window_closes_at: _timestamp_pb2.Timestamp
-    def __init__(self, package_id: _Optional[str] = ..., tariff_id: _Optional[str] = ..., zone_id: _Optional[str] = ..., remaining_minutes: _Optional[int] = ..., status: _Optional[_Union[OfflinePackageStatus, str]] = ..., usage_window_start_minute: _Optional[int] = ..., usage_window_end_minute: _Optional[int] = ..., window_timezone: _Optional[str] = ..., usage_window_closes_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ...) -> None: ...
+    def __init__(self, package_id: str | None = ..., tariff_id: str | None = ..., zone_id: str | None = ..., remaining_minutes: int | None = ..., status: OfflinePackageStatus | str | None = ..., usage_window_start_minute: int | None = ..., usage_window_end_minute: int | None = ..., window_timezone: str | None = ..., usage_window_closes_at: datetime.datetime | _timestamp_pb2.Timestamp | _Mapping | None = ...) -> None: ...
 
 class OfflineTariffSnapshot(_message.Message):
     __slots__ = ("tariff_id", "name", "zone_id", "package_minutes", "package_price_cents", "per_minute_price_cents", "is_purchasable", "usage_window_start_minute", "usage_window_end_minute", "window_timezone", "is_per_minute")
@@ -69,7 +70,7 @@ class OfflineTariffSnapshot(_message.Message):
     usage_window_end_minute: int
     window_timezone: str
     is_per_minute: bool
-    def __init__(self, tariff_id: _Optional[str] = ..., name: _Optional[str] = ..., zone_id: _Optional[str] = ..., package_minutes: _Optional[int] = ..., package_price_cents: _Optional[int] = ..., per_minute_price_cents: _Optional[int] = ..., is_purchasable: _Optional[bool] = ..., usage_window_start_minute: _Optional[int] = ..., usage_window_end_minute: _Optional[int] = ..., window_timezone: _Optional[str] = ..., is_per_minute: _Optional[bool] = ...) -> None: ...
+    def __init__(self, tariff_id: str | None = ..., name: str | None = ..., zone_id: str | None = ..., package_minutes: int | None = ..., package_price_cents: int | None = ..., per_minute_price_cents: int | None = ..., is_purchasable: bool | None = ..., usage_window_start_minute: int | None = ..., usage_window_end_minute: int | None = ..., window_timezone: str | None = ..., is_per_minute: bool | None = ...) -> None: ...
 
 class OfflineSessionSnapshotPayload(_message.Message):
     __slots__ = ("snapshot_id", "schema_version", "snapshot_version", "issued_at", "client_id", "session_id", "device_id", "workstation_zone_id", "balance_cents", "debt_limit_cents", "login_grant_remaining_minutes", "packages", "tariffs", "policy_version", "purchase_idempotency_key", "purchase_money_cents", "purchase_bonus_cents", "transfer_handoff")
@@ -109,7 +110,7 @@ class OfflineSessionSnapshotPayload(_message.Message):
     purchase_money_cents: int
     purchase_bonus_cents: int
     transfer_handoff: OfflineTransferHandoff
-    def __init__(self, snapshot_id: _Optional[str] = ..., schema_version: _Optional[int] = ..., snapshot_version: _Optional[int] = ..., issued_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., client_id: _Optional[str] = ..., session_id: _Optional[str] = ..., device_id: _Optional[str] = ..., workstation_zone_id: _Optional[str] = ..., balance_cents: _Optional[int] = ..., debt_limit_cents: _Optional[int] = ..., login_grant_remaining_minutes: _Optional[int] = ..., packages: _Optional[_Iterable[_Union[OfflinePackageSnapshot, _Mapping]]] = ..., tariffs: _Optional[_Iterable[_Union[OfflineTariffSnapshot, _Mapping]]] = ..., policy_version: _Optional[str] = ..., purchase_idempotency_key: _Optional[str] = ..., purchase_money_cents: _Optional[int] = ..., purchase_bonus_cents: _Optional[int] = ..., transfer_handoff: _Optional[_Union[OfflineTransferHandoff, _Mapping]] = ...) -> None: ...
+    def __init__(self, snapshot_id: str | None = ..., schema_version: int | None = ..., snapshot_version: int | None = ..., issued_at: datetime.datetime | _timestamp_pb2.Timestamp | _Mapping | None = ..., client_id: str | None = ..., session_id: str | None = ..., device_id: str | None = ..., workstation_zone_id: str | None = ..., balance_cents: int | None = ..., debt_limit_cents: int | None = ..., login_grant_remaining_minutes: int | None = ..., packages: _Iterable[OfflinePackageSnapshot | _Mapping] | None = ..., tariffs: _Iterable[OfflineTariffSnapshot | _Mapping] | None = ..., policy_version: str | None = ..., purchase_idempotency_key: str | None = ..., purchase_money_cents: int | None = ..., purchase_bonus_cents: int | None = ..., transfer_handoff: OfflineTransferHandoff | _Mapping | None = ...) -> None: ...
 
 class OfflineTransferHandoff(_message.Message):
     __slots__ = ("operation_id", "last_sequence", "last_payload_hash", "minute_bonus", "guest")
@@ -123,7 +124,7 @@ class OfflineTransferHandoff(_message.Message):
     last_payload_hash: str
     minute_bonus: OfflineTransferMinuteBonus
     guest: OfflineTransferGuest
-    def __init__(self, operation_id: _Optional[str] = ..., last_sequence: _Optional[int] = ..., last_payload_hash: _Optional[str] = ..., minute_bonus: _Optional[_Union[OfflineTransferMinuteBonus, _Mapping]] = ..., guest: _Optional[_Union[OfflineTransferGuest, _Mapping]] = ...) -> None: ...
+    def __init__(self, operation_id: str | None = ..., last_sequence: int | None = ..., last_payload_hash: str | None = ..., minute_bonus: OfflineTransferMinuteBonus | _Mapping | None = ..., guest: OfflineTransferGuest | _Mapping | None = ...) -> None: ...
 
 class OfflineTransferGuest(_message.Message):
     __slots__ = ("payment_id", "name", "applied_grant_ids")
@@ -133,7 +134,7 @@ class OfflineTransferGuest(_message.Message):
     payment_id: str
     name: str
     applied_grant_ids: _containers.RepeatedScalarFieldContainer[str]
-    def __init__(self, payment_id: _Optional[str] = ..., name: _Optional[str] = ..., applied_grant_ids: _Optional[_Iterable[str]] = ...) -> None: ...
+    def __init__(self, payment_id: str | None = ..., name: str | None = ..., applied_grant_ids: _Iterable[str] | None = ...) -> None: ...
 
 class OfflineTransferMinuteBonus(_message.Message):
     __slots__ = ("grant_id", "version", "remaining_cents", "payment_limit_bps")
@@ -145,7 +146,7 @@ class OfflineTransferMinuteBonus(_message.Message):
     version: int
     remaining_cents: int
     payment_limit_bps: int
-    def __init__(self, grant_id: _Optional[str] = ..., version: _Optional[int] = ..., remaining_cents: _Optional[int] = ..., payment_limit_bps: _Optional[int] = ...) -> None: ...
+    def __init__(self, grant_id: str | None = ..., version: int | None = ..., remaining_cents: int | None = ..., payment_limit_bps: int | None = ...) -> None: ...
 
 class SignedOfflineSessionSnapshot(_message.Message):
     __slots__ = ("payload", "signing_key_id", "signature", "password_reset_required", "password_reset_token", "portal_access_token", "portal_access_expires_in")
@@ -163,7 +164,7 @@ class SignedOfflineSessionSnapshot(_message.Message):
     password_reset_token: str
     portal_access_token: str
     portal_access_expires_in: int
-    def __init__(self, payload: _Optional[_Union[OfflineSessionSnapshotPayload, _Mapping]] = ..., signing_key_id: _Optional[str] = ..., signature: _Optional[bytes] = ..., password_reset_required: _Optional[bool] = ..., password_reset_token: _Optional[str] = ..., portal_access_token: _Optional[str] = ..., portal_access_expires_in: _Optional[int] = ...) -> None: ...
+    def __init__(self, payload: OfflineSessionSnapshotPayload | _Mapping | None = ..., signing_key_id: str | None = ..., signature: bytes | None = ..., password_reset_required: bool | None = ..., password_reset_token: str | None = ..., portal_access_token: str | None = ..., portal_access_expires_in: int | None = ...) -> None: ...
 
 class GuestSessionAccessPayload(_message.Message):
     __slots__ = ("grant_id", "schema_version", "issued_at", "expires_at", "payment_id", "session_id", "device_id", "workstation_zone_id", "guest_name", "tariff_id", "tariff_name", "duration_minutes", "tariff_quantity")
@@ -193,7 +194,7 @@ class GuestSessionAccessPayload(_message.Message):
     tariff_name: str
     duration_minutes: int
     tariff_quantity: int
-    def __init__(self, grant_id: _Optional[str] = ..., schema_version: _Optional[int] = ..., issued_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., expires_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., payment_id: _Optional[str] = ..., session_id: _Optional[str] = ..., device_id: _Optional[str] = ..., workstation_zone_id: _Optional[str] = ..., guest_name: _Optional[str] = ..., tariff_id: _Optional[str] = ..., tariff_name: _Optional[str] = ..., duration_minutes: _Optional[int] = ..., tariff_quantity: _Optional[int] = ...) -> None: ...
+    def __init__(self, grant_id: str | None = ..., schema_version: int | None = ..., issued_at: datetime.datetime | _timestamp_pb2.Timestamp | _Mapping | None = ..., expires_at: datetime.datetime | _timestamp_pb2.Timestamp | _Mapping | None = ..., payment_id: str | None = ..., session_id: str | None = ..., device_id: str | None = ..., workstation_zone_id: str | None = ..., guest_name: str | None = ..., tariff_id: str | None = ..., tariff_name: str | None = ..., duration_minutes: int | None = ..., tariff_quantity: int | None = ...) -> None: ...
 
 class SignedGuestSessionAccess(_message.Message):
     __slots__ = ("payload", "signing_key_id", "signature")
@@ -203,4 +204,4 @@ class SignedGuestSessionAccess(_message.Message):
     payload: GuestSessionAccessPayload
     signing_key_id: str
     signature: bytes
-    def __init__(self, payload: _Optional[_Union[GuestSessionAccessPayload, _Mapping]] = ..., signing_key_id: _Optional[str] = ..., signature: _Optional[bytes] = ...) -> None: ...
+    def __init__(self, payload: GuestSessionAccessPayload | _Mapping | None = ..., signing_key_id: str | None = ..., signature: bytes | None = ...) -> None: ...

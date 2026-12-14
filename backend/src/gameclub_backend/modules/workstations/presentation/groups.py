@@ -1,13 +1,19 @@
 import typing
+import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field
 
 from gameclub_backend.modules.auth.domain import Principal
-from gameclub_backend.modules.workstations.application.groups import WorkstationGroupService
+from gameclub_backend.modules.workstations.application.groups import (
+    MAX_WALLPAPER_BYTES,
+    WALLPAPER_FORMATS,
+    WorkstationGroupService,
+)
 from gameclub_backend.modules.workstations.domain import (
     LockdownDeploymentMode,
     LockdownPolicy,
+    Wallpaper,
     WorkstationGroup,
 )
 from gameclub_backend.presentation.http.auth import require_permissions
@@ -89,6 +95,16 @@ class LockdownPolicyResponse(BaseModel):
         )
 
 
+class WallpaperResponse(BaseModel):
+    id: uuid.UUID
+    sha256: str
+    media_type: str
+
+    @classmethod
+    def from_domain(cls, wallpaper: Wallpaper) -> "WallpaperResponse":
+        return cls(id=wallpaper.id, sha256=wallpaper.sha256, media_type=wallpaper.media_type)
+
+
 class WorkstationGroupResponse(BaseModel):
     id: str
     name: str
@@ -96,6 +112,7 @@ class WorkstationGroupResponse(BaseModel):
     per_minute_price_cents: int
     updated_at: str | None
     lockdown_policy: LockdownPolicyResponse
+    wallpaper: WallpaperResponse | None
 
     @classmethod
     def from_domain(cls, group: WorkstationGroup) -> "WorkstationGroupResponse":
@@ -106,6 +123,7 @@ class WorkstationGroupResponse(BaseModel):
             per_minute_price_cents=group.per_minute_price_cents,
             updated_at=group.updated_at.isoformat() if group.updated_at else None,
             lockdown_policy=LockdownPolicyResponse.from_domain(group.lockdown_policy),
+            wallpaper=WallpaperResponse.from_domain(group.wallpaper) if group.wallpaper else None,
         )
 
 
@@ -195,5 +213,37 @@ def create_router(service: WorkstationGroupService) -> APIRouter:
     ) -> None:
         del principal
         await service.set_manager_password(group_id, body.password)
+
+    @router.put("/{group_id}/wallpaper", response_model=WallpaperResponse)
+    async def upload_wallpaper(
+        group_id: str, request: Request, principal: Operator
+    ) -> WallpaperResponse:
+        service.require_wallpaper_manager(principal)
+        media_type = request.headers.get("content-type", "").partition(";")[0].strip().lower()
+        if media_type not in WALLPAPER_FORMATS:
+            raise HTTPException(415, "Wallpapers must be JPEG or PNG")
+        content = bytearray()
+        async for chunk in request.stream():
+            if len(content) + len(chunk) > MAX_WALLPAPER_BYTES:
+                raise HTTPException(413, "Wallpaper is larger than 1 MiB")
+            content.extend(chunk)
+        wallpaper = await service.set_wallpaper(principal, group_id, bytes(content), media_type)
+        assert wallpaper is not None
+        return WallpaperResponse.from_domain(wallpaper)
+
+    @router.get("/{group_id}/wallpaper/{wallpaper_id}", response_class=Response)
+    async def preview_wallpaper(
+        group_id: str, wallpaper_id: uuid.UUID, principal: Operator
+    ) -> Response:
+        wallpaper, content = await service.preview_wallpaper(principal, group_id, wallpaper_id)
+        return Response(
+            content,
+            media_type=wallpaper.media_type,
+            headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+        )
+
+    @router.delete("/{group_id}/wallpaper", status_code=status.HTTP_204_NO_CONTENT)
+    async def clear_wallpaper(group_id: str, principal: Operator) -> None:
+        await service.set_wallpaper(principal, group_id, None)
 
     return router

@@ -220,7 +220,26 @@ public sealed partial class V2GrpcBackendClient :
                 rule.PlaySound,
                 rule.Sound,
                 string.IsNullOrEmpty(rule.CustomSoundPath) ? null : rule.CustomSoundPath,
-                rule.ShowSystemNotification)).ToArray());
+                rule.ShowSystemNotification)).ToArray(),
+            Wallpaper: response.Wallpaper?.AssignmentCase switch
+            {
+                DevicesV2.DeviceWallpaperState.AssignmentOneofCase.Assigned =>
+                    new(response.Wallpaper.Assigned.Id, response.Wallpaper.Assigned.Sha256),
+                DevicesV2.DeviceWallpaperState.AssignmentOneofCase.Unassigned =>
+                    WorkstationWallpaperSnapshot.Unassigned,
+                _ => null,
+            });
+    }
+
+    public async Task<(string MediaType, ReadOnlyMemory<byte> Content)> DownloadWallpaperAsync(
+        string deviceId, string wallpaperId, CancellationToken cancellationToken)
+    {
+        var response = await _deviceControlClient.DownloadWallpaperAsync(
+            new DevicesV2.DeviceWallpaperRequest { DeviceId = deviceId, WallpaperId = wallpaperId },
+            headers: await CreateDeviceMetadataAsync(cancellationToken),
+            deadline: DateTime.UtcNow.AddSeconds(5),
+            cancellationToken: cancellationToken);
+        return (response.MediaType, response.Content.Memory);
     }
 
     public Task<EntryDecisionSnapshot> CheckEntryAsync(string workstationId, string? clientId, string? guestId, string deviceId, CancellationToken cancellationToken = default) => Unsupported<EntryDecisionSnapshot>();
