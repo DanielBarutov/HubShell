@@ -202,6 +202,7 @@
                                             Name="PortalLoginButton" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" FontSize="22" MinHeight="54"
                                             Classes="access-primary"
                                             Click="LoginPortal"
+                                            IsDefault="True"
                                             IsEnabled="{Binding CanLoginPortal}"
                                             Margin="0,8,0,0"
                                         ><TextBlock

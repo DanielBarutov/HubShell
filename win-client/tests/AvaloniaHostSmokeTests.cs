@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Styling;
@@ -85,6 +86,45 @@ public sealed class AvaloniaHostSmokeTests
         Assert.IsType<MainViewModel>(window.DataContext);
         Assert.True(((MainViewModel)window.DataContext!).IsAccessGateVisible);
         Assert.Equal(390, window.MinWidth);
+    }
+
+    [Fact]
+    public void EnterInLoginPasswordUsesTheEnabledLoginButton()
+    {
+        EnsureAvaloniaInitialized();
+        var host = new CountingHost((MainViewModel)new MainWindow().DataContext!);
+        var window = new MainWindow(host);
+        window.Show();
+        try
+        {
+            var identifier = window.FindControl<TextBox>("PortalIdentifierBox")!;
+            var password = window.FindControl<TextBox>("PortalPasswordBox")!;
+            var login = window.FindControl<Button>("PortalLoginButton")!;
+            var clicks = 0;
+            login.Click += (_, _) => clicks++;
+
+            identifier.Text = "player";
+            password.Text = "123";
+            global::Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Assert.True(password.Focus());
+            window.KeyPressQwerty(PhysicalKey.Enter, RawInputModifiers.None);
+            Assert.Equal(0, clicks);
+
+            password.Text = "1234";
+            global::Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.KeyPressQwerty(PhysicalKey.Enter, RawInputModifiers.None);
+            Assert.Equal(1, clicks);
+
+            host.ViewModel.ShowPortalRegistration();
+            global::Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Assert.True(window.FindControl<TextBox>("PortalRegistrationPasswordBox")!.Focus());
+            window.KeyPressQwerty(PhysicalKey.Enter, RawInputModifiers.None);
+            Assert.Equal(1, clicks);
+        }
+        finally
+        {
+            window.Hide();
+        }
     }
 
     [Fact]
