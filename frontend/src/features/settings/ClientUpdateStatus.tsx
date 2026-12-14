@@ -19,6 +19,7 @@ const statuses: Record<ClientUpdateDeviceStatus, string> = {
   installing: "Замена файла", verifying: "Проверка запуска",
   awaiting_agent: "Ожидаем службу обновления", disabled: "Отключён оператором",
 };
+const releaseFreshnessMs = 30_000;
 
 export function ClientUpdateStatus({ api, pcs }: { api: GameClubApi; pcs: Workstation[] }) {
   const [data, setData] = useState<BackendClientUpdateStatus | null>(null);
@@ -80,6 +81,14 @@ export function ClientUpdateStatus({ api, pcs }: { api: GameClubApi; pcs: Workst
 
   const delivery = data?.deployment;
   const independent = delivery?.mode === "independent";
+  const observedAt = Date.parse(delivery?.observed_at ?? "");
+  const devices = delivery?.devices.map((device) => {
+    const age = observedAt - Date.parse(device.received_at ?? "");
+    const fresh = age >= 0 && age <= releaseFreshnessMs;
+    return { ...device, fresh, pc: pcs.find((pc) => pc.id === device.workstation_id) };
+  }) ?? [];
+  const currentCount = devices.filter((device) => device.fresh && device.running_release_id === delivery?.release_id).length;
+  const legacyDevices = independent ? devices.filter((device) => device.deployment_id) : devices;
   return <section className="card card-border mb-4 border-primary/15 bg-base-100/70" aria-label="Обновления клиентов">
     <div className="card-body gap-4 p-4 sm:p-5">
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
@@ -94,44 +103,70 @@ export function ClientUpdateStatus({ api, pcs }: { api: GameClubApi; pcs: Workst
       {retryError && <p role="alert" className="alert alert-error alert-soft text-sm">{retryError}</p>}
       {!loading && data && !delivery && <p className="text-sm text-base-content/65">Доставок ещё не было.</p>}
       {!loading && delivery && <>
+        {independent && <>
+          <div>
+            <p className="break-all font-medium">{delivery.release_id}</p>
+            <p className="text-xs text-base-content/60">Состояние на {new Date(delivery.observed_at).toLocaleString("ru-RU")}</p>
+          </div>
+          {delivery.total > 0 ? <>
+            <p className="text-sm"><strong>{currentCount}/{delivery.total} ПК</strong> на текущей версии</p>
+            <div className="overflow-x-auto">
+              <table className="table table-sm">
+                <caption className="sr-only">Фактические версии клиентов</caption>
+                <thead><tr><th>ПК</th><th>Версия клиента</th><th>Состояние</th><th>Последняя проверка</th><th>Последний ответ</th></tr></thead>
+                <tbody>{devices.map((device) => <tr key={device.device_id}>
+                  <th>{device.pc?.name ?? device.device_id}</th>
+                  <td className="max-w-64 break-all">{device.running_release_id ?? "—"}</td>
+                  <td>{!device.fresh ? "Нет свежего ответа"
+                    : !device.running_release_id ? "Версия неизвестна"
+                    : device.running_release_id === delivery.release_id ? "На текущей версии" : "Другая версия"}
+                    {device.status === "disabled" && <p className="text-xs text-base-content/60">Отключён оператором</p>}</td>
+                  <td>{device.pc?.clientUpdateResult ?? "—"}</td>
+                  <td>{device.received_at ? <time dateTime={device.received_at}>{new Date(device.received_at).toLocaleTimeString("ru-RU")}</time> : "—"}</td>
+                </tr>)}</tbody>
+              </table>
+            </div>
+          </> : <p className="text-sm text-base-content/65">Управляемых ПК пока нет.</p>}
+        </>}
+        {!independent && <>
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div><p className="break-all font-medium">{delivery.release_id}</p>
             <p className="text-xs text-base-content/60">Начато {new Date(delivery.created_at).toLocaleString("ru-RU")}</p></div>
           <span className={`badge badge-soft ${delivery.phase === "failed" ? "badge-error" : delivery.phase === "completed" ? "badge-success" : "badge-info"}`}>
-            {independent && delivery.phase === "failed" ? "Есть ошибки на ПК"
-              : independent && delivery.phase === "completed" ? "Все ПК обновлены" : phases[delivery.phase]}
+            {phases[delivery.phase]}
           </span>
         </div>
         {delivery.total > 0 ? <p className="text-sm">Подтверждено обновление: <strong>{delivery.confirmed}/{delivery.total} ПК</strong></p>
           : <p className="text-sm text-base-content/65">Управляемых ПК пока нет.</p>}
         <p className="text-xs text-base-content/60">Состояние на {new Date(delivery.observed_at).toLocaleString("ru-RU")}</p>
-        {independent ? <p className="text-sm text-base-content/65">ПК обновляются независимо: занятые — после сеанса, выключенные — при включении.
-          {delivery.phase === "failed" && <span className="block text-error">Ошибка удерживает только соответствующий ПК.</span>}</p>
-          : delivery.phase === "failed" ? <p className="text-sm text-error">Парк остаётся закрытым до устранения ошибки.</p>
+        {delivery.phase === "failed" ? <p className="text-sm text-error">Парк остаётся закрытым до устранения ошибки.</p>
           : delivery.phase === "polling" ? <p className="text-sm text-base-content/65">Занятый или недоступный ПК задерживает обновление всего парка.</p>
           : delivery.phase !== "completed" && <p className="text-sm text-base-content/65">Новые сеансы заблокированы на время обновления.</p>}
-        {delivery.total > 0 && <div className="overflow-x-auto">
+        </>}
+        {legacyDevices.length > 0 && <details className="collapse collapse-arrow" open={!independent}>
+          <summary className="collapse-title text-sm font-medium">{independent ? "Серверные задания обновления" : "Устройства доставки"} ({legacyDevices.length})</summary>
+          <div className="collapse-content overflow-x-auto">
           <table className="table table-sm">
             <caption className="sr-only">Состояние обновления каждого ПК</caption>
             <thead><tr><th>ПК</th><th>Версия клиента</th><th>Состояние</th><th>Последний ответ</th></tr></thead>
-            <tbody>{delivery.devices.map((device) => <tr key={device.device_id}>
-              <th>{pcs.find((pc) => pc.id === device.workstation_id)?.name ?? device.device_id}</th>
-              <td className="max-w-64 break-all">{independent ? <>
-                <span>{device.running_release_id ?? "—"}</span>
-                <p className="text-xs text-base-content/60">К установке: {device.assigned_release_id ?? delivery.release_id}</p>
-              </> : <span>{device.old_release_id ?? "—"} → {device.running_release_id ?? "—"}</span>}</td>
+            <tbody>{legacyDevices.map((device) => <tr key={device.device_id}>
+              <th>{device.pc?.name ?? device.device_id}</th>
+              <td className="max-w-64 break-all">{independent
+                ? <span>Назначено: {device.assigned_release_id ?? delivery.release_id}</span>
+                : <span>{device.old_release_id ?? "—"} → {device.running_release_id ?? "—"}</span>}</td>
               <td><span>{statuses[device.status] ?? "Неизвестно"}</span>
                 {device.error_code && <p className="text-xs text-error">Код: {device.error_code}</p>}
                 {independent && device.deployment_id && (device.status === "failed" || device.status === "rolled_back") &&
                   <button type="button" className="btn btn-xs btn-outline mt-2" disabled={retrying !== null}
                     onClick={() => void retryCurrent(device.deployment_id!, device.round_id)}
-                    aria-label={`Повторить обновление на ${pcs.find((pc) => pc.id === device.workstation_id)?.name ?? device.device_id}`}>
+                  aria-label={`Повторить обновление на ${device.pc?.name ?? device.device_id}`}>
                     {retrying === device.deployment_id ? "Отправляем…" : "Повторить с текущей версией"}
                   </button>}</td>
               <td>{device.received_at ? <time dateTime={device.received_at}>{new Date(device.received_at).toLocaleTimeString("ru-RU")}</time> : "—"}</td>
             </tr>)}</tbody>
           </table>
-        </div>}
+          </div>
+        </details>}
       </>}
     </div>
   </section>;

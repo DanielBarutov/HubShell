@@ -98,27 +98,35 @@ describe("Статус доставки клиентов", () => {
   it("в независимом режиме ошибка одного ПК не закрывает весь парк", async () => {
     const { api } = setup({ deployment: { ...delivery, mode: "independent", phase: "failed", devices: [
       { ...delivery.devices[0], assigned_release_id: "v2.4.0" },
-      { ...delivery.devices[1], status: "rolled_back", assigned_release_id: "v-previous-job", error_code: "startup_failed" },
+      { ...delivery.devices[1], deployment_id: "job-2", status: "rolled_back", assigned_release_id: "v-previous-job", error_code: "startup_failed" },
     ] } });
     render(<ClientUpdateStatus api={api} pcs={[]} />);
-    expect(await screen.findByText("Есть ошибки на ПК")).toBeInTheDocument();
-    expect(screen.getByText("Ошибка удерживает только соответствующий ПК.")).toBeInTheDocument();
-    expect(screen.getByText("К установке: v-previous-job")).toBeInTheDocument();
-    expect(screen.getByText("1/2 ПК")).toBeInTheDocument();
+    expect(await screen.findByText("1/2 ПК")).toBeInTheDocument();
+    const jobs = screen.getByText("Серверные задания обновления (1)");
+    expect(jobs.closest("details")).not.toHaveAttribute("open");
+    fireEvent.click(jobs);
+    expect(screen.getByText("Назначено: v-previous-job")).toBeVisible();
+    expect(screen.getByText("Код: startup_failed")).toBeVisible();
     expect(screen.queryByText("Парк остаётся закрытым до устранения ошибки.")).not.toBeInTheDocument();
     expect(screen.queryByText(/задерживает обновление всего парка/)).not.toBeInTheDocument();
   });
 
-  it("показывает ожидание службы и отключённый ПК отдельными состояниями", async () => {
+  it.each([
+    ["2026-10-19T10:00:30Z", "2/2 ПК", false],
+    ["2026-10-19T10:00:29Z", "1/2 ПК", true],
+  ])("считает фактические версии при старых заданиях: ответ %s → %s", async (receivedAt, count, stale) => {
     const { api } = setup({ deployment: { ...delivery, mode: "independent", confirmed: 0, phase: "polling", devices: [
-      { ...delivery.devices[0], status: "awaiting_agent" },
-      { ...delivery.devices[1], status: "disabled" },
+      { ...delivery.devices[0], status: "awaiting_agent", assigned_release_id: "v-old" },
+      { ...delivery.devices[1], status: "disabled", running_release_id: "v2.4.0", received_at: receivedAt },
     ] } });
-    render(<ClientUpdateStatus api={api} pcs={[]} />);
-    expect(await screen.findByText("Ожидаем службу обновления")).toBeInTheDocument();
+    render(<ClientUpdateStatus api={api} pcs={[
+      { id: "pc-1", name: "PC 01", group: "Зал", status: "online", clientUpdateResult: "Обновление установлено" },
+    ]} />);
+    expect(await screen.findByText(count)).toBeInTheDocument();
+    expect(screen.getByText("Обновление установлено")).toBeInTheDocument();
+    expect(Boolean(screen.queryByText("Нет свежего ответа"))).toBe(stale);
     expect(screen.getByText("Отключён оператором")).toBeInTheDocument();
-    expect(screen.getByText(/ПК обновляются независимо/)).toBeInTheDocument();
-    expect(screen.queryByText("Все ПК обновлены")).not.toBeInTheDocument();
+    expect(screen.queryByText("Ожидаем службу обновления")).not.toBeInTheDocument();
   });
 
   it("пустой парк с назначенным выпуском не показывает успех 0/0", async () => {
@@ -140,6 +148,7 @@ describe("Статус доставки клиентов", () => {
     const retry = vi.spyOn(api, "retryClientUpdateCurrent")
       .mockRejectedValueOnce(new Error("Ответ потерян")).mockResolvedValueOnce(undefined);
     render(<ClientUpdateStatus api={api} pcs={[]} />);
+    fireEvent.click(await screen.findByText("Серверные задания обновления (1)"));
     const button = await screen.findByRole("button", { name: "Повторить обновление на device-2" });
     fireEvent.click(button);
     expect(await screen.findByRole("alert")).toHaveTextContent("Ответ потерян");
@@ -165,6 +174,7 @@ describe("Статус доставки клиентов", () => {
       return new Promise((_, reject) => signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError"))));
     });
     const view = render(<ClientUpdateStatus api={api} pcs={[]} />);
+    fireEvent.click(await screen.findByText("Серверные задания обновления (1)"));
     fireEvent.click(await screen.findByRole("button", { name: "Повторить обновление на device-2" }));
     expect(screen.getByRole("button", { name: "Повторить обновление на device-2" })).toBeDisabled();
     view.unmount();
@@ -180,12 +190,14 @@ describe("Статус доставки клиентов", () => {
     const retry = vi.spyOn(api, "retryClientUpdateCurrent")
       .mockRejectedValueOnce(new Error("Ответ потерян")).mockResolvedValueOnce(undefined);
     render(<ClientUpdateStatus api={api} pcs={[]} />);
+    fireEvent.click(await screen.findByText("Серверные задания обновления (1)"));
     fireEvent.click(await screen.findByRole("button", { name: "Повторить обновление на device-2" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Ответ потерян");
     read.mockResolvedValue({ deployment: { ...failed, devices: [
       { ...failed.devices[0], round_id: "round-2", error_code: "next_attempt_failed" },
     ] } });
     fireEvent.click(screen.getByRole("button", { name: "Обновить статус доставки" }));
+    fireEvent.click(await screen.findByText("Серверные задания обновления (1)"));
     expect(await screen.findByText("Код: next_attempt_failed")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Повторить обновление на device-2" }));
     await act(async () => {});
