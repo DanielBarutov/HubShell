@@ -79,6 +79,8 @@ fullscreen/window placement и kiosk policy.
 ## Критерии готовности этапа
 
 - Avalonia uses the same Core contracts and portable transport without a second UI path;
+- Headless input test covers Enter in the login form, the disabled login button,
+  and Enter in the separate registration form.
   no copied business state or duplicate client implementation.
 - Linux opens the dark access-gate and exercises safe UI state transitions
   without Windows P/Invoke or production secrets.
