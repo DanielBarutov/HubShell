@@ -102,6 +102,29 @@ public sealed class V2WallpaperTransportTests
         Assert.Equal(StatusCode.ResourceExhausted, error.StatusCode);
     }
 
+    [Fact]
+    public async Task HeartbeatReadsCustomAccentAndMissingFieldWithoutRetainingOldColor()
+    {
+        // Клиент читает акцент из V2, а ответ без поля возвращает настройки темы без старого цвета.
+        await using var app = CreateLoopbackServer();
+        app.MapPost($"{Service}/Heartbeat", async (HttpContext context) =>
+        {
+            var request = await ReadGrpcRequestAsync(context, DeviceHeartbeatRequest.Parser);
+            var response = new DeviceHeartbeatResponse { DeviceId = request.DeviceId, Theme = "vip" };
+            if (request.ClientVersion == "with-accent")
+                response.AccentColor = "#F80A11";
+            await WriteGrpcResponseAsync(context, response);
+        });
+        await app.StartAsync();
+        await using var client = new V2GrpcBackendClient(new Uri(Assert.Single(app.Urls)), new TestTokenProvider());
+
+        var customized = await client.SendHeartbeatAsync(Device, "with-accent", []);
+        Assert.Equal("#F80A11", customized.AccentColor);
+        var legacy = await client.SendHeartbeatAsync(Device, "legacy-response", []);
+        Assert.Equal("vip", legacy.Theme);
+        Assert.Empty(legacy.AccentColor);
+    }
+
     private static WebApplication CreateLoopbackServer()
     {
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions

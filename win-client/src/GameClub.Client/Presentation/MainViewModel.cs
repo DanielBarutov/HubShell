@@ -193,18 +193,13 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         && _portalSnapshot is null
         && !_portalPasswordResetRequired
         && !IsGuestWidgetVisible;
-    public bool IsUserLoginVisible => IsAccessLocked
+    public bool IsPortalAccessVisible => IsAccessLocked
         && !_isV2TransferPending
         && _lockdownPolicy.UserSelfLoginEnabled
         && !IsWaitingForAssignment
-        && !_isManagerLoginRequested
-        && !_isPortalRegistrationRequested;
-    public bool IsPortalRegistrationVisible => IsAccessLocked
-        && !_isV2TransferPending
-        && _lockdownPolicy.UserSelfLoginEnabled
-        && !IsWaitingForAssignment
-        && !_isManagerLoginRequested
-        && _isPortalRegistrationRequested;
+        && !_isManagerLoginRequested;
+    public bool IsUserLoginVisible => IsPortalAccessVisible && !_isPortalRegistrationRequested;
+    public bool IsPortalRegistrationVisible => IsPortalAccessVisible && _isPortalRegistrationRequested;
     public bool IsManagerLoginVisible => IsAccessLocked && _isManagerLoginRequested;
     public bool IsMaintenanceVisible => IsMaintenanceMode;
     public bool IsManagerEntryVisible => IsAccessLocked
@@ -673,20 +668,26 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         }
     }
 
-    public void ApplyTheme(string themeKey)
+    public string AccentColor { get; private set; } = "";
+
+    public void ApplyTheme(string themeKey, string accentColor = "")
     {
-        ThemeName = themeKey switch
+        var accentChanged = AccentColor != accentColor;
+        AccentColor = accentColor;
+        if (!string.IsNullOrWhiteSpace(themeKey))
         {
-            "vip" => "VIP-зона",
-            "standard" => "Обычный зал",
-            "neon" => "Неон",
-            "minimal" => "Минимал",
-            "VIP-зона" => "VIP-зона",
-            "Обычный зал" => "Обычный зал",
-            "Неон" => "Неон",
-            "Минимал" => "Минимал",
-            _ => "Обычный зал",
-        };
+            ThemeName = themeKey switch
+            {
+                "vip" or "VIP-зона" => "VIP-зона",
+                "neon" or "Неон" => "Неон",
+                "minimal" or "Минимал" => "Минимал",
+                _ => "Обычный зал",
+            };
+        }
+        if (accentChanged)
+        {
+            OnPropertyChanged(nameof(AccentColor));
+        }
     }
 
     public void ApplyManagerPasswordVerifier(string verifier) =>
@@ -700,7 +701,9 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
             LockClient("Доступ к клиенту отключён политикой зоны");
         }
         OnPropertyChanged(nameof(LockdownPolicy));
+        OnPropertyChanged(nameof(IsPortalAccessVisible));
         OnPropertyChanged(nameof(IsUserLoginVisible));
+        OnPropertyChanged(nameof(IsPortalRegistrationVisible));
         OnPropertyChanged(nameof(AccessTitle));
         OnPropertyChanged(nameof(AccessSubtitle));
     }
@@ -741,6 +744,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         OnPropertyChanged(nameof(CanOpenTransfer));
         OnPropertyChanged(nameof(ConnectionColor));
         OnPropertyChanged(nameof(IsWaitingForAssignment));
+        OnPropertyChanged(nameof(IsPortalAccessVisible));
         OnPropertyChanged(nameof(IsUserLoginVisible));
         OnPropertyChanged(nameof(IsPortalRegistrationVisible));
         OnPropertyChanged(nameof(IsManagerEntryVisible));
@@ -2297,7 +2301,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
     }
 
     public Task RunWorkstationHeartbeatLoopAsync(
-        Action<string>? onThemeReceived = null,
+        Action<string, string>? onThemeReceived = null,
         Action<string>? onWorkstationNameReceived = null,
         Action<string>? onManagerPasswordVerifierReceived = null,
         Action<WorkstationLockdownPolicySnapshot>? onLockdownPolicyReceived = null,
@@ -2351,6 +2355,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         OnPropertyChanged(nameof(IsOnline));
         OnPropertyChanged(nameof(CanOpenTransfer));
         OnPropertyChanged(nameof(ConnectionColor));
+        OnPropertyChanged(nameof(IsPortalAccessVisible));
         OnPropertyChanged(nameof(IsUserLoginVisible));
         OnPropertyChanged(nameof(IsPortalRegistrationVisible));
         OnPropertyChanged(nameof(IsManagerEntryVisible));
@@ -2820,6 +2825,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         OnPropertyChanged(nameof(CanStartV2Transfer));
         OnPropertyChanged(nameof(CanOpenTransfer));
         OnPropertyChanged(nameof(IsSecuredContentVisible));
+        OnPropertyChanged(nameof(IsPortalAccessVisible));
         OnPropertyChanged(nameof(IsUserLoginVisible));
         OnPropertyChanged(nameof(IsPortalRegistrationVisible));
         OnPropertyChanged(nameof(IsPortalContentVisible));

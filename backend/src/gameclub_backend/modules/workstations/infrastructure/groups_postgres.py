@@ -98,6 +98,7 @@ class WorkstationGroupModel(WorkstationGroupBase):
     id: Mapped[str] = mapped_column(String(128), primary_key=True)
     name: Mapped[str] = mapped_column(String(128))
     theme: Mapped[str] = mapped_column(String(32))
+    accent_color: Mapped[str | None] = mapped_column(String(7))
     per_minute_price_cents: Mapped[int] = mapped_column(BigInteger, default=0)
     updated_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True))
     manager_password_verifier: Mapped[str | None] = mapped_column(String(4096), nullable=True)
@@ -112,6 +113,7 @@ class WorkstationGroupModel(WorkstationGroupBase):
             id=self.id,
             name=self.name,
             theme=self.theme,
+            accent_color=self.accent_color,
             per_minute_price_cents=self.per_minute_price_cents,
             updated_at=self.updated_at,
             manager_password_verifier=self.manager_password_verifier,
@@ -129,6 +131,7 @@ class WorkstationGroupModel(WorkstationGroupBase):
             id=group.id,
             name=group.name,
             theme=group.theme,
+            accent_color=group.accent_color,
             per_minute_price_cents=group.per_minute_price_cents,
             updated_at=group.updated_at or datetime.datetime.now(datetime.UTC),
             manager_password_verifier=group.manager_password_verifier,
@@ -152,7 +155,9 @@ class PostgresWorkstationGroupRepository:
             )
             return [model.to_domain() for model in result]
 
-    async def save(self, group: WorkstationGroup) -> WorkstationGroup:
+    async def save(
+        self, group: WorkstationGroup, *, update_accent_color: bool = True
+    ) -> WorkstationGroup:
         async with open_session(self._engine_provider) as session:
             model = await session.get(WorkstationGroupModel, group.id)
             if model is None:
@@ -161,6 +166,8 @@ class PostgresWorkstationGroupRepository:
             else:
                 model.name = group.name
                 model.theme = group.theme
+                if update_accent_color:
+                    model.accent_color = group.accent_color
                 model.per_minute_price_cents = group.per_minute_price_cents
                 model.updated_at = group.updated_at or datetime.datetime.now(datetime.UTC)
                 model.manager_password_verifier = group.manager_password_verifier

@@ -3,6 +3,7 @@ import dataclasses
 import datetime
 import hashlib
 import io
+import re
 import secrets
 import struct
 import uuid
@@ -86,6 +87,9 @@ class WorkstationGroupService:
         theme: str,
         lockdown_policy: LockdownPolicy | None = None,
         per_minute_price_cents: int | None = None,
+        *,
+        accent_color: str | None = None,
+        reset_accent_color: bool = False,
     ) -> WorkstationGroup:
         normalized_id = group_id.strip().lower()
         normalized_name = name.strip()
@@ -100,11 +104,16 @@ class WorkstationGroupService:
             raise ApplicationError(
                 ErrorCode.INVALID_ARGUMENT, "Per-minute price cannot be negative"
             )
+        if accent_color is not None and not re.fullmatch(r"#[0-9A-Fa-f]{6}", accent_color):
+            raise ApplicationError(ErrorCode.INVALID_ARGUMENT, "Accent color must be #RRGGBB")
         existing = await self._repository.get(normalized_id)
+        if accent_color is not None:
+            accent_color = accent_color.upper()
         group = WorkstationGroup(
             id=normalized_id,
             name=normalized_name,
             theme=normalized_theme,
+            accent_color=accent_color,
             per_minute_price_cents=(
                 per_minute_price_cents
                 if per_minute_price_cents is not None
@@ -119,7 +128,9 @@ class WorkstationGroupService:
                 else (existing.lockdown_policy if existing else LockdownPolicy())
             ),
         )
-        saved = await self._repository.save(group)
+        saved = await self._repository.save(
+            group, update_accent_color=accent_color is not None or reset_accent_color
+        )
         if self._zone_rate_synchronizer is not None:
             await self._zone_rate_synchronizer.sync_per_minute_tariff(
                 saved.id,
@@ -141,7 +152,8 @@ class WorkstationGroupService:
                 group,
                 lockdown_policy=lockdown_policy,
                 updated_at=self._clock.now(),
-            )
+            ),
+            update_accent_color=False,
         )
 
     async def set_manager_password(self, group_id: str, password: str) -> WorkstationGroup:
@@ -175,7 +187,8 @@ class WorkstationGroupService:
                 group,
                 manager_password_verifier=verifier,
                 updated_at=self._clock.now(),
-            )
+            ),
+            update_accent_color=False,
         )
 
     async def delete(self, group_id: str) -> None:

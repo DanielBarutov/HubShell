@@ -57,6 +57,7 @@ public partial class MainWindow : Window
         TransparencyBackgroundFallback = new SolidColorBrush(Color.Parse("#020D12"));
         DataContext = _clientHost.ViewModel;
         ViewModel.PropertyChanged += ViewModelPropertyChanged;
+        ApplyWorkstationTheme();
         Opened += MainWindowOpened;
         Closed += MainWindowClosed;
     }
@@ -122,17 +123,19 @@ public partial class MainWindow : Window
         await _clientHost.DisposeAsync();
     }
 
+    private void ApplyWorkstationTheme()
+    {
+        if (global::Avalonia.Application.Current is App application)
+        {
+            application.ApplyWorkstationTheme(ViewModel.ThemeName, ViewModel.AccentColor);
+        }
+    }
+
     private void ViewModelPropertyChanged(object? sender, PropertyChangedEventArgs args)
     {
-        if (args.PropertyName == nameof(MainViewModel.ThemeName))
+        if (args.PropertyName is nameof(MainViewModel.ThemeName) or nameof(MainViewModel.AccentColor))
         {
-            Dispatcher.UIThread.Post(() =>
-            {
-                if (global::Avalonia.Application.Current is App application)
-                {
-                    application.ApplyWorkstationTheme(ViewModel.ThemeName);
-                }
-            });
+            Dispatcher.UIThread.Post(ApplyWorkstationTheme);
         }
 
         if (args.PropertyName == nameof(MainViewModel.IsWidgetContentVisible)

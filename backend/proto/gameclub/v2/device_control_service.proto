@@ -59,6 +59,8 @@ message DeviceHeartbeatResponse {
   repeated TimeNotificationRule time_notification_rules = 10;
   // Absent on legacy servers; never remove local wallpaper based on absence.
   DeviceWallpaperState wallpaper = 11;
+  // Custom #RRGGBB; empty (including from legacy servers) uses the theme accent.
+  string accent_color = 12;
 }
 
 message DeviceWallpaperState {

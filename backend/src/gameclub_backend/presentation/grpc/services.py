@@ -835,6 +835,7 @@ class DeviceControlGrpcService(device_control_service_pb2_grpc.DeviceControlServ
             workstation_name=workstation.name,
             group_id=workstation.group_id or "",
             theme=workstation.theme,
+            accent_color=workstation.accent_color or "",
             manager_password_verifier=workstation.manager_password_verifier or "",
             reservation_starts_at=to_timestamp(reservation.starts_at) if reservation else None,
             reservation_ends_at=to_timestamp(reservation.ends_at) if reservation else None,

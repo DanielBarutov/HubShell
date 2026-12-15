@@ -236,7 +236,8 @@ public sealed partial class V2GrpcBackendClient :
                 DevicesV2.DeviceWallpaperState.AssignmentOneofCase.Unassigned =>
                     WorkstationWallpaperSnapshot.Unassigned,
                 _ => null,
-            });
+            },
+            AccentColor: response.AccentColor);
     }
 
     public async Task<(string MediaType, ReadOnlyMemory<byte> Content)> DownloadWallpaperAsync(

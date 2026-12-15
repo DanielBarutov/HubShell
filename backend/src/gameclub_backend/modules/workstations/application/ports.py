@@ -27,7 +27,9 @@ class WorkstationGroupRepository(typing.Protocol):
     async def list(self) -> list[WorkstationGroup]:
         """Return configured workstation groups."""
 
-    async def save(self, group: WorkstationGroup) -> WorkstationGroup:
+    async def save(
+        self, group: WorkstationGroup, *, update_accent_color: bool = True
+    ) -> WorkstationGroup:
         """Persist a workstation group."""
 
     async def delete(self, group_id: str) -> None:

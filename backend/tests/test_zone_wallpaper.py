@@ -140,7 +140,7 @@ async def test_wallpaper_upload_preview_and_clear_are_authorized_and_audited(api
 
 
 async def test_v2_wallpaper_download_follows_current_zone_and_installation(api_context) -> None:
-    """Проверяет смену обоев при переносе ПК, запрет старой загрузки и явный сброс."""
+    """Перенос меняет акцент и обои ПК; сброс акцента не затрагивает обои."""
     app, client, headers = api_context.application, api_context.client, api_context.headers
     workstations = app.state.workstations
     images = {"first": image_bytes(), "second": image_bytes(size=(12, 12))}
@@ -183,6 +183,7 @@ async def test_v2_wallpaper_download_follows_current_zone_and_installation(api_c
                 device_id=device_id, wallpaper_id=wallpaper_ids["first"]
             )
             assigned = await device.Heartbeat(heartbeat, metadata=auth)
+            assert assigned.accent_color == ""
             assert assigned.wallpaper.WhichOneof("assignment") == "assigned"
             assert assigned.wallpaper.assigned.id == wallpaper_ids["first"]
             assert assigned.wallpaper.assigned.sha256 == hashlib.sha256(images["first"]).hexdigest()
@@ -191,6 +192,22 @@ async def test_v2_wallpaper_download_follows_current_zone_and_installation(api_c
             image = await device.DownloadWallpaper(download, metadata=auth)
             assert image.media_type == "image/png"
             assert image.content == images["first"]
+            response = await client.put(
+                f"{GROUPS}/first",
+                headers=headers,
+                json={"name": "first", "theme": "standard", "accent_color": "#ff7a0b"},
+            )
+            response.raise_for_status()
+            custom = await device.Heartbeat(heartbeat, metadata=auth)
+            assert (custom.theme, custom.accent_color) == ("standard", "#FF7A0B")
+            assert custom.wallpaper == assigned.wallpaper
+            second_group = f"{GROUPS}/second"
+            body = {"name": "second", "theme": "vip"}
+            response = await client.put(
+                second_group, headers=headers, json={**body, "accent_color": "#f80a11"}
+            )
+            response.raise_for_status()
+            assert pb.DeviceHeartbeatResponse.FromString(b"").accent_color == ""
             wrong_token, _ = app.state.jwt_service.issue_access_token(
                 Principal(
                     device_id,
@@ -205,8 +222,18 @@ async def test_v2_wallpaper_download_follows_current_zone_and_installation(api_c
                     download, metadata=(("authorization", f"Bearer {wrong_token}"),)
                 )
             assert denied.value.code() is grpc.StatusCode.PERMISSION_DENIED
-            await workstations.update(pc.id, "PC", "second", None, mac_address=mac)
+            response = await client.put(
+                f"/api/v1/workstations/{pc.id}",
+                headers=headers,
+                json={"name": "PC", "group_id": "second", "mac_address": mac},
+            )
+            response.raise_for_status()
             transferred = await device.Heartbeat(heartbeat, metadata=auth)
+            assert (transferred.group_id, transferred.theme, transferred.accent_color) == (
+                "second",
+                "vip",
+                "#F80A11",
+            )
             assert transferred.wallpaper.WhichOneof("assignment") == "assigned"
             assert transferred.wallpaper.assigned.id == wallpaper_ids["second"]
             second_image = images["second"]
@@ -217,6 +244,13 @@ async def test_v2_wallpaper_download_follows_current_zone_and_installation(api_c
             download.wallpaper_id = wallpaper_ids["second"]
             image = await device.DownloadWallpaper(download, metadata=auth)
             assert image.content == second_image
+            response = await client.put(
+                second_group, headers=headers, json={**body, "accent_color": None}
+            )
+            response.raise_for_status()
+            reset = await device.Heartbeat(heartbeat, metadata=auth)
+            assert (reset.theme, reset.accent_color) == ("vip", "")
+            assert reset.wallpaper == transferred.wallpaper
 
             response = await client.delete(f"{GROUPS}/second/wallpaper", headers=headers)
             assert response.status_code == 204
@@ -282,8 +316,13 @@ async def paused_heartbeat(workstation_repositories, monkeypatch):
     operator = WorkstationService(repository, groups=groups)
     device_service = WorkstationService(repository, clock=HeartbeatClock(), groups=groups)
     wallpapers = {}
-    for zone, size, number in (("zone-a", (10, 10), 1), ("zone-b", (12, 12), 2)):
-        await groups.save(WorkstationGroup(id=zone, name=zone, updated_at=HEARTBEAT_TIME))
+    for zone, size, number, accent in (
+        ("zone-a", (10, 10), 1, "#FF7A0B"),
+        ("zone-b", (12, 12), 2, "#F80A11"),
+    ):
+        await groups.save(
+            WorkstationGroup(id=zone, name=zone, updated_at=HEARTBEAT_TIME, accent_color=accent)
+        )
         content = image_bytes(size=size)
         wallpaper = Wallpaper(
             uuid.UUID(int=number), hashlib.sha256(content).hexdigest(), "image/png"
@@ -353,7 +392,7 @@ async def test_v2_heartbeat_keeps_committed_zone_and_name_and_returns_new_wallpa
 ) -> None:
     """
     Пока heartbeat ждёт со старой зоной, оператор переносит и переименовывает ПК.
-    Heartbeat сохраняет правку и обновляет телеметрию, а в ответе отдаёт обои новой зоны.
+    Heartbeat сохраняет правку, обновляет телеметрию и отдаёт акцент и обои новой зоны.
     """
     operator, pc, expected_wallpaper, call, resume = paused_heartbeat
     await asyncio.wait_for(
@@ -371,6 +410,7 @@ async def test_v2_heartbeat_keeps_committed_zone_and_name_and_returns_new_wallpa
     assert current.client_version == "2.0"
     assert current.capabilities == ("new-feature",)
     assert (reply.group_id, reply.workstation_name) == ("zone-b", "Renamed PC")
+    assert reply.accent_color == "#F80A11"
     assert reply.wallpaper.WhichOneof("assignment") == "assigned"
     assert reply.wallpaper.assigned.id == str(expected_wallpaper.id)
     assert reply.wallpaper.assigned.sha256 == expected_wallpaper.sha256

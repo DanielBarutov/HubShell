@@ -11,7 +11,8 @@ public sealed record WorkstationHeartbeatSnapshot(
     DateTimeOffset? ReservationStartsAt = null,
     DateTimeOffset? ReservationEndsAt = null,
     IReadOnlyList<TimeNotificationSnapshot>? TimeNotificationRules = null,
-    WorkstationWallpaperSnapshot? Wallpaper = null);
+    WorkstationWallpaperSnapshot? Wallpaper = null,
+    string AccentColor = "");
 
 public sealed record WorkstationWallpaperSnapshot(string Id, string Sha256, bool IsUnassigned = false)
 {

@@ -349,6 +349,7 @@ class WorkstationService:
         return dataclasses.replace(
             workstation,
             theme=group.theme if group else "standard",
+            accent_color=group.accent_color if group else None,
             manager_password_verifier=group.manager_password_verifier if group else None,
             lockdown_policy=group.lockdown_policy if group else workstation.lockdown_policy,
             wallpaper=group.wallpaper if group else None,
