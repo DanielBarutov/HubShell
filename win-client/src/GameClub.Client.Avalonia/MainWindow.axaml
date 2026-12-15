@@ -223,7 +223,7 @@
                   <TextBlock HorizontalAlignment="Center" FontSize="28" FontWeight="Bold" Foreground="{DynamicResource PrimaryTextBrush}">Создайте <Run Text="аккаунт" Foreground="{DynamicResource PortalAccentBrush}"/></TextBlock>
                   <TextBlock Text="Зарегистрируйтесь, чтобы начать играть" HorizontalAlignment="Center" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="15"/>
                 </StackPanel>
-                <Border Name="AccessFormCard" Padding="20" Background="#80081213" BorderThickness="1" CornerRadius="12">
+                <Border Name="AccessFormCard" Padding="20" Background="#80081213" BorderThickness="0" CornerRadius="12">
               <Grid RowDefinitions="*,Auto">
                 <StackPanel
                                         IsVisible="{Binding IsUserLoginVisible}"
@@ -249,7 +249,7 @@
                                             Watermark="+7 (9__) ___-__-__"
                                             TextChanged="PortalIdentifierChanged"
                                             MaxLength="64"
-                                            BorderThickness="1"
+                                            BorderThickness="0"
                                             CornerRadius="10"
                                         />
                   <TextBlock
@@ -262,7 +262,7 @@
                                             PasswordChar="●"
                                             TextChanged="PortalPasswordChanged"
                                             MaxLength="128"
-                                            BorderThickness="1"
+                                            BorderThickness="0"
                                             CornerRadius="10"
                                         />
                   <Button
