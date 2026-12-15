@@ -20,10 +20,7 @@ using GameClub.Client.Presentation;
 using GameClub.Client.Windows;
 using SkiaSharp;
 using Xunit;
-using ChangeResult = GameClub.Client.Windows.WindowsDesktopWallpaper.ChangeResult;
 using Icon = Avalonia.Controls.Shapes.Path;
-using Picture = GameClub.Client.Windows.WindowsDesktopWallpaper.Picture;
-using Position = GameClub.Client.Windows.WindowsDesktopWallpaper.Position;
 
 // Windows API не вызывается: нативный рабочий стол заменён тестовой заглушкой.
 #pragma warning disable CA1416
@@ -245,7 +242,7 @@ public sealed class AccessGateWallpaperTests
     [InlineData(false)]
     [InlineData(true)]
     public async Task VerifiedZoneImageStaysOnBothAccessFormsUntilExplicitResetEvenIfDesktopFails(
-        bool desktopCanBeCaptured)
+        bool desktopWriteFails)
     {
         // При сбое рабочего стола вход и регистрация показывают проверенную картинку зоны с затемнением 10%.
         // Обслуживание показывает только штатный фон; при выходе из него картинка зоны возвращается.
@@ -257,7 +254,7 @@ public sealed class AccessGateWallpaperTests
         {
             await session.Dispatch(async () =>
             {
-                await CheckWallpaperFlow(directory.FullName, desktopCanBeCaptured, timeout.Token);
+                await CheckWallpaperFlow(directory.FullName, desktopWriteFails, timeout.Token);
                 return true;
             }, timeout.Token);
         }
@@ -267,7 +264,7 @@ public sealed class AccessGateWallpaperTests
         }
     }
 
-    private static async Task CheckWallpaperFlow(string directory, bool desktopCanBeCaptured, CancellationToken token)
+    private static async Task CheckWallpaperFlow(string directory, bool desktopWriteFails, CancellationToken token)
     {
         var backend = DispatchProxy.Create<IOfflineTestBackend, NoNetwork>();
         var ledger = new V2LocalLedgerCoordinator(new JsonV2LocalLedgerStore(Path.Combine(directory, "ledger.json")));
@@ -277,9 +274,7 @@ public sealed class AccessGateWallpaperTests
             v2OfflineLogin: new V2OfflineLoginCoordinator(backend, ledger),
             v2MinuteRunner: new V2MinuteLedgerRunner(ledger), v2SignatureVerifier: credentials);
         var window = new MainWindow(new TestHost(viewModel));
-        var originalPath = Path.Combine(directory, "original.png");
-        File.WriteAllBytes(originalPath, ZoneImage);
-        var desktop = new UnavailableDesktop(desktopCanBeCaptured ? new Picture(originalPath, Position.Center) : null);
+        var desktop = new UnavailableDesktop(desktopWriteFails);
         var shown = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         var wallpaper = new WorkstationWallpaper(directory,
             (_, _, _) => Task.FromResult<(string, ReadOnlyMemory<byte>)>(("image/png", ZoneImage)),
@@ -311,7 +306,7 @@ public sealed class AccessGateWallpaperTests
             wallpaper.Observe(Device, assignment, token);
             var verifiedPath = await shown.Task.WaitAsync(token);
             Assert.Equal(ZoneImage, File.ReadAllBytes(verifiedPath));
-            Assert.Equal(desktopCanBeCaptured ? verifiedPath : null, desktop.AttemptedPath);
+            Assert.Equal(desktopWriteFails ? verifiedPath : null, desktop.AttemptedPath);
             Assert.False(defaultImage.IsEffectivelyVisible);
             Assert.True(zoneImage.IsEffectivelyVisible);
             var zoneBitmap = Assert.IsType<Bitmap>(zoneImage.Source);
@@ -435,20 +430,17 @@ public sealed class AccessGateWallpaperTests
             .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false });
     }
 
-    private sealed class UnavailableDesktop(Picture? original) : IWallpaperDesktop
+    private sealed class UnavailableDesktop(bool writeFails) : IWallpaperDesktop
     {
         public string? AttemptedPath { get; private set; }
 
-        public bool TryCapture(out Picture? picture)
+        public bool TryApply(string path, Action beforeWrite)
         {
-            picture = original;
-            return picture is not null;
-        }
-
-        public ChangeResult Replace(Picture expected, Picture replacement)
-        {
-            AttemptedPath = replacement.Path;
-            return ChangeResult.Unavailable;
+            if (!writeFails)
+                return false;
+            beforeWrite();
+            AttemptedPath = path;
+            throw new InvalidOperationException("Desktop write failed.");
         }
     }
 

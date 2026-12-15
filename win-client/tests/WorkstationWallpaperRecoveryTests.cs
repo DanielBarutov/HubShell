@@ -1,16 +1,13 @@
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text.Json;
 using Avalonia.Headless;
 using Avalonia.Threading;
 using GameClub.Client.Domain;
 using GameClub.Client.Windows;
 using Xunit;
-using ChangeResult = GameClub.Client.Windows.WindowsDesktopWallpaper.ChangeResult;
-using Picture = GameClub.Client.Windows.WindowsDesktopWallpaper.Picture;
-using Position = GameClub.Client.Windows.WindowsDesktopWallpaper.Position;
 
-// Используем только типы адаптера; вызовы Windows заменены FakeDesktop.
-#pragma warning disable CA1416
+#pragma warning disable CA1416 // Нативный рабочий стол заменён тестовой границей.
 
 namespace GameClub.Client.Tests;
 
@@ -25,174 +22,135 @@ public sealed class WorkstationWallpaperRecoveryTests : IDisposable
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1sAAAAASUVORK5CYII=");
     private static readonly WorkstationWallpaperSnapshot Managed =
         new("00000000-0000-0000-0000-000000000001", Convert.ToHexString(SHA256.HashData(Png)));
+    private static readonly WorkstationWallpaperSnapshot Changed =
+        Managed with { Id = "00000000-0000-0000-0000-000000000002" };
     private static readonly WorkstationWallpaperSnapshot Reset = WorkstationWallpaperSnapshot.Unassigned;
 
     private readonly DirectoryInfo _directory = Directory.CreateTempSubdirectory();
+    private readonly FakeDesktop _desktop = new();
+    private string? _gate;
+    private TaskCompletionSource _shown = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     [Fact]
-    public Task RetriesUnavailableResetOnNextLocalHeartbeat()
+    public Task RetriesUnavailableDesktopWithoutReapplyingAfterSuccess() => OnDispatcher(async token =>
     {
-        // Сброс через RDP не меняет обои; тот же ответ heartbeat после возврата
-        // к локальному рабочему столу восстанавливает исходное изображение и положение.
-        return OnDispatcher(async token =>
-        {
-            var original = PictureFile("original", Position.Tile);
-            var desktop = new FakeDesktop(original);
-            var wallpaper = CreateWallpaper(desktop);
-            await ShowAssignment(wallpaper, desktop, token);
-            AssertInstalled(desktop, original);
-            var managed = desktop.Current;
+        // Недоступный сеанс не меняет обои, возврат к локальному сеансу повторяет
+        // попытку, а после успеха повтор и перезапуск сохраняют ручной выбор.
+        _desktop.Unavailable = true;
+        var wallpaper = CreateWallpaper();
+        await ObserveAndWaitForGate(wallpaper, Managed, token);
+        Assert.Empty(_desktop.Writes);
 
-            desktop.Unavailable = true;
-            wallpaper.Observe(Device, Reset, token);
-            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
-            wallpaper.Observe(Device, Reset, token);
-            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
-            Assert.Equal(managed, desktop.Current);
+        _desktop.Unavailable = false;
+        var applied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _desktop.OnWrite = () => applied.TrySetResult();
+        wallpaper.Observe(Device, Managed, token);
+        await applied.Task.WaitAsync(token);
+        Assert.Equal(Png, File.ReadAllBytes(Assert.Single(_desktop.Writes)));
 
-            desktop.Unavailable = false;
-            wallpaper.Observe(Device, Reset, token);
-            Assert.Equal(original, desktop.Current);
-        });
-    }
+        _desktop.Current = "manual";
+        wallpaper.Observe(Device, Managed, token);
+        await ObserveAndWaitForGate(CreateWallpaper(), Managed, token);
+        Assert.Equal("manual", _desktop.Current);
+        Assert.Single(_desktop.Writes);
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public Task RecoversInterruptedInstallAfterRestart(bool assignmentStillActive)
-    {
-        // Сбой между изменениями положения и картинки не теряет исходный фон.
-        // После перезапуска клиент завершает назначение либо выполняет явный сброс.
-        return OnDispatcher(async token =>
-        {
-            var original = PictureFile("original", Position.Tile);
-            var desktop = new FakeDesktop(original) { InterruptAfterPosition = true };
-            await ShowAssignment(CreateWallpaper(desktop), desktop, token);
-            Assert.Equal(original with { Position = Position.Fill }, desktop.Current);
-
-            var restarted = CreateWallpaper(desktop);
-            if (assignmentStillActive)
-            {
-                await ShowAssignment(restarted, desktop, token);
-                AssertInstalled(desktop, original);
-            }
-
-            restarted.Observe(Device, Reset, token);
-            Assert.Equal(original, desktop.Current);
-        });
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public Task HandlesInterruptedRestoreAfterRestart(bool userChangedWallpaper)
-    {
-        // При сбое после возврата исходного положения остаётся картинка зоны;
-        // после перезапуска сброс восстанавливает исходный фон, если пользователь не сменил обои.
-        return OnDispatcher(async token =>
-        {
-            var original = PictureFile("original", Position.Tile);
-            var desktop = new FakeDesktop(original);
-            var wallpaper = CreateWallpaper(desktop);
-            await ShowAssignment(wallpaper, desktop, token);
-            var managed = desktop.Current;
-
-            desktop.InterruptAfterPosition = true;
-            wallpaper.Observe(Device, Reset, token);
-            Assert.Equal(managed with { Position = original.Position }, desktop.Current);
-
-            var expected = original;
-            if (userChangedWallpaper)
-                desktop.Current = expected = PictureFile("manual", original.Position);
-
-            CreateWallpaper(desktop).Observe(Device, Reset, token);
-            Assert.Equal(expected, desktop.Current);
-        });
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public Task PreservesManualChangeAcrossHeartbeatRestartAndExplicitReset(bool interruptedInstall)
-    {
-        // Картинка, которую пользователь выбрал после успешной или прерванной установки,
-        // сохраняется при повторном heartbeat, перезапуске и явном сбросе.
-        return OnDispatcher(async token =>
-        {
-            var original = PictureFile("original", Position.Tile);
-            var desktop = new FakeDesktop(original) { InterruptAfterPosition = interruptedInstall };
-            var wallpaper = CreateWallpaper(desktop);
-            await ShowAssignment(wallpaper, desktop, token);
-
-            var manual = PictureFile("manual", Position.Fill);
-            desktop.Current = manual;
-            wallpaper.Observe(Device, Managed, token);
-            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
-            Assert.Equal(manual, desktop.Current);
-
-            var shownAfterRestart = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var restarted = CreateWallpaper(desktop, path =>
-            {
-                if (path is not null)
-                    shownAfterRestart.TrySetResult();
-                return true;
-            });
-            restarted.Observe(Device, Managed, token);
-            await shownAfterRestart.Task.WaitAsync(token);
-            Assert.Equal(manual, desktop.Current);
-
-            restarted.Observe(Device, Reset, token);
-            Assert.Equal(manual, desktop.Current);
-        });
-    }
+        await ObserveAndWaitForGate(wallpaper, Changed, token);
+        Assert.Equal(2, _desktop.Writes.Count);
+    });
 
     [Fact]
-    public Task RestoresManualWallpaperWhenFirstAssignmentWasSkippedDuringDownload()
+    public Task ExplicitResetLeavesDesktopAndAllowsReassignment() => OnDispatcher(async token =>
     {
-        // Ручная смена фона во время скачивания первого назначения не перезаписывается.
-        // Если следующее назначение успешно, его сброс возвращает выбранные пользователем обои.
-        return OnDispatcher(async token =>
+        // Ответ старого сервера не меняет назначение. Явный сброс возвращает
+        // штатный фон входа без записи в Windows; то же назначение снова применимо.
+        var wallpaper = CreateWallpaper();
+        await ObserveAndWaitForGate(wallpaper, Managed, token);
+        var installed = Assert.Single(_desktop.Writes);
+        wallpaper.Observe(Device, null, token);
+        Assert.Equal(installed, _gate);
+        wallpaper.Observe(Device, Reset, token);
+        Assert.Null(_gate);
+        Assert.Equal(installed, _desktop.Current);
+        Assert.Single(_desktop.Writes);
+
+        await ObserveAndWaitForGate(CreateWallpaper(), Managed, token);
+        Assert.Equal(2, _desktop.Writes.Count);
+    });
+
+    [Theory]
+    [InlineData("applied")]
+    [InlineData("skipped")]
+    [InlineData("pending")]
+    [InlineData("reset")]
+    public Task ReadsLegacyStateWithoutRestoringPreviousWallpaper(string kind) => OnDispatcher(async token =>
+    {
+        // Старые журналы не откатывают фон. Применённое, пропущенное и прерванное
+        // назначение сохраняет ручной выбор; прерванный сброс разрешает новое применение.
+        var original = new { Path = @"C:\missing-original.png", Position = 1 };
+        var applied = new { Assignment = Managed, Picture = new { Path = @"C:\old-cache.png", Position = 4 } };
+        var statePath = Path.Combine(_directory.FullName, "state.json");
+        File.WriteAllText(statePath, JsonSerializer.Serialize(new
         {
-            var original = PictureFile("original", Position.Tile);
-            var manual = PictureFile("manual", Position.Center);
-            var desktop = new FakeDesktop(original);
-            var firstImage = Convert.FromBase64String(
-                "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAEElEQVR4nGP4z/AfghjgLAB3nAv1nNJ9pAAAAABJRU5ErkJggg==");
-            var first = new WorkstationWallpaperSnapshot("00000000-0000-0000-0000-000000000002",
-                Convert.ToHexString(SHA256.HashData(firstImage)));
-            var downloadStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var finishDownload = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var firstImageShown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var wallpaper = new WorkstationWallpaper(_directory.FullName, async (_, id, ct) =>
-            {
-                if (id == Managed.Id)
-                    return ("image/png", Png);
+            Original = original,
+            LastApplied = kind is "applied" or "reset" ? applied : null,
+            Skipped = kind == "skipped" ? Managed : null,
+            Pending = kind is "pending" or "reset"
+                ? new { Target = kind == "pending" ? applied : null, Expected = original }
+                : null,
+        }));
+        _desktop.Current = "manual";
+        var wallpaper = CreateWallpaper();
+        await ObserveAndWaitForGate(wallpaper, Managed, token);
+        if (kind == "reset")
+            Assert.Equal(_gate, Assert.Single(_desktop.Writes));
+        else
+        {
+            Assert.Empty(_desktop.Writes);
+            Assert.Equal("manual", _desktop.Current);
+        }
 
-                downloadStarted.TrySetResult();
-                await finishDownload.Task.WaitAsync(ct);
-                return ("image/png", firstImage);
-            }, path =>
-            {
-                if (path is not null)
-                    firstImageShown.TrySetResult();
-                return true;
-            }, desktop);
+        var current = _desktop.Current;
+        wallpaper.Observe(Device, Reset, token);
+        Assert.Null(_gate);
+        Assert.Equal(current, _desktop.Current);
+    });
 
-            wallpaper.Observe(Device, first, token);
-            await downloadStarted.Task.WaitAsync(token);
-            desktop.Current = manual;
-            finishDownload.SetResult();
-            await firstImageShown.Task.WaitAsync(token);
-            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
-            Assert.Equal(manual, desktop.Current);
+    [Fact]
+    public Task PreservesManualChangeAfterUncertainWrite() => OnDispatcher(async token =>
+    {
+        // После частичной записи и ручной смены повтор или перезапуск не затирает обои.
+        _desktop.FailAfterWrite = true;
+        var wallpaper = CreateWallpaper();
+        await ObserveAndWaitForGate(wallpaper, Managed, token);
+        Assert.Single(_desktop.Writes);
 
-            await ShowAssignment(wallpaper, desktop, token);
-            AssertInstalled(desktop, manual);
+        _desktop.Current = "manual";
+        wallpaper.Observe(Device, Managed, token);
+        await ObserveAndWaitForGate(CreateWallpaper(), Managed, token);
+        Assert.Equal("manual", _desktop.Current);
+        Assert.Single(_desktop.Writes);
+    });
 
-            wallpaper.Observe(Device, Reset, token);
-            Assert.Equal(manual, desktop.Current);
+    [Fact]
+    public Task ExplicitResetCancelsInFlightAssignment() => OnDispatcher(async token =>
+    {
+        // Сброс во время скачивания не даёт устаревшему назначению изменить оба фона.
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var wallpaper = CreateWallpaper(async ct =>
+        {
+            using var registration = ct.Register(() => cancelled.TrySetResult());
+            started.TrySetResult();
+            await Task.Delay(Timeout.Infinite, ct);
+            return ("image/png", Png);
         });
-    }
+        wallpaper.Observe(Device, Managed, token);
+        await started.Task.WaitAsync(token);
+        wallpaper.Observe(Device, Reset, token);
+        await cancelled.Task.WaitAsync(token);
+        Assert.Null(_gate);
+        Assert.Empty(_desktop.Writes);
+    });
 
     private static async Task OnDispatcher(Func<CancellationToken, Task> scenario)
     {
@@ -205,79 +163,48 @@ public sealed class WorkstationWallpaperRecoveryTests : IDisposable
         }, timeout.Token);
     }
 
-    private WorkstationWallpaper CreateWallpaper(FakeDesktop desktop, Func<string?, bool>? show = null) =>
-        new(_directory.FullName, (_, _, _) => Task.FromResult<(string, ReadOnlyMemory<byte>)>(("image/png", Png)),
-            show ?? (_ => true), desktop);
+    private WorkstationWallpaper CreateWallpaper(
+        Func<CancellationToken, Task<(string, ReadOnlyMemory<byte>)>>? download = null) =>
+        new(_directory.FullName,
+            (_, _, ct) => download?.Invoke(ct) ?? Task.FromResult<(string, ReadOnlyMemory<byte>)>(("image/png", Png)),
+            path =>
+            {
+                _gate = path;
+                if (path is not null)
+                    _shown.TrySetResult();
+                return true;
+            }, _desktop);
 
-    private Picture PictureFile(string name, Position position)
-    {
-        var path = Path.Combine(_directory.FullName, name + ".png");
-        File.WriteAllBytes(path, Png);
-        return new Picture(path, position);
-    }
-
-    private static async Task ShowAssignment(WorkstationWallpaper wallpaper, FakeDesktop desktop,
+    private async Task ObserveAndWaitForGate(WorkstationWallpaper wallpaper, WorkstationWallpaperSnapshot assignment,
         CancellationToken token)
     {
-        var attempt = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        desktop.OnImageReplacement = () => attempt.TrySetResult();
-        try
-        {
-            wallpaper.Observe(Device, Managed, token);
-            await attempt.Task.WaitAsync(token);
-            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
-        }
-        finally
-        {
-            desktop.OnImageReplacement = null;
-        }
-    }
-
-    private static void AssertInstalled(FakeDesktop desktop, Picture original)
-    {
-        Assert.NotEqual(original.Path, desktop.Current.Path);
-        Assert.Equal(Position.Fill, desktop.Current.Position);
-        Assert.Equal(Png, File.ReadAllBytes(desktop.Current.Path));
+        _shown = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        wallpaper.Observe(Device, assignment, token);
+        await _shown.Task.WaitAsync(token);
+        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
     }
 
     public void Dispose() => _directory.Delete(recursive: true);
 
-    private sealed class FakeDesktop(Picture original) : IWallpaperDesktop
+    private sealed class FakeDesktop : IWallpaperDesktop
     {
-        public Picture Current { get; set; } = original;
+        public string? Current { get; set; }
         public bool Unavailable { get; set; }
-        public bool InterruptAfterPosition { get; set; }
-        public Action? OnImageReplacement { get; set; }
+        public bool FailAfterWrite { get; set; }
+        public Action? OnWrite { get; set; }
+        public List<string> Writes { get; } = [];
 
-        public bool TryCapture(out Picture? picture)
-        {
-            picture = Unavailable ? null : Current;
-            return !Unavailable;
-        }
-
-        public ChangeResult Replace(Picture expected, Picture replacement)
+        public bool TryApply(string path, Action beforeWrite)
         {
             if (Unavailable)
-                return ChangeResult.Unavailable;
-            if (Current != expected)
-                return ChangeResult.BackgroundChanged;
-            if (Current == replacement)
-                return ChangeResult.Unchanged;
-
-            var changeImage = Current.Path != replacement.Path;
-            var changePosition = Current.Position != replacement.Position;
-            Current = Current with { Position = replacement.Position };
-            if (changeImage)
-            {
-                OnImageReplacement?.Invoke();
-                if (changePosition && InterruptAfterPosition)
-                {
-                    InterruptAfterPosition = false;
-                    throw new COMException("Interrupted after SetPosition");
-                }
-            }
-            Current = replacement;
-            return ChangeResult.Changed;
+                return false;
+            beforeWrite();
+            Writes.Add(path);
+            Current = path;
+            OnWrite?.Invoke();
+            if (FailAfterWrite)
+                throw new COMException("Interrupted desktop write.");
+            return true;
         }
     }
 }

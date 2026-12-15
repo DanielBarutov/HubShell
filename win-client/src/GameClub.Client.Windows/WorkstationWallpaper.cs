@@ -5,8 +5,6 @@ using Avalonia.Threading;
 using GameClub.Client.Application;
 using GameClub.Client.Domain;
 using Grpc.Core;
-using Picture = GameClub.Client.Windows.WindowsDesktopWallpaper.Picture;
-using ChangeResult = GameClub.Client.Windows.WindowsDesktopWallpaper.ChangeResult;
 
 namespace GameClub.Client.Windows;
 
@@ -17,10 +15,9 @@ internal sealed class WorkstationWallpaper(
     Func<string?, bool> showAccessGateBackground,
     IWallpaperDesktop desktop)
 {
-    private sealed record Applied(WorkstationWallpaperSnapshot Assignment, Picture Picture);
-    // A null target means restore Original. Expected is absent only in old apply journals.
-    private sealed record Pending(Applied? Target, Picture? Expected = null);
-    private sealed record State(Picture Original, Applied? LastApplied, Pending? Pending = null,
+    private sealed record Applied(WorkstationWallpaperSnapshot Assignment);
+    private sealed record Pending(Applied? Target);
+    private sealed record State(Applied? LastApplied = null, Pending? Pending = null,
         WorkstationWallpaperSnapshot? Skipped = null);
 
     private readonly WorkstationWallpaperCache _cache = new(directory);
@@ -70,33 +67,48 @@ internal sealed class WorkstationWallpaper(
             if (assignment.IsUnassigned)
             {
                 ClearAccessGateBackground();
-                ResetDesktop();
+                try
+                {
+                    File.Delete(_statePath);
+                }
+                catch (DirectoryNotFoundException)
+                {
+                    // Nothing was persisted yet.
+                }
+                catch (Exception error) when (IsReconcileError(error))
+                {
+                    Report("desktop_failed");
+                }
                 return;
             }
             if (_shown != assignment)
                 ClearAccessGateBackground();
-            (State? State, Picture Expected)? preparedDesktop = null;
+            var applyDesktop = false;
             try
             {
                 var state = ReadState();
-                if (!Recover(ref state))
-                    Report("desktop_unavailable");
-                else if (state?.LastApplied?.Assignment == assignment)
-                    Report("applied");
-                else if (state?.Skipped == assignment)
+                // Legacy reset intents have no target: a reset ended the previous assignment.
+                var previous = state?.Pending is { } pending
+                    ? pending.Target?.Assignment
+                    : state?.Skipped ?? state?.LastApplied?.Assignment;
+                if (previous != assignment)
+                {
+                    if (state is not null)
+                        File.Delete(_statePath);
+                    applyDesktop = true;
+                }
+                else if (state?.Pending is not null)
+                    Report("desktop_failed");
+                else if (state?.Skipped is not null)
                     Report("background_changed");
-                else if (!desktop.TryCapture(out var expected))
-                    Report("desktop_unavailable");
-                else if (expected is null || !File.Exists(expected.Path))
-                    Report("unsupported_background");
                 else
-                    preparedDesktop = (state, expected);
+                    Report("applied");
             }
             catch (Exception error) when (IsReconcileError(error))
             {
                 Report("desktop_failed");
             }
-            if (preparedDesktop is null && _shown == assignment)
+            if (!applyDesktop && _shown == assignment)
                 return;
             var path = await Task.Run(() => _cache.GetAsync(assignment.Sha256,
                 ct => download(deviceId, assignment.Id, ct), token), token).ConfigureAwait(false);
@@ -106,8 +118,8 @@ internal sealed class WorkstationWallpaper(
                     return;
                 if (_shown != assignment && showAccessGateBackground(path))
                     _shown = assignment;
-                if (preparedDesktop is { } prepared)
-                    ApplyDesktop(prepared.State, prepared.Expected, assignment, path);
+                if (applyDesktop)
+                    ApplyDesktop(assignment, path);
             });
         }
         catch (Exception) when (token.IsCancellationRequested)
@@ -154,46 +166,25 @@ internal sealed class WorkstationWallpaper(
     private static bool IsReconcileError(Exception error) => error is IOException or UnauthorizedAccessException or
         JsonException or COMException or InvalidOperationException or ArgumentException or AggregateException;
 
-    private void ResetDesktop()
+    private void ApplyDesktop(WorkstationWallpaperSnapshot assignment, string path)
     {
-        var state = ReadState();
-        if (!Recover(ref state))
-            return;
-
-        if (state?.LastApplied is not { } last)
+        try
         {
-            if (state is not null)
-                Save(null);
-            return;
+            var target = new Applied(assignment);
+            // shortcut: after an interrupted native write we cannot distinguish success
+            // from a later manual change; revisit if Windows exposes write provenance.
+            if (desktop.TryApply(path, () => Save(new State(Pending: new Pending(target)))))
+            {
+                Save(new State(LastApplied: target));
+                Report("applied");
+            }
+            else
+                Report("desktop_unavailable");
         }
-        Save(state with { Pending = new Pending(null, last.Picture) });
-        if (desktop.Replace(last.Picture, state.Original) != ChangeResult.Unavailable)
-            Save(null);
-    }
-
-    private void ApplyDesktop(State? state, Picture expected, WorkstationWallpaperSnapshot assignment, string path)
-    {
-        var target = new Applied(assignment, new Picture(path, WindowsDesktopWallpaper.Position.Fill));
-        var before = state ?? new State(expected, null);
-        // A skipped first assignment did not change the desktop or establish its original picture.
-        if (before.LastApplied is null)
-            before = before with { Original = expected };
-        // Commit the intent before either native write so restart can undo a position-only change.
-        Save(before with { Pending = new Pending(target, expected) });
-        var result = desktop.Replace(expected, target.Picture);
-        if (result is ChangeResult.Changed or ChangeResult.Unchanged)
-            Save(before with { LastApplied = target, Skipped = null });
-        else if (result == ChangeResult.BackgroundChanged)
-            Save(before with { Skipped = assignment });
-        else if (result != ChangeResult.Unavailable)
-            Save(before.LastApplied is null && before.Skipped is null ? null : before);
-        Report(result switch
+        catch (Exception error) when (IsReconcileError(error))
         {
-            ChangeResult.Changed or ChangeResult.Unchanged => "applied",
-            ChangeResult.BackgroundChanged => "background_changed",
-            ChangeResult.Unavailable => "desktop_unavailable",
-            _ => "unsupported_background",
-        });
+            Report("desktop_failed");
+        }
     }
 
     private State? ReadState()
@@ -201,11 +192,9 @@ internal sealed class WorkstationWallpaper(
         try
         {
             var state = JsonSerializer.Deserialize<State>(File.ReadAllText(_statePath));
-            if (state?.Original is null || state.LastApplied is null && state.Pending is null && state.Skipped is null ||
-                state.LastApplied is { } last && (last.Assignment is null || last.Picture is null) ||
-                state.Pending is { } pending &&
-                    (pending.Target is { } target && (target.Assignment is null || target.Picture is null) ||
-                        pending.Target is null && (pending.Expected is null || state.LastApplied is null)))
+            if (state is null || state.LastApplied is null && state.Pending is null && state.Skipped is null ||
+                state.LastApplied is { Assignment: null } || state.Pending?.Target is { Assignment: null } ||
+                state.Pending is { Target: null } && state.LastApplied is null)
                 throw new JsonException("Invalid wallpaper state.");
             return state;
         }
@@ -215,64 +204,8 @@ internal sealed class WorkstationWallpaper(
         }
     }
 
-    private bool Recover(ref State? state)
+    private void Save(State state)
     {
-        if (state?.Pending is not { } pending)
-            return true;
-        if (!desktop.TryCapture(out var current))
-            return false;
-
-        var target = pending.Target?.Picture ?? state.Original;
-        if (WindowsDesktopWallpaper.Matches(current, target))
-        {
-            state = pending.Target is { } applied
-                ? state with { LastApplied = applied, Pending = null, Skipped = null }
-                : null;
-            Save(state);
-            return true;
-        }
-
-        // A legacy first apply saved its expected picture as Original. Replacements
-        // might have started from a manual picture that the old journal did not save.
-        var previous = pending.Expected ?? (state.LastApplied is null ? state.Original : null);
-        var manualChange = previous is null || !WindowsDesktopWallpaper.Matches(current, previous);
-        if (previous is not null && manualChange)
-        {
-            var partial = previous with { Position = target.Position };
-            // shortcut: a manual position change to exactly this intermediate state is
-            // indistinguishable; revisit if Windows exposes atomic writes or change provenance.
-            if (WindowsDesktopWallpaper.Matches(current, partial))
-            {
-                var result = desktop.Replace(partial, previous);
-                if (result == ChangeResult.Unavailable)
-                    return false;
-                manualChange = result is ChangeResult.BackgroundChanged or ChangeResult.UnsupportedBackground;
-            }
-        }
-
-        if (manualChange && pending.Target is null)
-            state = null; // A user intervened while reset was in progress.
-        else
-        {
-            state = state with
-            {
-                Pending = null,
-                Skipped = manualChange ? pending.Target?.Assignment : state.Skipped,
-            };
-            if (state.LastApplied is null && state.Skipped is null)
-                state = null;
-        }
-        Save(state);
-        return true;
-    }
-
-    private void Save(State? state)
-    {
-        if (state is null)
-        {
-            File.Delete(_statePath);
-            return;
-        }
         var temporary = _statePath + ".tmp";
         try
         {
