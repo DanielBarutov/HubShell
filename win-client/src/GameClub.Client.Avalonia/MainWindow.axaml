@@ -116,7 +116,56 @@
     </Grid>
 
     <!-- Собственная непрозрачная поверхность: фон не открывает рабочий стол. -->
-    <Grid IsVisible="{Binding IsAccessGateVisible}" Background="#07090D">
+    <Grid IsVisible="{Binding IsAccessGateVisible}" Background="#07090D"
+          Classes.portal-accent="{Binding IsPortalAccessVisible}">
+      <Grid.Styles>
+        <Style Selector="Grid.portal-accent StackPanel#AccessLegacyBrand">
+          <Setter Property="IsVisible" Value="False"/>
+        </Style>
+        <Style Selector="Border#AccessPortalBrand">
+          <Setter Property="IsVisible" Value="False"/>
+        </Style>
+        <Style Selector="Grid.portal-accent Border#AccessPortalBrand">
+          <Setter Property="IsVisible" Value="True"/>
+        </Style>
+        <Style Selector="Grid.portal-accent Border#AccessLoginCard, Grid.portal-accent Border#AccessFormCard">
+          <Setter Property="BorderBrush" Value="{DynamicResource PortalAccentMutedBrush}"/>
+        </Style>
+        <Style Selector="Grid.portal-accent Border#AccessWorkstationBadge">
+          <Setter Property="BoxShadow" Value="0 0 0 0 #00000000"/>
+          <Setter Property="BorderBrush" Value="{DynamicResource PortalAccentBrush}"/>
+        </Style>
+        <Style Selector="Border#AccessWorkstationBadge TextBlock">
+          <Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/>
+        </Style>
+        <Style Selector="Grid.portal-accent Border#AccessWorkstationBadge TextBlock">
+          <Setter Property="Foreground" Value="{DynamicResource PortalAccentBrush}"/>
+        </Style>
+        <Style Selector="Border#AccessWorkstationBadge Path, StackPanel#AccessHighlights Path">
+          <Setter Property="Stroke" Value="{DynamicResource AccentBrush}"/>
+        </Style>
+        <Style Selector="Grid.portal-accent Border#AccessWorkstationBadge Path, Grid.portal-accent StackPanel#AccessHighlights Path">
+          <Setter Property="Stroke" Value="{DynamicResource PortalAccentBrush}"/>
+        </Style>
+        <Style Selector="Grid.portal-accent StackPanel#AccessHighlights > Grid > Border">
+          <Setter Property="Background" Value="#141414"/>
+          <Setter Property="BorderBrush" Value="{DynamicResource PortalAccentMutedBrush}"/>
+        </Style>
+        <Style Selector="Border#AccessLoginCard">
+          <Setter Property="BorderBrush" Value="#3C5960"/>
+        </Style>
+        <Style Selector="Border#AccessFormCard">
+          <Setter Property="BorderBrush" Value="#293F43"/>
+        </Style>
+        <Style Selector="Border#AccessWorkstationBadge">
+          <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+          <Setter Property="BoxShadow" Value="0 0 22 0 #4058FF16"/>
+        </Style>
+        <Style Selector="StackPanel#AccessHighlights > Grid > Border">
+          <Setter Property="Background" Value="#A0102316"/>
+          <Setter Property="BorderBrush" Value="#405B45"/>
+        </Style>
+      </Grid.Styles>
       <Image Name="AccessGateBackground" Source="/Assets/LoginBackground.png" Stretch="UniformToFill"
              IsVisible="{Binding !#ZoneAccessGateBackground.IsVisible}"/>
       <Image Name="ZoneAccessGateBackground" Stretch="UniformToFill" Opacity="0.9" IsHitTestVisible="False">
@@ -132,7 +181,12 @@
       </Image>
       <Border Background="#3007090D" IsVisible="{Binding !#ZoneAccessGateBackground.IsVisible}"/>
       <Grid RowDefinitions="Auto,*,Auto" Margin="28,22">
-        <StackPanel Orientation="Horizontal" Spacing="14">
+        <Border Name="AccessPortalBrand" Height="48" HorizontalAlignment="Left" Padding="14,0"
+                Background="#141414" BorderBrush="{DynamicResource PortalAccentBrush}" BorderThickness="1" CornerRadius="14">
+          <TextBlock Text="BUNKER" Foreground="{DynamicResource PortalAccentBrush}"
+                     FontSize="24" FontWeight="Bold" VerticalAlignment="Center"/>
+        </Border>
+        <StackPanel Name="AccessLegacyBrand" Orientation="Horizontal" Spacing="14">
           <Border Width="48" Height="48" Background="{DynamicResource AccentBrush}" CornerRadius="14">
             <TextBlock Text="H" FontSize="34" FontWeight="Black" Foreground="#0B1605" HorizontalAlignment="Center" VerticalAlignment="Center"/>
           </Border>
@@ -142,12 +196,12 @@
                    Foreground="#A0A0A0" FontSize="12" IsHitTestVisible="False"/>
         <Viewbox Grid.Row="1" Stretch="Uniform" StretchDirection="DownOnly" Margin="0,20">
           <Grid Width="1380" ColumnDefinitions="420,540,30,*">
-            <Border Name="AccessLoginCard" Grid.Column="1" Padding="18,24,18,18" Background="#E6091417" BorderBrush="#3C5960" BorderThickness="1" CornerRadius="20">
+            <Border Name="AccessLoginCard" Grid.Column="1" Padding="18,24,18,18" Background="#E6091417" BorderThickness="1" CornerRadius="20">
               <StackPanel Spacing="16">
-                <Border HorizontalAlignment="Center" Padding="28,12" BorderBrush="{DynamicResource AccentBrush}" BorderThickness="2" CornerRadius="20" BoxShadow="0 0 22 0 #4058FF16">
+                <Border Name="AccessWorkstationBadge" HorizontalAlignment="Center" Padding="28,12" BorderThickness="2" CornerRadius="20">
                   <StackPanel Orientation="Horizontal" Spacing="20">
-                    <Path Width="40" Height="36" Stretch="Uniform" Stroke="{DynamicResource AccentBrush}" StrokeThickness="2" Data="M2,2 L34,2 L34,24 L2,24 Z M18,24 L18,32 M10,32 L26,32"/>
-                    <TextBlock Text="{Binding CurrentWorkstationLabel}" MaxWidth="330" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource AccentBrush}" FontSize="40" FontWeight="Bold"/>
+                    <Path Width="40" Height="36" Stretch="Uniform" StrokeThickness="2" Data="M2,2 L34,2 L34,24 L2,24 Z M18,24 L18,32 M10,32 L26,32"/>
+                    <TextBlock Text="{Binding CurrentWorkstationLabel}" MaxWidth="330" TextTrimming="CharacterEllipsis" FontSize="40" FontWeight="Bold"/>
                   </StackPanel>
                 </Border>
                 <StackPanel Name="TransferWaitPanel" IsVisible="{Binding IsV2TransferPending}" Spacing="8" HorizontalAlignment="Center">
@@ -162,14 +216,14 @@
                              Text="{Binding WorkstationReservationMessage}"
                              Foreground="{DynamicResource PrimaryTextBrush}"
                              TextWrapping="Wrap" />
-                  <TextBlock HorizontalAlignment="Center" FontSize="28" FontWeight="Bold" Foreground="{DynamicResource PrimaryTextBrush}">Добро <Run Text="пожаловать" Foreground="{DynamicResource AccentBrush}"/></TextBlock>
+                  <TextBlock HorizontalAlignment="Center" FontSize="28" FontWeight="Bold" Foreground="{DynamicResource PrimaryTextBrush}">Добро <Run Text="пожаловать" Foreground="{DynamicResource PortalAccentBrush}"/></TextBlock>
                   <TextBlock Text="Войдите в свой аккаунт, чтобы начать играть" HorizontalAlignment="Center" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="15"/>
                 </StackPanel>
                 <StackPanel Spacing="8" IsVisible="{Binding IsPortalRegistrationVisible}">
-                  <TextBlock HorizontalAlignment="Center" FontSize="28" FontWeight="Bold" Foreground="{DynamicResource PrimaryTextBrush}">Создайте <Run Text="аккаунт" Foreground="{DynamicResource AccentBrush}"/></TextBlock>
+                  <TextBlock HorizontalAlignment="Center" FontSize="28" FontWeight="Bold" Foreground="{DynamicResource PrimaryTextBrush}">Создайте <Run Text="аккаунт" Foreground="{DynamicResource PortalAccentBrush}"/></TextBlock>
                   <TextBlock Text="Зарегистрируйтесь, чтобы начать играть" HorizontalAlignment="Center" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="15"/>
                 </StackPanel>
-                <Border Padding="20" Background="#80081213" BorderBrush="#293F43" BorderThickness="1" CornerRadius="12">
+                <Border Name="AccessFormCard" Padding="20" Background="#80081213" BorderThickness="1" CornerRadius="12">
               <Grid RowDefinitions="*,Auto">
                 <StackPanel
                                         IsVisible="{Binding IsUserLoginVisible}"
@@ -437,10 +491,10 @@
                 </Border>
               </StackPanel>
             </Border>
-            <StackPanel Grid.Column="3" VerticalAlignment="Center" Margin="0,150,0,0" Spacing="24">
-              <Grid ColumnDefinitions="60,*" ColumnSpacing="18"><Border Width="60" Height="60" Background="#A0102316" BorderBrush="#405B45" BorderThickness="1" CornerRadius="12"><Viewbox Width="34" Height="34" HorizontalAlignment="Center" VerticalAlignment="Center"><Canvas Width="38" Height="38"><Path Data="M5,9 C5,3 12,3 14,5 L22,5 C24,3 31,3 31,9 L35,24 C36,29 31,31 28,27 L23,22 L13,22 L8,27 C5,31 0,29 1,24 Z M12,10 L12,18 M8,14 L16,14 M23,11 L23,13 M27,16 L27,18" Stroke="{DynamicResource AccentBrush}" StrokeThickness="2.5" HorizontalAlignment="Center" VerticalAlignment="Center"/></Canvas></Viewbox></Border><StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="6"><TextBlock IsVisible="{Binding IsUserLoginVisible}" Text="Самые топовые игры" FontSize="17" FontWeight="SemiBold" Foreground="{DynamicResource PrimaryTextBrush}"/><TextBlock IsVisible="{Binding IsPortalRegistrationVisible}" Text="Быстрый старт" FontSize="17" FontWeight="SemiBold" Foreground="{DynamicResource PrimaryTextBrush}"/><TextBlock IsVisible="{Binding IsUserLoginVisible}" Text="Быстрый запуск и автообновления" FontSize="15" Foreground="{DynamicResource SecondaryTextBrush}"/><TextBlock IsVisible="{Binding IsPortalRegistrationVisible}" Text="Покупка времени и тарифов" FontSize="15" Foreground="{DynamicResource SecondaryTextBrush}"/></StackPanel></Grid>
-              <Grid ColumnDefinitions="60,*" ColumnSpacing="18"><Border Width="60" Height="60" Background="#A0102316" BorderBrush="#405B45" BorderThickness="1" CornerRadius="12"><Viewbox Width="34" Height="34" HorizontalAlignment="Center" VerticalAlignment="Center"><Canvas Width="38" Height="38"><Path Data="M18,1 A17,17 0 1 1 17.9,1 M18,7 L18,18 L26,23" Stroke="{DynamicResource AccentBrush}" StrokeThickness="2.5" HorizontalAlignment="Center" VerticalAlignment="Center"/></Canvas></Viewbox></Border><StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="6"><TextBlock IsVisible="{Binding IsUserLoginVisible}" Text="Удобное управление" FontSize="17" FontWeight="SemiBold" Foreground="{DynamicResource PrimaryTextBrush}"/><TextBlock IsVisible="{Binding IsPortalRegistrationVisible}" Text="Личный профиль" FontSize="17" FontWeight="SemiBold" Foreground="{DynamicResource PrimaryTextBrush}"/><TextBlock IsVisible="{Binding IsUserLoginVisible}" Text="Покупка времени и тарифов" FontSize="15" Foreground="{DynamicResource SecondaryTextBrush}"/><TextBlock IsVisible="{Binding IsPortalRegistrationVisible}" Text="История и управление пакетами" FontSize="15" Foreground="{DynamicResource SecondaryTextBrush}"/></StackPanel></Grid>
-              <Grid ColumnDefinitions="60,*" ColumnSpacing="18"><Border Width="60" Height="60" Background="#A0102316" BorderBrush="#405B45" BorderThickness="1" CornerRadius="12"><Viewbox Width="34" Height="34" HorizontalAlignment="Center" VerticalAlignment="Center"><Canvas Width="38" Height="38"><Path Data="M18,1 L32,7 L31,21 Q27,31 18,35 Q9,31 5,21 L4,7 Z M11,17 L16,22 L25,12" Stroke="{DynamicResource AccentBrush}" StrokeThickness="2.5" HorizontalAlignment="Center" VerticalAlignment="Center"/></Canvas></Viewbox></Border><StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="6"><TextBlock Text="Комфортная атмосфера" FontSize="17" FontWeight="SemiBold" Foreground="{DynamicResource PrimaryTextBrush}"/><TextBlock Text="Играй с удовольствием" FontSize="15" Foreground="{DynamicResource SecondaryTextBrush}"/></StackPanel></Grid>
+            <StackPanel Name="AccessHighlights" Grid.Column="3" VerticalAlignment="Center" Margin="0,150,0,0" Spacing="24">
+              <Grid ColumnDefinitions="60,*" ColumnSpacing="18"><Border Width="60" Height="60" BorderThickness="1" CornerRadius="12"><Viewbox Width="34" Height="34" HorizontalAlignment="Center" VerticalAlignment="Center"><Canvas Width="38" Height="38"><Path Data="M5,9 C5,3 12,3 14,5 L22,5 C24,3 31,3 31,9 L35,24 C36,29 31,31 28,27 L23,22 L13,22 L8,27 C5,31 0,29 1,24 Z M12,10 L12,18 M8,14 L16,14 M23,11 L23,13 M27,16 L27,18" StrokeThickness="2.5" HorizontalAlignment="Center" VerticalAlignment="Center"/></Canvas></Viewbox></Border><StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="6"><TextBlock IsVisible="{Binding IsUserLoginVisible}" Text="Самые топовые игры" FontSize="17" FontWeight="SemiBold" Foreground="{DynamicResource PrimaryTextBrush}"/><TextBlock IsVisible="{Binding IsPortalRegistrationVisible}" Text="Быстрый старт" FontSize="17" FontWeight="SemiBold" Foreground="{DynamicResource PrimaryTextBrush}"/><TextBlock IsVisible="{Binding IsUserLoginVisible}" Text="Быстрый запуск и автообновления" FontSize="15" Foreground="{DynamicResource SecondaryTextBrush}"/><TextBlock IsVisible="{Binding IsPortalRegistrationVisible}" Text="Покупка времени и тарифов" FontSize="15" Foreground="{DynamicResource SecondaryTextBrush}"/></StackPanel></Grid>
+              <Grid ColumnDefinitions="60,*" ColumnSpacing="18"><Border Width="60" Height="60" BorderThickness="1" CornerRadius="12"><Viewbox Width="34" Height="34" HorizontalAlignment="Center" VerticalAlignment="Center"><Canvas Width="38" Height="38"><Path Data="M18,1 A17,17 0 1 1 17.9,1 M18,7 L18,18 L26,23" StrokeThickness="2.5" HorizontalAlignment="Center" VerticalAlignment="Center"/></Canvas></Viewbox></Border><StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="6"><TextBlock IsVisible="{Binding IsUserLoginVisible}" Text="Удобное управление" FontSize="17" FontWeight="SemiBold" Foreground="{DynamicResource PrimaryTextBrush}"/><TextBlock IsVisible="{Binding IsPortalRegistrationVisible}" Text="Личный профиль" FontSize="17" FontWeight="SemiBold" Foreground="{DynamicResource PrimaryTextBrush}"/><TextBlock IsVisible="{Binding IsUserLoginVisible}" Text="Покупка времени и тарифов" FontSize="15" Foreground="{DynamicResource SecondaryTextBrush}"/><TextBlock IsVisible="{Binding IsPortalRegistrationVisible}" Text="История и управление пакетами" FontSize="15" Foreground="{DynamicResource SecondaryTextBrush}"/></StackPanel></Grid>
+              <Grid ColumnDefinitions="60,*" ColumnSpacing="18"><Border Width="60" Height="60" BorderThickness="1" CornerRadius="12"><Viewbox Width="34" Height="34" HorizontalAlignment="Center" VerticalAlignment="Center"><Canvas Width="38" Height="38"><Path Data="M18,1 L32,7 L31,21 Q27,31 18,35 Q9,31 5,21 L4,7 Z M11,17 L16,22 L25,12" StrokeThickness="2.5" HorizontalAlignment="Center" VerticalAlignment="Center"/></Canvas></Viewbox></Border><StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="6"><TextBlock Text="Комфортная атмосфера" FontSize="17" FontWeight="SemiBold" Foreground="{DynamicResource PrimaryTextBrush}"/><TextBlock Text="Играй с удовольствием" FontSize="15" Foreground="{DynamicResource SecondaryTextBrush}"/></StackPanel></Grid>
             </StackPanel>
           </Grid>
         </Viewbox>

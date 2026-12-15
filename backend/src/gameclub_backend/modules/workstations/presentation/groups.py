@@ -24,6 +24,7 @@ Operator = typing.Annotated[Principal, Depends(require_permissions("workstations
 class WorkstationGroupRequest(BaseModel):
     name: str = Field(min_length=1, max_length=128)
     theme: str = Field(default="standard", min_length=1, max_length=32)
+    accent_color: str | None = None
     per_minute_price_cents: int | None = Field(default=None, ge=0)
     lockdown_policy: "LockdownPolicyRequest | None" = None
 
@@ -109,6 +110,7 @@ class WorkstationGroupResponse(BaseModel):
     id: str
     name: str
     theme: str
+    accent_color: str | None
     per_minute_price_cents: int
     updated_at: str | None
     lockdown_policy: LockdownPolicyResponse
@@ -120,6 +122,7 @@ class WorkstationGroupResponse(BaseModel):
             id=group.id,
             name=group.name,
             theme=group.theme,
+            accent_color=group.accent_color,
             per_minute_price_cents=group.per_minute_price_cents,
             updated_at=group.updated_at.isoformat() if group.updated_at else None,
             lockdown_policy=LockdownPolicyResponse.from_domain(group.lockdown_policy),
@@ -155,6 +158,9 @@ def create_router(service: WorkstationGroupService) -> APIRouter:
             body.theme,
             policy,
             per_minute_price_cents=body.per_minute_price_cents,
+            accent_color=body.accent_color,
+            reset_accent_color=body.accent_color is None
+            and "accent_color" in body.model_fields_set,
         )
         return WorkstationGroupResponse.from_domain(group)
 
@@ -179,6 +185,9 @@ def create_router(service: WorkstationGroupService) -> APIRouter:
                 body.theme,
                 policy,
                 per_minute_price_cents=body.per_minute_price_cents,
+                accent_color=body.accent_color,
+                reset_accent_color=body.accent_color is None
+                and "accent_color" in body.model_fields_set,
             )
         )
 

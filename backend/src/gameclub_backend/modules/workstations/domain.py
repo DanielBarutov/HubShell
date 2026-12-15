@@ -100,6 +100,7 @@ class WorkstationGroup:
     manager_password_verifier: str | None = None
     lockdown_policy: LockdownPolicy = dataclasses.field(default_factory=LockdownPolicy)
     wallpaper: Wallpaper | None = None
+    accent_color: str | None = None
 
     def __post_init__(self) -> None:
         if not self.id.strip() or not self.name.strip():
@@ -158,6 +159,7 @@ class Workstation:
     relay_settings: RelaySettings | None = None
     map_position: MapPosition | None = None
     wallpaper: Wallpaper | None = None
+    accent_color: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "equipment_type", EquipmentType(self.equipment_type))

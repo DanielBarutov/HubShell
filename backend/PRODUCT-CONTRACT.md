@@ -347,8 +347,16 @@ use case. Backend сначала фиксирует остановку сесс�
   право `workstations.connect`; операторская identity через этот путь невозможна.
 - `DeviceControlService.GetHealth` и аутентифицированный V2 `Heartbeat` заменяют
   для поставляемого клиента V1 system/workstation RPC. Heartbeat передаёт только
-  конфигурацию места (тема, manager verifier, lockdown policy), но не active
+  конфигурацию места (тема, акцент группы, manager verifier, lockdown policy), но не active
   session, баланс или server meter snapshot.
+- `POST /api/v1/workstation-groups` и `PUT /api/v1/workstation-groups/{group_id}`
+  принимают необязательное `accent_color`: ровно `#RRGGBB` без пробелов,
+  регистр цифр A–F не важен. `null` возвращает группе штатный акцент её темы;
+  отсутствие поля сохраняет прежнее значение, а для новой группы означает отсутствие
+  переопределения. Ответы группы содержат `accent_color` в верхнем регистре или `null`.
+  Изменение использует существующие право `workstations.manage` и аудит. V2 heartbeat
+  передаёт `DeviceHeartbeatResponse.accent_color` (поле 12); пустое или отсутствующее
+  значение означает штатный акцент переданной темы.
 - Отключённое оператором место отвечает на V2 heartbeat controlled conflict.
   Это revocation access-gate, а не сетевой reconnect: клиент обязан закрыть
   доступ, но сохранить локальный ledger до reconciliation.

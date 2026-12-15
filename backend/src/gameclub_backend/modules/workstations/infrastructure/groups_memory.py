@@ -15,9 +15,13 @@ class InMemoryWorkstationGroupRepository:
     async def list(self) -> list[WorkstationGroup]:
         return sorted(self._items.values(), key=lambda item: item.id)
 
-    async def save(self, group: WorkstationGroup) -> WorkstationGroup:
+    async def save(
+        self, group: WorkstationGroup, *, update_accent_color: bool = True
+    ) -> WorkstationGroup:
         current = self._items.get(group.id)
         group = dataclasses.replace(group, wallpaper=current.wallpaper if current else None)
+        if current is not None and not update_accent_color:
+            group = dataclasses.replace(group, accent_color=current.accent_color)
         self._items[group.id] = group
         return group
 

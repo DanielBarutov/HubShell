@@ -2,9 +2,14 @@ using System.Reflection;
 using System.Security.Cryptography;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Documents;
+using Avalonia.Controls.Presenters;
 using Avalonia.Headless;
+using Avalonia.Input;
+using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using GameClub.Client.Application;
 using GameClub.Client.Application.Ports;
 using GameClub.Client.Avalonia;
@@ -16,6 +21,7 @@ using GameClub.Client.Windows;
 using SkiaSharp;
 using Xunit;
 using ChangeResult = GameClub.Client.Windows.WindowsDesktopWallpaper.ChangeResult;
+using Icon = Avalonia.Controls.Shapes.Path;
 using Picture = GameClub.Client.Windows.WindowsDesktopWallpaper.Picture;
 using Position = GameClub.Client.Windows.WindowsDesktopWallpaper.Position;
 
@@ -36,6 +42,204 @@ public sealed class AccessGateWallpaperTests
     private static readonly byte[] ZoneImage = Convert.FromBase64String(
         "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAEElEQVR4nGP4z/AfghjgLAB3nAv1nNJ9pAAAAABJRU5ErkJggg==");
     private static readonly Guid TestId = Guid.Parse("00000000-0000-0000-0000-000000000001");
+
+    [Theory]
+    [InlineData("standard", "#B6F35A", "#75993E")]
+    [InlineData("vip", "#C49BFF", "#7D65A1")]
+    public async Task LoginAndRegistrationUseTheZoneAccentAndShowOnlyBunkerBranding(
+        string theme, string accent, string outline)
+    {
+        // На входе и регистрации видны только BUNKER и оформление в акценте назначенной зоны.
+        using var session = HeadlessUnitTestSession.StartNew(typeof(SkiaTestApp));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await session.Dispatch(() =>
+        {
+            var backend = DispatchProxy.Create<IOfflineTestBackend, NoNetwork>();
+            var viewModel = new MainViewModel(new ClientSessionCoordinator(backend), new TestCredentials(),
+                deviceId: Device, clock: () => TestTime);
+            var window = new MainWindow(new TestHost(viewModel));
+            window.Show();
+            try
+            {
+                viewModel.ApplyTheme(theme);
+                viewModel.PortalIdentifier = "player";
+                viewModel.PortalPassword = "test-password";
+                AssertPortalForm(window, accent, outline, "пожаловать", "PortalLoginButton",
+                    "OpenPortalRegistrationButton", "PortalIdentifierBox", "PortalPasswordBox");
+
+                viewModel.ShowPortalRegistration();
+                viewModel.PortalNickname = "player";
+                viewModel.PortalPhone = "+79000000000";
+                viewModel.PortalRegistrationPassword = "test-password";
+                AssertPortalForm(window, accent, outline, "аккаунт", "PortalRegisterButton",
+                    "BackToPortalLoginButton", "PortalNicknameBox", "PortalPhoneBox", "PortalRegistrationPasswordBox");
+            }
+            finally
+            {
+                viewModel.ApplyDeploymentBlock(true);
+                viewModel.AuthorizeUpdateShutdown();
+                Dispatcher.UIThread.RunJobs();
+                window.Close();
+            }
+            return true;
+        }, timeout.Token);
+    }
+
+    private static void AssertPortalForm(Window window, string accent, string outline, string headingAccent,
+        string primaryButton, string secondaryButton, params string[] inputs)
+    {
+        Dispatcher.UIThread.RunJobs();
+        window.UpdateLayout();
+        var brand = window.FindControl<Border>("AccessPortalBrand")!;
+        var brandText = Assert.IsType<TextBlock>(brand.Child);
+        Assert.True(brandText.IsEffectivelyVisible);
+        Assert.Equal("BUNKER", brandText.Text);
+        Assert.DoesNotContain(window.GetVisualDescendants().OfType<TextBlock>(),
+            text => text.IsEffectivelyVisible && text.Text is "H" or "HUBSHELL");
+        Assert.True(brand.BorderThickness.Left > 0);
+        AssertBrush(accent, brand.BorderBrush);
+        AssertBrush(accent, brandText.Foreground);
+
+        var card = window.FindControl<Border>("AccessLoginCard")!;
+        AssertBrush(outline, card.BorderBrush);
+        AssertBrush(outline, window.FindControl<Border>("AccessFormCard")!.BorderBrush);
+        var heading = Assert.Single(card.GetVisualDescendants().OfType<TextBlock>(),
+            text => text.IsEffectivelyVisible && text.Inlines?.OfType<Run>()
+                .Any(run => run.Text == headingAccent) == true);
+        AssertBrush(accent, heading.Inlines!.OfType<Run>()
+            .Single(run => run.Text == headingAccent).Foreground);
+
+        var workstation = window.FindControl<Border>("AccessWorkstationBadge")!;
+        var highlights = window.FindControl<StackPanel>("AccessHighlights")!;
+        AssertBrush(accent, workstation.BorderBrush);
+        AssertBrush(accent, Assert.Single(workstation.GetVisualDescendants().OfType<TextBlock>()).Foreground);
+        AssertBrush(accent, Assert.Single(workstation.GetVisualDescendants().OfType<Icon>()).Stroke);
+        var icons = highlights.GetVisualDescendants().OfType<Icon>().Where(icon => icon.IsEffectivelyVisible).ToArray();
+        Assert.Equal(3, icons.Length);
+        Assert.All(icons, icon =>
+        {
+            AssertBrush(accent, icon.Stroke);
+            AssertBrush(outline, icon.FindAncestorOfType<Border>()!.BorderBrush);
+        });
+
+        foreach (var name in inputs)
+        {
+            var input = window.FindControl<TextBox>(name)!;
+            Assert.True(input.IsEffectivelyVisible);
+            var frame = InputFrame(input);
+            AssertBrush(input.IsFocused ? accent : outline, frame.BorderBrush);
+        }
+
+        var firstInput = window.FindControl<TextBox>(inputs[0])!;
+        Assert.True(firstInput.Focus(NavigationMethod.Tab));
+        Dispatcher.UIThread.RunJobs();
+        var focusedFrame = InputFrame(firstInput);
+        AssertBrush(accent, focusedFrame.BorderBrush);
+        Assert.True(focusedFrame.BorderThickness.Left > 1);
+
+        var primary = ButtonFace(primaryButton);
+        AssertBrush(accent, primary.Background);
+        AssertBrush(accent, primary.BorderBrush);
+        var secondary = ButtonFace(secondaryButton);
+        AssertBrush(accent, secondary.Foreground);
+        AssertBrush(accent, secondary.BorderBrush);
+
+        static Border InputFrame(TextBox input) => Assert.Single(input.GetVisualDescendants().OfType<Border>(),
+            border => border.Name == "PART_BorderElement");
+
+        ContentPresenter ButtonFace(string name)
+        {
+            var button = window.FindControl<Button>(name)!;
+            Assert.True(button.IsEffectivelyVisible && button.IsEnabled);
+            return Assert.Single(button.GetVisualDescendants().OfType<ContentPresenter>(),
+                presenter => presenter.Name == "PART_ContentPresenter");
+        }
+    }
+
+    private static void AssertBrush(string expected, IBrush? brush) =>
+        Assert.Equal(Color.Parse(expected), Assert.IsAssignableFrom<ISolidColorBrush>(brush).Color);
+
+    [Theory]
+    [InlineData("#FF7A0B", "#000000")]
+    [InlineData("#F80A11", "#000000")]
+    [InlineData("#000000", "#FFFFFF")]
+    [InlineData("#FFFFFF", "#000000")]
+    public async Task HeartbeatChangesPortalAccentInPlaceAndLegacyResponseRestoresTheme(
+        string accent, string buttonText)
+    {
+        // Heartbeat меняет вид входа и регистрации без перезапуска, сохраняя контраст кнопки.
+        // Ответ старого сервера без акцента возвращает цвет темы даже в открытой регистрации.
+        using var session = HeadlessUnitTestSession.StartNew(typeof(SkiaTestApp));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await session.Dispatch(async () =>
+        {
+            var backend = DispatchProxy.Create<IOfflineTestBackend, NoNetwork>();
+            var transport = (NoNetwork)backend;
+            var coordinator = new ClientSessionCoordinator(backend);
+            var viewModel = new MainViewModel(coordinator, new TestCredentials(),
+                deviceId: Device, clock: () => TestTime);
+            var window = new MainWindow(new TestHost(viewModel));
+            window.Show();
+            try
+            {
+                viewModel.PortalIdentifier = "player";
+                viewModel.PortalPassword = "test-password";
+                await ReceiveHeartbeat(new(Device, "vip", "vip", AccentColor: accent));
+                AssertPrimaryButton("PortalLoginButton", accent, buttonText);
+
+                viewModel.ShowPortalRegistration();
+                viewModel.PortalNickname = "player";
+                viewModel.PortalPhone = "+79000000000";
+                viewModel.PortalRegistrationPassword = "test-password";
+                AssertPrimaryButton("PortalRegisterButton", accent, buttonText);
+
+                await ReceiveHeartbeat(new(Device, "vip", "vip"));
+                AssertPrimaryButton("PortalRegisterButton", "#C49BFF", "#11180C");
+                AssertBrush("#C49BFF", window.FindControl<Border>("AccessPortalBrand")!.BorderBrush);
+            }
+            finally
+            {
+                viewModel.ApplyDeploymentBlock(true);
+                viewModel.AuthorizeUpdateShutdown();
+                Dispatcher.UIThread.RunJobs();
+                window.Close();
+            }
+            return true;
+
+            async Task ReceiveHeartbeat(WorkstationHeartbeatSnapshot response)
+            {
+                transport.Heartbeat = response;
+                using var delivered = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
+                try
+                {
+                    await coordinator.RunWorkstationHeartbeatLoopAsync(Device, "test", [],
+                        onThemeReceived: viewModel.ApplyTheme,
+                        cancellationToken: delivered.Token,
+                        refreshSessionSnapshot: () =>
+                        {
+                            delivered.Cancel();
+                            return Task.CompletedTask;
+                        });
+                }
+                catch (OperationCanceledException) when (!timeout.IsCancellationRequested)
+                {
+                    // Достаточно одного ответа, следующего тика не ждём.
+                }
+            }
+
+            void AssertPrimaryButton(string name, string fill, string foreground)
+            {
+                Dispatcher.UIThread.RunJobs();
+                window.UpdateLayout();
+                var button = window.FindControl<Button>(name)!;
+                Assert.True(button.IsEffectivelyVisible && button.IsEnabled);
+                var face = Assert.Single(button.GetVisualDescendants().OfType<ContentPresenter>(),
+                    presenter => presenter.Name == "PART_ContentPresenter");
+                AssertBrush(fill, face.Background);
+                AssertBrush(foreground, face.Foreground);
+            }
+        }, timeout.Token);
+    }
 
     [Theory]
     [InlineData(false)]
@@ -90,6 +294,7 @@ public sealed class AccessGateWallpaperTests
         window.Show();
         try
         {
+            viewModel.ApplyTheme("vip", "#F80A11");
             var zoneImage = window.FindControl<Image>("ZoneAccessGateBackground")!;
             var defaultImage = window.FindControl<Image>("AccessGateBackground")!;
             var widget = window.FindControl<Border>("PortalWidgetSurface")!;
@@ -123,6 +328,10 @@ public sealed class AccessGateWallpaperTests
             Assert.True(viewModel.TryEnterMaintenance());
             Dispatcher.UIThread.RunJobs();
             Assert.True(maintenance.IsEffectivelyVisible);
+            Assert.False(window.FindControl<Border>("AccessPortalBrand")!.IsEffectivelyVisible);
+            Assert.True(window.FindControl<StackPanel>("AccessLegacyBrand")!.IsEffectivelyVisible);
+            AssertBrush("#3C5960", window.FindControl<Border>("AccessLoginCard")!.BorderBrush);
+            AssertBrush("#293F43", window.FindControl<Border>("AccessFormCard")!.BorderBrush);
             Assert.False(zoneImage.IsEffectivelyVisible);
             Assert.True(defaultImage.IsEffectivelyVisible);
             Assert.Equal(defaultPixel, RenderBackground(window));
@@ -157,6 +366,12 @@ public sealed class AccessGateWallpaperTests
             await viewModel.RecoverV2SessionAsync(new V2LocalLedgerRecoveryCoordinator(ledger), token);
             Dispatcher.UIThread.RunJobs();
             Assert.True(widget.IsEffectivelyVisible);
+            Assert.False(window.FindControl<Border>("AccessPortalBrand")!.IsEffectivelyVisible);
+            var widgetLabels = window.FindControl<Grid>("WidgetHeader")!.GetVisualDescendants().OfType<TextBlock>()
+                .Where(text => text.IsEffectivelyVisible).Select(text => text.Text);
+            Assert.Contains("H", widgetLabels);
+            Assert.Contains("HUBSHELL", widgetLabels);
+            AssertBrush("#246176", widget.BorderBrush);
             Assert.False(zoneImage.IsEffectivelyVisible);
             Assert.NotNull(zoneImage.Source);
             Assert.Same(widgetBackground, widget.Background);
@@ -251,8 +466,11 @@ public sealed class AccessGateWallpaperTests
 
     public class NoNetwork : DispatchProxy
     {
+        public WorkstationHeartbeatSnapshot? Heartbeat { get; set; }
+
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) => targetMethod?.Name switch
         {
+            nameof(IBackendClient.SendHeartbeatAsync) when Heartbeat is not null => Task.FromResult(Heartbeat),
             nameof(IClientPortalGateway.Logout) => null,
             nameof(IAsyncDisposable.DisposeAsync) => ValueTask.CompletedTask,
             _ => throw new InvalidOperationException("В этом сценарии сеть не используется."),

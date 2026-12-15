@@ -1,0 +1,83 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { expect, it, vi } from "vitest";
+import { GameClubApi, type BackendWorkstationGroup } from "../../api";
+import { GroupSettingsPanel } from "./SettingsScreen";
+
+const standard = {
+  id: "standard",
+  name: "Обычный зал",
+  theme: "standard",
+  per_minute_price_cents: 0,
+  updated_at: null,
+} satisfies BackendWorkstationGroup;
+const vip = { ...standard, id: "vip", name: "VIP", theme: "vip" } satisfies BackendWorkstationGroup;
+
+function openEditor(group: BackendWorkstationGroup) {
+  const fetcher = vi.fn(async (_url: string, _init: RequestInit) => Response.json(group));
+  vi.stubGlobal("fetch", fetcher);
+  const saved = vi.fn();
+  render(<GroupSettingsPanel api={new GameClubApi()} group={group}
+    onClose={vi.fn()} onSaved={saved} onWallpaperChanged={vi.fn()} />);
+  const save = screen.getByRole("button", { name: "Сохранить группу" });
+  return {
+    hex: screen.getByLabelText("Цвет акцента в формате #RRGGBB"),
+    picker: screen.getByLabelText("Палитра акцента"),
+    reset: screen.getByRole("button", { name: "Сбросить к теме" }),
+    save,
+    fetcher,
+    async saveGroup() {
+      fireEvent.click(save);
+      await waitFor(() => expect(saved).toHaveBeenCalled());
+      const request = fetcher.mock.calls.find(([url]) => url === `/api/v1/workstation-groups/${group.id}`);
+      expect(request?.[1].method).toBe("PUT");
+      return JSON.parse(String(request?.[1].body));
+    },
+  };
+}
+
+it("сохраняет оранжевый цвет обычной группы из палитры", async () => {
+  const editor = openEditor(standard);
+  expect(editor.hex).toHaveValue("");
+  expect(editor.picker).toHaveValue("#b6f35a");
+  fireEvent.change(editor.picker, { target: { value: "#ff7a0b" } });
+  expect(editor.hex).toHaveValue("#FF7A0B");
+  expect(await editor.saveGroup()).toMatchObject({ accent_color: "#FF7A0B" });
+});
+
+it("блокирует отправку неверного HEX и сохраняет красный цвет VIP в верхнем регистре", async () => {
+  const editor = openEditor(vip);
+  fireEvent.change(editor.hex, { target: { value: "#oops" } });
+  expect(editor.hex).toBeInvalid();
+  expect(editor.save).toBeDisabled();
+  fireEvent.click(editor.save);
+  const form = editor.save.closest("form");
+  if (!form) throw new Error("Не найдена форма группы");
+  fireEvent.submit(form);
+  expect(editor.fetcher).not.toHaveBeenCalled();
+
+  fireEvent.change(editor.hex, { target: { value: "#f80a11" } });
+  expect(editor.hex).toBeValid();
+  expect(editor.picker).toHaveValue("#f80a11");
+  expect(await editor.saveGroup()).toMatchObject({ accent_color: "#F80A11" });
+});
+
+it("сбрасывает сохранённый акцент к теме и отправляет явный null", async () => {
+  const editor = openEditor({ ...vip, accent_color: "#F80A11" });
+  expect(editor.hex).toHaveValue("#F80A11");
+  fireEvent.click(editor.reset);
+  expect(editor.hex).toHaveValue("");
+  expect(editor.picker).toHaveValue("#c49bff");
+  expect(editor.reset).toBeDisabled();
+  expect(await editor.saveGroup()).toMatchObject({ accent_color: null });
+});
+
+it.each([
+  { scenario: "старый ответ без поля", group: standard },
+  { scenario: "свой цвет сохранён", group: { ...standard, accent_color: "#FF7A0B" } },
+])(
+  "не отправляет неизменённый акцент: $scenario",
+  async ({ group }) => {
+    const editor = openEditor(group);
+    expect(await editor.saveGroup()).not.toHaveProperty("accent_color");
+  },
+);

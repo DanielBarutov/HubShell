@@ -11,6 +11,7 @@ import type {
   RelaySettings,
   BackendLockdownPolicy,
   BackendWorkstationGroup,
+  WorkstationGroupPayload,
   BackendZoneWallpaper,
   BackendClient,
   BackendGuest,
@@ -214,7 +215,7 @@ export class GameClubApi {
 
   async saveWorkstationGroup(
     groupId: string,
-    payload: { name: string; theme: BackendWorkstationGroup["theme"]; per_minute_price_cents: number },
+    payload: WorkstationGroupPayload,
   ): Promise<BackendWorkstationGroup> {
     return this.request<BackendWorkstationGroup>(`/workstation-groups/${encodeURIComponent(groupId)}`, {
       method: "PUT",
@@ -222,7 +223,7 @@ export class GameClubApi {
     });
   }
 
-  async createWorkstationGroup(payload: { name: string; theme: BackendWorkstationGroup["theme"]; per_minute_price_cents: number }): Promise<BackendWorkstationGroup> {
+  async createWorkstationGroup(payload: WorkstationGroupPayload): Promise<BackendWorkstationGroup> {
     return this.request<BackendWorkstationGroup>("/workstation-groups", {
       method: "POST",
       body: JSON.stringify(payload),

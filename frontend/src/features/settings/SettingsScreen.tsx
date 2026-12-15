@@ -425,6 +425,14 @@ function LiveSettingsLayout({
   );
 }
 
+// shortcut: Mirrors Windows theme accents for the picker; use server values if themes become configurable.
+const themeAccentColors = {
+  standard: "#B6F35A",
+  vip: "#C49BFF",
+  neon: "#5BE7FF",
+  minimal: "#ADB5BD",
+};
+
 export function GroupSettingsPanel({
   api,
   group,
@@ -443,6 +451,9 @@ export function GroupSettingsPanel({
   const [theme, setTheme] = useState<BackendWorkstationGroup["theme"]>(
     group?.theme ?? "standard",
   );
+  const [accentDraft, setAccentDraft] = useState<string | null>();
+  const accentColor = accentDraft === undefined ? group?.accent_color ?? null : accentDraft;
+  const accentInvalid = accentColor !== null && !/^#[0-9a-f]{6}$/i.test(accentColor);
   const [perMinutePrice, setPerMinutePrice] = useState(
     group ? String(group.per_minute_price_cents / 100) : "0",
   );
@@ -484,6 +495,7 @@ export function GroupSettingsPanel({
     setGroupId(group?.id ?? "");
     setName(group?.name ?? "");
     setTheme(group?.theme ?? "standard");
+    setAccentDraft(undefined);
     setPerMinutePrice(group ? String(group.per_minute_price_cents / 100) : "0");
     setManagerPassword("");
     setDeploymentMode(group?.lockdown_policy?.deployment_mode ?? "app_gate");
@@ -511,6 +523,7 @@ export function GroupSettingsPanel({
 
   const submit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (accentInvalid) return;
     if (!groupId.trim() || !name.trim()) {
       setError("Укажите идентификатор и название группы");
       return;
@@ -526,6 +539,7 @@ export function GroupSettingsPanel({
       await api.saveWorkstationGroup(groupId, {
         name: name.trim(),
         theme,
+        accent_color: accentDraft?.toUpperCase() ?? accentDraft,
         per_minute_price_cents: Math.round(perMinutePriceRubles * 100),
       });
       const policy: BackendLockdownPolicy = {
@@ -633,6 +647,43 @@ export function GroupSettingsPanel({
             ))}
           </select>
         </label>
+        <fieldset className="flex flex-col gap-2 text-sm" disabled={submitting}>
+          <legend className="mb-2">Акцент экрана входа</legend>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              aria-label="Палитра акцента"
+              className="input input-sm w-10 cursor-pointer p-1"
+              type="color"
+              value={accentInvalid ? themeAccentColors[theme] : accentColor ?? themeAccentColors[theme]}
+              onChange={(event) => setAccentDraft(event.target.value.toUpperCase())}
+            />
+            <input
+              aria-label="Цвет акцента в формате #RRGGBB"
+              aria-describedby="group-accent-hint"
+              aria-invalid={accentInvalid}
+              className={`input input-sm w-28 font-mono${accentInvalid ? " input-error" : ""}`}
+              value={accentColor ?? ""}
+              placeholder="#RRGGBB"
+              spellCheck={false}
+              onChange={(event) => setAccentDraft(event.target.value)}
+            />
+            <button
+              className="btn btn-ghost btn-sm"
+              type="button"
+              disabled={accentColor === null}
+              onClick={() => setAccentDraft(null)}
+            >
+              Сбросить к теме
+            </button>
+          </div>
+          <span id="group-accent-hint" className={`text-xs ${accentInvalid ? "text-error" : "text-base-content/60"}`}>
+            {accentInvalid
+              ? "Введите цвет в формате #RRGGBB, например #FF6600."
+              : accentColor === null
+                ? "Используется цвет выбранной темы."
+                : "Свой цвет для входа и регистрации."}
+          </span>
+        </fieldset>
         <label className="flex min-w-0 flex-col gap-2 text-sm">
           Режим блокировки Windows
           <select
@@ -768,7 +819,7 @@ export function GroupSettingsPanel({
         )}
         <button
           className="primary-button btn btn-primary btn-block w-full bg-primary! text-primary-content!"
-          disabled={submitting}
+          disabled={submitting || accentInvalid}
         >
           {submitting ? "Сохраняем..." : "Сохранить группу"}
         </button>

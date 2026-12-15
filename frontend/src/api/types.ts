@@ -55,11 +55,17 @@ export type BackendWorkstationGroup = {
   id: string;
   name: string;
   theme: "standard" | "vip" | "neon" | "minimal";
+  accent_color?: string | null;
   per_minute_price_cents: number;
   updated_at: string | null;
   lockdown_policy?: BackendLockdownPolicy;
   wallpaper?: BackendZoneWallpaper | null;
 };
+
+export type WorkstationGroupPayload = Pick<
+  BackendWorkstationGroup,
+  "name" | "theme" | "per_minute_price_cents" | "accent_color"
+>;
 
 export type BackendClient = {
   id: string;

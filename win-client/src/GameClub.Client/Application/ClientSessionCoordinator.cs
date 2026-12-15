@@ -157,7 +157,7 @@ public sealed class ClientSessionCoordinator
         string deviceId,
         string clientVersion,
         IReadOnlyCollection<string> capabilities,
-        Action<string>? onThemeReceived = null,
+        Action<string, string>? onThemeReceived = null,
         Action<string>? onWorkstationNameReceived = null,
         Action<string>? onManagerPasswordVerifierReceived = null,
         Action<WorkstationLockdownPolicySnapshot>? onLockdownPolicyReceived = null,
@@ -194,10 +194,7 @@ public sealed class ClientSessionCoordinator
                 onConnectionStateChanged?.Invoke(ClientConnectionState.Online);
                 onWallpaperReceived?.Invoke(heartbeat.Wallpaper);
                 onReservationReceived?.Invoke(heartbeat.ReservationStartsAt, heartbeat.ReservationEndsAt);
-                if (!string.IsNullOrWhiteSpace(heartbeat.Theme))
-                {
-                    onThemeReceived?.Invoke(heartbeat.Theme);
-                }
+                onThemeReceived?.Invoke(heartbeat.Theme, heartbeat.AccentColor);
                 if (!string.IsNullOrWhiteSpace(heartbeat.WorkstationName))
                 {
                     onWorkstationNameReceived?.Invoke(heartbeat.WorkstationName);
