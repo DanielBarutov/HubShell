@@ -17,10 +17,13 @@ loki.process "pc9_files" {
       expression = `^\d{4}-\d\d-\d\dT[^ ]+ level=(?P<level>INFO|WARN|ERROR) category=(?P<category>startup|bootstrap|connection|enrollment|heartbeat|transport|wallpaper) thread=\d+ (?:(?P<desktop>Desktop wallpaper was not reconciled: )(?:IOException|UnauthorizedAccessException|JsonException|COMException|InvalidOperationException|ArgumentException|AggregateException)\r?$|Wallpaper was not reconciled: (?P<wallpaper_error>InvalidDataException|IOException|UnauthorizedAccessException|JsonException|COMException|InvalidOperationException|ArgumentException|AggregateException|RpcException)\r?$|.*)$`
     }
 
-    // shortcut: the client reports hash mismatch as InvalidDataException; use a distinct code if the client exposes one.
+    stage.regex {
+      expression = `^\d{4}-\d\d-\d\dT[^ ]+ level=INFO category=wallpaper thread=\d+ (?P<diagnostic>outcome=(?:assigned|unassigned|applied|desktop_unavailable|unsupported_background|background_changed|hash_mismatch|desktop_failed|validation_failed|reconcile_failed))\r?$`
+    }
+
     stage.template {
       source   = "summary"
-      template = `{{ if eq .category "wallpaper" }}{{ if .desktop }}category=wallpaper outcome=desktop_failed{{ else if eq .wallpaper_error "InvalidDataException" }}category=wallpaper outcome=validation_failed{{ else if .wallpaper_error }}category=wallpaper outcome=reconcile_failed{{ end }}{{ else if .category }}category={{ .category }} level={{ .level }}{{ end }}`
+      template = `{{ if eq .category "wallpaper" }}{{ if .diagnostic }}category=wallpaper {{ .diagnostic }}{{ else if .desktop }}category=wallpaper outcome=desktop_failed{{ else if eq .wallpaper_error "InvalidDataException" }}category=wallpaper outcome=validation_failed{{ else if .wallpaper_error }}category=wallpaper outcome=reconcile_failed{{ end }}{{ else if .category }}category={{ .category }} level={{ .level }}{{ end }}`
     }
   }
 
@@ -42,7 +45,7 @@ loki.process "pc9_files" {
   }
 
   stage.match {
-    selector            = `{job=~"hubshell-client|hubshell-startup"} !~ "^(category=(startup|bootstrap|connection|enrollment|heartbeat|transport) level=(INFO|WARN|ERROR)|category=wallpaper outcome=(desktop_failed|validation_failed|reconcile_failed)|level=INFO event=(Avalonia Windows startup|Avalonia Windows transparency fallback|HubShell tray registration did not succeed|Avalonia Windows tray message handler initialized)|level=ERROR event=(Avalonia Windows startup failed|Unhandled AppDomain exception|Unobserved task exception|Desktop foreground tracking failed|Avalonia Windows tray initialization failed|Access-gate keyboard hook failed))$"`
+    selector            = `{job=~"hubshell-client|hubshell-startup"} !~ "^(category=(startup|bootstrap|connection|enrollment|heartbeat|transport) level=(INFO|WARN|ERROR)|category=wallpaper outcome=(assigned|unassigned|applied|desktop_unavailable|unsupported_background|background_changed|hash_mismatch|desktop_failed|validation_failed|reconcile_failed)|level=INFO event=(Avalonia Windows startup|Avalonia Windows transparency fallback|HubShell tray registration did not succeed|Avalonia Windows tray message handler initialized)|level=ERROR event=(Avalonia Windows startup failed|Unhandled AppDomain exception|Unobserved task exception|Desktop foreground tracking failed|Avalonia Windows tray initialization failed|Access-gate keyboard hook failed))$"`
     action              = "drop"
     drop_counter_reason = "pc9_file_not_allowlisted"
   }

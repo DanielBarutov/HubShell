@@ -32,9 +32,12 @@ public sealed class WorkstationWallpaperCacheTests : IDisposable
     {
         // Неверные SHA-256 и тип файла не оставляют изображение в кеше.
         var hash = matchingHash ? Hash : new string('0', 64);
-        await Assert.ThrowsAsync<InvalidDataException>(() =>
-            new WorkstationWallpaperCache(_directory.FullName).GetAsync(hash,
-                _ => Task.FromResult<(string, ReadOnlyMemory<byte>)>((mediaType, Png)), default));
+        Task Download() => new WorkstationWallpaperCache(_directory.FullName).GetAsync(hash,
+            _ => Task.FromResult<(string, ReadOnlyMemory<byte>)>((mediaType, Png)), default);
+        if (matchingHash)
+            await Assert.ThrowsAsync<InvalidDataException>(Download);
+        else
+            await Assert.ThrowsAsync<WallpaperHashMismatchException>(Download);
         Assert.Empty(_directory.GetFiles());
     }
 
