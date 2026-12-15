@@ -1,0 +1,10 @@
+// Append only on a managed PC and only if the channel exists and is enabled.
+loki.source.windowsevent "mdm_admin" {
+  eventlog_name          = "Microsoft-Windows-DeviceManagement-Enterprise-Diagnostics-Provider/Admin"
+  use_incoming_timestamp = true
+  exclude_event_data     = true
+  exclude_event_message  = true
+  exclude_user_data      = true
+  labels                 = {host = "PC9", job = "windows-event"}
+  forward_to             = [loki.process.pc9_events.receiver]
+}

@@ -232,6 +232,18 @@ services:
       - gameclub-loki-data:/loki
     restart: unless-stopped
 
+  client-loki-push:
+    image: nginx:1.28-alpine
+    profiles: ["client-logs"]
+    ports:
+      - "${HUBSHELL_CLIENT_LOG_BIND_HOST:-127.0.0.1}:${HUBSHELL_CLIENT_LOG_PORT:-8443}:8443"
+    volumes:
+      - ./deploy/observability/client-loki-push.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      loki:
+        condition: service_started
+    restart: unless-stopped
+
   tempo:
     image: grafana/tempo:2.7.2
     command: ["-config.file=/etc/tempo/config.yml"]
