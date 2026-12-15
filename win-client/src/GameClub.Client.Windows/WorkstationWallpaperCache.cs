@@ -2,6 +2,9 @@ using System.Security.Cryptography;
 
 namespace GameClub.Client.Windows;
 
+internal sealed class WallpaperHashMismatchException()
+    : IOException("Wallpaper bytes do not match the assignment.");
+
 internal sealed class WorkstationWallpaperCache(string directory)
 {
     private const int MaxBytes = 5 * 1024 * 1024;
@@ -43,8 +46,10 @@ internal sealed class WorkstationWallpaperCache(string directory)
             "image/png" => ".png",
             _ => throw new InvalidDataException("Unsupported wallpaper media type."),
         };
-        if (!Valid(content.Span, suffix, hash))
-            throw new InvalidDataException("Wallpaper bytes do not match the assignment.");
+        if (!ValidImage(content.Span, suffix))
+            throw new InvalidDataException("Invalid wallpaper content.");
+        if (!SHA256.HashData(content.Span).AsSpan().SequenceEqual(hash))
+            throw new WallpaperHashMismatchException();
 
         var target = stem + suffix;
         // shortcut: retain verified files used by Explorer; add eviction if profiles accumulate many images.
@@ -65,7 +70,9 @@ internal sealed class WorkstationWallpaperCache(string directory)
     }
 
     private static bool Valid(ReadOnlySpan<byte> bytes, string extension, byte[] hash) =>
+        ValidImage(bytes, extension) && SHA256.HashData(bytes).AsSpan().SequenceEqual(hash);
+
+    private static bool ValidImage(ReadOnlySpan<byte> bytes, string extension) =>
         bytes.Length is > 0 and <= MaxBytes &&
-        bytes.StartsWith(extension == ".jpg" ? JpegSignature : PngSignature) &&
-        SHA256.HashData(bytes).AsSpan().SequenceEqual(hash);
+        bytes.StartsWith(extension == ".jpg" ? JpegSignature : PngSignature);
 }

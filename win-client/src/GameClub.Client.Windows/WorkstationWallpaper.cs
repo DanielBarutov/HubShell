@@ -28,6 +28,7 @@ internal sealed class WorkstationWallpaper(
     private WorkstationWallpaperSnapshot? _observed;
     private WorkstationWallpaperSnapshot? _shown;
     private CancellationTokenSource? _work;
+    private readonly HashSet<string> _reported = [];
 
     internal void Cancel()
     {
@@ -48,6 +49,11 @@ internal sealed class WorkstationWallpaper(
             assignment = null;
         if (assignment is null || assignment == _observed && _work is not null)
             return;
+        if (assignment != _observed)
+        {
+            _reported.Clear();
+            Report(assignment.IsUnassigned ? "unassigned" : "assigned");
+        }
         Cancel();
 
         _observed = assignment;
@@ -73,14 +79,22 @@ internal sealed class WorkstationWallpaper(
             try
             {
                 var state = ReadState();
-                if (Recover(ref state) && state?.LastApplied?.Assignment != assignment &&
-                    state?.Skipped != assignment && desktop.TryCapture(out var expected) &&
-                    expected is not null && File.Exists(expected.Path))
+                if (!Recover(ref state))
+                    Report("desktop_unavailable");
+                else if (state?.LastApplied?.Assignment == assignment)
+                    Report("applied");
+                else if (state?.Skipped == assignment)
+                    Report("background_changed");
+                else if (!desktop.TryCapture(out var expected))
+                    Report("desktop_unavailable");
+                else if (expected is null || !File.Exists(expected.Path))
+                    Report("unsupported_background");
+                else
                     preparedDesktop = (state, expected);
             }
             catch (Exception error) when (IsReconcileError(error))
             {
-                ClientLog.Warning("wallpaper", $"Desktop wallpaper was not reconciled: {error.GetType().Name}");
+                Report("desktop_failed");
             }
             if (preparedDesktop is null && _shown == assignment)
                 return;
@@ -99,9 +113,18 @@ internal sealed class WorkstationWallpaper(
         catch (Exception) when (token.IsCancellationRequested)
         {
         }
-        catch (Exception error) when (IsReconcileError(error) || error is RpcException)
+        catch (Exception error) when (IsReconcileError(error) || error is RpcException or InvalidDataException)
         {
-            ClientLog.Warning("wallpaper", $"Wallpaper was not reconciled: {error.GetType().Name}");
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (ReferenceEquals(_work, work) && !token.IsCancellationRequested)
+                    Report(error switch
+                    {
+                        WallpaperHashMismatchException => "hash_mismatch",
+                        InvalidDataException => "validation_failed",
+                        _ => "reconcile_failed",
+                    });
+            });
         }
         finally
         {
@@ -112,6 +135,12 @@ internal sealed class WorkstationWallpaper(
                 work.Dispose();
             });
         }
+    }
+
+    private void Report(string outcome)
+    {
+        if (_reported.Add(outcome))
+            ClientLog.Info("wallpaper", $"outcome={outcome}");
     }
 
     private void ClearAccessGateBackground()
@@ -158,6 +187,13 @@ internal sealed class WorkstationWallpaper(
             Save(before with { Skipped = assignment });
         else if (result != ChangeResult.Unavailable)
             Save(before.LastApplied is null && before.Skipped is null ? null : before);
+        Report(result switch
+        {
+            ChangeResult.Changed or ChangeResult.Unchanged => "applied",
+            ChangeResult.BackgroundChanged => "background_changed",
+            ChangeResult.Unavailable => "desktop_unavailable",
+            _ => "unsupported_background",
+        });
     }
 
     private State? ReadState()
