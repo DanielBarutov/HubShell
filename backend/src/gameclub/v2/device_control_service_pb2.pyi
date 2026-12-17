@@ -49,17 +49,19 @@ class DeviceEnrollmentResponse(_message.Message):
     def __init__(self, state: _Optional[str] = ..., device_id: _Optional[str] = ..., workstation_id: _Optional[str] = ..., workstation_name: _Optional[str] = ..., access_token: _Optional[str] = ..., expires_in: _Optional[int] = ...) -> None: ...
 
 class DeviceHeartbeatRequest(_message.Message):
-    __slots__ = ("device_id", "client_version", "capabilities")
+    __slots__ = ("device_id", "client_version", "capabilities", "windows_restrictions_report")
     DEVICE_ID_FIELD_NUMBER: _ClassVar[int]
     CLIENT_VERSION_FIELD_NUMBER: _ClassVar[int]
     CAPABILITIES_FIELD_NUMBER: _ClassVar[int]
+    WINDOWS_RESTRICTIONS_REPORT_FIELD_NUMBER: _ClassVar[int]
     device_id: str
     client_version: str
     capabilities: _containers.RepeatedScalarFieldContainer[str]
-    def __init__(self, device_id: _Optional[str] = ..., client_version: _Optional[str] = ..., capabilities: _Optional[_Iterable[str]] = ...) -> None: ...
+    windows_restrictions_report: WindowsRestrictionsReport
+    def __init__(self, device_id: _Optional[str] = ..., client_version: _Optional[str] = ..., capabilities: _Optional[_Iterable[str]] = ..., windows_restrictions_report: _Optional[_Union[WindowsRestrictionsReport, _Mapping]] = ...) -> None: ...
 
 class DeviceHeartbeatResponse(_message.Message):
-    __slots__ = ("device_id", "workstation_id", "workstation_name", "group_id", "theme", "manager_password_verifier", "lockdown_policy", "reservation_starts_at", "reservation_ends_at", "time_notification_rules", "wallpaper", "accent_color")
+    __slots__ = ("device_id", "workstation_id", "workstation_name", "group_id", "theme", "manager_password_verifier", "lockdown_policy", "reservation_starts_at", "reservation_ends_at", "time_notification_rules", "wallpaper", "accent_color", "windows_restrictions")
     DEVICE_ID_FIELD_NUMBER: _ClassVar[int]
     WORKSTATION_ID_FIELD_NUMBER: _ClassVar[int]
     WORKSTATION_NAME_FIELD_NUMBER: _ClassVar[int]
@@ -72,6 +74,7 @@ class DeviceHeartbeatResponse(_message.Message):
     TIME_NOTIFICATION_RULES_FIELD_NUMBER: _ClassVar[int]
     WALLPAPER_FIELD_NUMBER: _ClassVar[int]
     ACCENT_COLOR_FIELD_NUMBER: _ClassVar[int]
+    WINDOWS_RESTRICTIONS_FIELD_NUMBER: _ClassVar[int]
     device_id: str
     workstation_id: str
     workstation_name: str
@@ -84,7 +87,34 @@ class DeviceHeartbeatResponse(_message.Message):
     time_notification_rules: _containers.RepeatedCompositeFieldContainer[TimeNotificationRule]
     wallpaper: DeviceWallpaperState
     accent_color: str
-    def __init__(self, device_id: _Optional[str] = ..., workstation_id: _Optional[str] = ..., workstation_name: _Optional[str] = ..., group_id: _Optional[str] = ..., theme: _Optional[str] = ..., manager_password_verifier: _Optional[str] = ..., lockdown_policy: _Optional[_Union[WorkstationLockdownPolicy, _Mapping]] = ..., reservation_starts_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., reservation_ends_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., time_notification_rules: _Optional[_Iterable[_Union[TimeNotificationRule, _Mapping]]] = ..., wallpaper: _Optional[_Union[DeviceWallpaperState, _Mapping]] = ..., accent_color: _Optional[str] = ...) -> None: ...
+    windows_restrictions: WindowsRestrictions
+    def __init__(self, device_id: _Optional[str] = ..., workstation_id: _Optional[str] = ..., workstation_name: _Optional[str] = ..., group_id: _Optional[str] = ..., theme: _Optional[str] = ..., manager_password_verifier: _Optional[str] = ..., lockdown_policy: _Optional[_Union[WorkstationLockdownPolicy, _Mapping]] = ..., reservation_starts_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., reservation_ends_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., time_notification_rules: _Optional[_Iterable[_Union[TimeNotificationRule, _Mapping]]] = ..., wallpaper: _Optional[_Union[DeviceWallpaperState, _Mapping]] = ..., accent_color: _Optional[str] = ..., windows_restrictions: _Optional[_Union[WindowsRestrictions, _Mapping]] = ...) -> None: ...
+
+class WindowsRestrictions(_message.Message):
+    __slots__ = ("version", "lock_wallpaper", "lock_theme", "read_only_desktop", "restore_shortcut_layout", "block_chrome_downloads", "clean_chrome_profile")
+    VERSION_FIELD_NUMBER: _ClassVar[int]
+    LOCK_WALLPAPER_FIELD_NUMBER: _ClassVar[int]
+    LOCK_THEME_FIELD_NUMBER: _ClassVar[int]
+    READ_ONLY_DESKTOP_FIELD_NUMBER: _ClassVar[int]
+    RESTORE_SHORTCUT_LAYOUT_FIELD_NUMBER: _ClassVar[int]
+    BLOCK_CHROME_DOWNLOADS_FIELD_NUMBER: _ClassVar[int]
+    CLEAN_CHROME_PROFILE_FIELD_NUMBER: _ClassVar[int]
+    version: str
+    lock_wallpaper: bool
+    lock_theme: bool
+    read_only_desktop: bool
+    restore_shortcut_layout: bool
+    block_chrome_downloads: bool
+    clean_chrome_profile: bool
+    def __init__(self, version: _Optional[str] = ..., lock_wallpaper: _Optional[bool] = ..., lock_theme: _Optional[bool] = ..., read_only_desktop: _Optional[bool] = ..., restore_shortcut_layout: _Optional[bool] = ..., block_chrome_downloads: _Optional[bool] = ..., clean_chrome_profile: _Optional[bool] = ...) -> None: ...
+
+class WindowsRestrictionsReport(_message.Message):
+    __slots__ = ("applied_version", "failed_version")
+    APPLIED_VERSION_FIELD_NUMBER: _ClassVar[int]
+    FAILED_VERSION_FIELD_NUMBER: _ClassVar[int]
+    applied_version: str
+    failed_version: str
+    def __init__(self, applied_version: _Optional[str] = ..., failed_version: _Optional[str] = ...) -> None: ...
 
 class DeviceWallpaperState(_message.Message):
     __slots__ = ("assigned", "unassigned")

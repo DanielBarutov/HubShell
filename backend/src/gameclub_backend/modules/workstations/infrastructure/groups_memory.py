@@ -2,6 +2,7 @@ import dataclasses
 import uuid
 
 from gameclub_backend.modules.workstations.domain import Wallpaper, Workstation, WorkstationGroup
+from gameclub_backend.modules.workstations.domain_windows import WindowsRestrictions
 
 
 class InMemoryWorkstationGroupRepository:
@@ -19,10 +20,24 @@ class InMemoryWorkstationGroupRepository:
         self, group: WorkstationGroup, *, update_accent_color: bool = True
     ) -> WorkstationGroup:
         current = self._items.get(group.id)
-        group = dataclasses.replace(group, wallpaper=current.wallpaper if current else None)
+        group = dataclasses.replace(
+            group,
+            wallpaper=current.wallpaper if current else None,
+            windows_restrictions=current.windows_restrictions if current else WindowsRestrictions(),
+        )
         if current is not None and not update_accent_color:
             group = dataclasses.replace(group, accent_color=current.accent_color)
         self._items[group.id] = group
+        return group
+
+    async def set_windows_restrictions(
+        self, group_id: str, restrictions: WindowsRestrictions
+    ) -> WorkstationGroup | None:
+        group = self._items.get(group_id)
+        if group is None:
+            return None
+        group = dataclasses.replace(group, windows_restrictions=restrictions)
+        self._items[group_id] = group
         return group
 
     async def delete(self, group_id: str) -> None:

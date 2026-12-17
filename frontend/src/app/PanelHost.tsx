@@ -62,7 +62,16 @@ export function PanelHost() {
       {ui.panel === "product" && LIVE_MODE && <ProductPanel api={api} product={ui.selectedProduct ?? undefined} categories={workspace.productCategories} onClose={close} onSaved={refresh} />}
       {ui.panel === "discount" && LIVE_MODE && <DiscountPanel api={api} onClose={close} onSaved={refresh} />}
       {ui.panel === "workstation" && LIVE_MODE && <WorkstationEditor api={api} workstation={selectedPc ?? undefined} groups={workspace.groups} onClose={close} onSaved={refresh} />}
-      {ui.panel === "group" && LIVE_MODE && <GroupSettingsPanel api={api} group={ui.selectedGroup ?? undefined} onClose={close} onSaved={refresh} onWallpaperChanged={() => { void dispatch(refreshWorkspace()); }} />}
+      {ui.panel === "group" && LIVE_MODE && <GroupSettingsPanel
+        api={api}
+        group={ui.selectedGroup ?? undefined}
+        restrictionsGroup={workspace.groups.find((group) => group.id === ui.selectedGroup?.id)}
+        pcs={workspace.workstations}
+        onRestrictionsSaved={() => dispatch(refreshWorkspace()).unwrap()}
+        onClose={close}
+        onSaved={refresh}
+        onWallpaperChanged={() => { void dispatch(refreshWorkspace()); }}
+      />}
       {ui.panel === "payment-method" && LIVE_MODE && <PaymentMethodPanel api={api} method={ui.selectedPaymentMethod ?? undefined} onClose={close} onSaved={refresh} />}
       {ui.panel === "cash-open" && LIVE_MODE && <CashOpenPanel api={api} onClose={close} onSaved={refresh} />}
       {ui.panel === "cash-movement" && LIVE_MODE && ui.selectedCashShift && <CashMovementPanel api={api} shift={ui.selectedCashShift} onClose={close} onSaved={refresh} />}

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { GameClubApi, type BackendWorkstationGroup } from "../../api";
 import { GroupSettingsPanel } from "./SettingsScreen";
@@ -84,3 +84,42 @@ it.each([
     expect(await editor.saveGroup()).not.toHaveProperty("accent_color");
   },
 );
+
+it("сохраняет независимые ограничения и показывает результат применения на каждом ПК", async () => {
+  const options = {
+    lock_wallpaper: false,
+    lock_theme: false,
+    read_only_desktop: true,
+    restore_shortcut_layout: false,
+    block_chrome_downloads: false,
+    clean_chrome_profile: false,
+  };
+  const version = "12345678-new";
+  const group = { ...vip, windows_restrictions: options, windows_restrictions_version: version };
+  const fetcher = vi.fn(async (_url: string, _init: RequestInit) => Response.json(group));
+  vi.stubGlobal("fetch", fetcher);
+  const refresh = vi.fn(async () => {});
+  const pc = { id: "1", name: "Первый", group: "VIP", status: "online" as const };
+  render(<GroupSettingsPanel api={new GameClubApi()} group={group}
+    onClose={vi.fn()} onSaved={vi.fn()} onWallpaperChanged={vi.fn()}
+    onRestrictionsSaved={refresh} pcs={[
+      { ...pc, windowsRestrictions: { zoneId: "vip", appliedVersion: version } },
+      { ...pc, id: "2", name: "Второй", windowsRestrictions: { zoneId: "vip", appliedVersion: "previous" } },
+      { ...pc, id: "3", name: "Третий", windowsRestrictions: { zoneId: "vip", failedVersion: version } },
+      { ...pc, id: "4", name: "Xbox", equipmentType: "xbox", windowsRestrictions: { zoneId: "vip" } },
+    ]} />);
+  expect(screen.getByText(/^Применено/).closest("li")).toHaveTextContent("Первый");
+  expect(screen.getByText(/^Ожидает применения/).closest("li")).toHaveTextContent("Второй");
+  expect(screen.getByText("Ошибка").closest("li")).toHaveTextContent("Третий");
+  expect(screen.queryByText("Xbox")).not.toBeInTheDocument();
+
+  const controls = within(screen.getByRole("group", { name: "Ограничения Windows-клиента" }));
+  expect(controls.getAllByRole("checkbox")).toHaveLength(6);
+  fireEvent.click(controls.getByLabelText("Запретить загрузки в Chrome"));
+  fireEvent.click(screen.getByRole("button", { name: "Сохранить ограничения" }));
+  await waitFor(() => expect(refresh).toHaveBeenCalledOnce());
+  const [url, request] = fetcher.mock.calls[0];
+  expect(url).toBe("/api/v1/workstation-groups/vip/windows-restrictions");
+  expect(request.method).toBe("PUT");
+  expect(JSON.parse(String(request.body))).toEqual({ ...options, block_chrome_downloads: true });
+});

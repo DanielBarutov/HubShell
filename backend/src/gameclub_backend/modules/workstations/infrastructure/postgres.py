@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from sqlalchemy import JSON, DateTime, String, select
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.orm.attributes import flag_modified
 
 from gameclub_backend.application.errors import ApplicationError, ErrorCode
 from gameclub_backend.domain.equipment import EquipmentType
@@ -20,6 +21,7 @@ from gameclub_backend.modules.workstations.domain import (
     validate_map_layout,
 )
 from gameclub_backend.modules.workstations.domain_relay import RelaySettings
+from gameclub_backend.modules.workstations.domain_windows import WindowsRestrictionsReport
 from gameclub_backend.modules.workstations.infrastructure.deployment_freeze import (
     require_membership_change_allowed,
 )
@@ -62,6 +64,9 @@ class WorkstationModel(WorkstationBase):
     client_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
     disabled_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
     capabilities: Mapped[list[str]] = mapped_column(JSON, default=list)
+    windows_restrictions_report: Mapped[dict[str, str | None] | None] = mapped_column(
+        JSON(none_as_null=True)
+    )
     archived_at: Mapped[datetime.datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
@@ -85,6 +90,11 @@ class WorkstationModel(WorkstationBase):
             mac_address=self.mac_address,
             installation_id=self.installation_id,
             session_mode=WorkstationSessionMode(self.session_mode),
+            windows_restrictions_report=(
+                WindowsRestrictionsReport(**self.windows_restrictions_report)
+                if self.windows_restrictions_report is not None
+                else None
+            ),
         )
 
     @classmethod
@@ -184,6 +194,13 @@ class PostgresWorkstationRepository:
             if model is None:
                 session.add(WorkstationModel.from_domain(workstation))
             else:
+                if (
+                    model.installation_id != workstation.installation_id
+                    or model.device_id != workstation.device_id
+                ):
+                    model.windows_restrictions_report = None
+                    # The old installation may have reported after this row was read.
+                    flag_modified(model, "windows_restrictions_report")
                 for key, value in WorkstationModel.from_domain(workstation).__dict__.items():
                     if not key.startswith("_") and key != "map_position":
                         setattr(model, key, value)
@@ -197,12 +214,19 @@ class PostgresWorkstationRepository:
         now: datetime.datetime,
         client_version: str | None,
         capabilities: tuple[str, ...],
+        *,
+        installation_id: str | None = None,
+        windows_restrictions_report: WindowsRestrictionsReport | None = None,
     ) -> Workstation | None:
         async with open_session(self._engine_provider) as session, begin_session(session):
             model = await session.get(
                 WorkstationModel, workstation_id, with_for_update=True, populate_existing=True
             )
             if model is None or model.device_id != device_id:
+                return None
+            if model.archived_at is not None or (
+                installation_id is not None and model.installation_id != installation_id
+            ):
                 return None
             current = model.to_domain()
             if current.status is WorkstationStatus.DISABLED:
@@ -212,6 +236,11 @@ class PostgresWorkstationRepository:
             model.last_seen_at = updated.last_seen_at
             model.client_version = updated.client_version
             model.capabilities = list(updated.capabilities)
+            if windows_restrictions_report is not None:
+                model.windows_restrictions_report = dataclasses.asdict(windows_restrictions_report)
+                updated = dataclasses.replace(
+                    updated, windows_restrictions_report=windows_restrictions_report
+                )
             return updated
 
     async def save_map_positions(self, positions: Mapping[uuid.UUID, MapPosition]) -> None:

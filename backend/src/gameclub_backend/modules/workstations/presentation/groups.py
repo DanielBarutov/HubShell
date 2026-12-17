@@ -2,7 +2,7 @@ import typing
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from gameclub_backend.modules.auth.domain import Principal
 from gameclub_backend.modules.workstations.application.groups import (
@@ -16,6 +16,7 @@ from gameclub_backend.modules.workstations.domain import (
     Wallpaper,
     WorkstationGroup,
 )
+from gameclub_backend.modules.workstations.domain_windows import WindowsRestrictions
 from gameclub_backend.presentation.http.auth import require_permissions
 
 Operator = typing.Annotated[Principal, Depends(require_permissions("workstations.manage"))]
@@ -31,6 +32,17 @@ class WorkstationGroupRequest(BaseModel):
 
 class ManagerPasswordRequest(BaseModel):
     password: str = Field(min_length=8, max_length=128)
+
+
+class WindowsRestrictionsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    lock_wallpaper: StrictBool
+    lock_theme: StrictBool
+    read_only_desktop: StrictBool
+    restore_shortcut_layout: StrictBool
+    block_chrome_downloads: StrictBool
+    clean_chrome_profile: StrictBool
 
 
 class LockdownPolicyRequest(BaseModel):
@@ -115,6 +127,8 @@ class WorkstationGroupResponse(BaseModel):
     updated_at: str | None
     lockdown_policy: LockdownPolicyResponse
     wallpaper: WallpaperResponse | None
+    windows_restrictions: WindowsRestrictions
+    windows_restrictions_version: str
 
     @classmethod
     def from_domain(cls, group: WorkstationGroup) -> "WorkstationGroupResponse":
@@ -127,6 +141,10 @@ class WorkstationGroupResponse(BaseModel):
             updated_at=group.updated_at.isoformat() if group.updated_at else None,
             lockdown_policy=LockdownPolicyResponse.from_domain(group.lockdown_policy),
             wallpaper=WallpaperResponse.from_domain(group.wallpaper) if group.wallpaper else None,
+            windows_restrictions=group.windows_restrictions,
+            windows_restrictions_version=group.windows_restrictions.version(
+                group.id, group.wallpaper.id if group.wallpaper else None
+            ),
         )
 
 
@@ -212,6 +230,16 @@ def create_router(service: WorkstationGroupService) -> APIRouter:
             ) from error
         return WorkstationGroupResponse.from_domain(
             await service.set_lockdown_policy(group_id, policy)
+        )
+
+    @router.put("/{group_id}/windows-restrictions", response_model=WorkstationGroupResponse)
+    async def set_windows_restrictions(
+        group_id: str, body: WindowsRestrictionsRequest, principal: Operator
+    ) -> WorkstationGroupResponse:
+        return WorkstationGroupResponse.from_domain(
+            await service.set_windows_restrictions(
+                principal, group_id, WindowsRestrictions(**body.model_dump())
+            )
         )
 
     @router.put("/{group_id}/manager-password", status_code=status.HTTP_204_NO_CONTENT)

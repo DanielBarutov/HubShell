@@ -28,6 +28,17 @@ export type BackendWorkstation = {
   active_session_status?: string | null;
   session_server_time?: string | null;
   session_snapshot?: BackendSessionSnapshot | null;
+  windows_restrictions_applied_version?: string | null;
+  windows_restrictions_failed_version?: string | null;
+};
+
+export type WindowsRestrictions = {
+  lock_wallpaper: boolean;
+  lock_theme: boolean;
+  read_only_desktop: boolean;
+  restore_shortcut_layout: boolean;
+  block_chrome_downloads: boolean;
+  clean_chrome_profile: boolean;
 };
 
 export type BackendLockdownPolicy = {
@@ -60,6 +71,8 @@ export type BackendWorkstationGroup = {
   updated_at: string | null;
   lockdown_policy?: BackendLockdownPolicy;
   wallpaper?: BackendZoneWallpaper | null;
+  windows_restrictions?: WindowsRestrictions;
+  windows_restrictions_version?: string;
 };
 
 export type WorkstationGroupPayload = Pick<
