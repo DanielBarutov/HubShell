@@ -101,6 +101,34 @@ export type BackendBalanceOperation = {
   payment_parts: BackendPaymentPart[];
 };
 
+export type ClientHistoryKind = "top_up" | "debit" | "minutes" | "session" | "product_sale" | "package_purchase";
+
+export type ClientHistoryCursor = { occurred_at: string; id: string };
+
+export type ClientHistoryEntry = ClientHistoryCursor & {
+  kind: ClientHistoryKind;
+  amount_cents: number | null;
+  session_id: string | null;
+  operation_count: number;
+  reason: string | null;
+  actor_id: string | null;
+  payment_parts: BackendPaymentPart[];
+  session_started_at: string | null;
+  session_ended_at: string | null;
+  session_status: string | null;
+  workstation_id: string | null;
+  tariff_id: string | null;
+  product_name: string | null;
+  quantity: number | null;
+  duration_minutes: number | null;
+  bonus_amount_cents: number | null;
+};
+
+export type ClientHistoryPage = {
+  items: ClientHistoryEntry[];
+  next_cursor: ClientHistoryCursor | null;
+};
+
 export type BackendPaymentPart = {
   method: string;
   amount_cents: number;
