@@ -4,9 +4,6 @@ from collections import OrderedDict
 
 from redis.asyncio import Redis
 
-_LIMIT = 10
-_WINDOW_SECONDS = 900
-
 # Set the expiry in the same operation as the first increment.
 _RESERVE = """
 local count = tonumber(redis.call('GET', KEYS[1]) or '0')
@@ -22,24 +19,29 @@ return 0
 """
 
 
-class LoginRateLimit:
-    def __init__(self, redis: Redis | None) -> None:
+class FixedWindowRateLimit:
+    def __init__(
+        self, redis: Redis | None, *, prefix: str, limit: int, window_seconds: int
+    ) -> None:
         self._redis = redis
+        self._prefix = prefix
+        self._limit = limit
+        self._window_seconds = window_seconds
         self._windows: OrderedDict[str, tuple[float, int]] = OrderedDict()
 
-    async def reserve(self, ip: str) -> int:
-        """Reserve one attempt; return seconds to retry, or zero if admitted."""
+    async def reserve(self, subject: str) -> int:
+        """Return seconds to retry, or zero if admitted."""
         if self._redis is not None:
             return await self._redis.eval(
-                _RESERVE, 1, f"gameclub:auth:operator-login:{ip}", _LIMIT, _WINDOW_SECONDS
+                _RESERVE, 1, f"{self._prefix}:{subject}", self._limit, self._window_seconds
             )
 
         # shortcut: limits are per process without Redis, configure Redis for shared deployments.
         now = time.monotonic()
         while self._windows and next(iter(self._windows.values()))[0] <= now:
             self._windows.popitem(last=False)
-        expires, count = self._windows.get(ip, (now + _WINDOW_SECONDS, 0))
-        if count >= _LIMIT:
+        expires, count = self._windows.get(subject, (now + self._window_seconds, 0))
+        if count >= self._limit:
             return math.ceil(expires - now)
-        self._windows[ip] = (expires, count + 1)
+        self._windows[subject] = (expires, count + 1)
         return 0

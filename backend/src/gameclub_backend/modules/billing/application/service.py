@@ -643,6 +643,12 @@ class BillingService:
     ) -> list[SessionCharge]:
         return await self._repository.list_for_client(client_id, max(1, min(limit, 100)))
 
+    async def read_charge_amounts(
+        self, client_id: uuid.UUID, session_ids: tuple[uuid.UUID, ...]
+    ) -> dict[uuid.UUID, int]:
+        """Return persisted session amounts, omitting sessions without a charge."""
+        return await self._repository.read_charge_amounts(client_id, session_ids)
+
     async def charge_session(
         self,
         session_id: uuid.UUID,

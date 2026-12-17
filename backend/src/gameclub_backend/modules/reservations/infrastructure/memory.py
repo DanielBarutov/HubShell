@@ -110,10 +110,15 @@ class InMemoryReservationRepository:
             return True
 
     async def save(
-        self, reservation: Reservation, *, existing_required: bool = False
+        self,
+        reservation: Reservation,
+        *,
+        expected: Reservation | None = None,
     ) -> Reservation:
         async with self._lock:
             existing = self._items.get(reservation.id)
+            if expected is not None and existing != expected:
+                raise ValueError("Reservation changed concurrently")
             if existing is not None:
                 if self._has_conflict(reservation):
                     raise ValueError("Workstation is already reserved for this period")
@@ -121,9 +126,6 @@ class InMemoryReservationRepository:
                 if reservation.idempotency_key:
                     self._idempotency[reservation.idempotency_key] = reservation.id
                 return reservation
-
-            if existing_required:
-                raise ValueError("Reservation no longer exists")
 
             if reservation.idempotency_key:
                 repeated_id = self._idempotency.get(reservation.idempotency_key)

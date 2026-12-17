@@ -20,6 +20,11 @@ class ChargeRepository(typing.Protocol):
     async def get_by_session_id(self, session_id: uuid.UUID) -> SessionCharge | None:
         """Return the charge recorded for one session."""
 
+    async def read_charge_amounts(
+        self, client_id: uuid.UUID, session_ids: tuple[uuid.UUID, ...]
+    ) -> dict[uuid.UUID, int]:
+        """Return recorded amounts keyed by session ID, scoped to one client."""
+
     async def get_by_idempotency_key(self, idempotency_key: str) -> SessionCharge | None:
         """Return a charge created by the same request key."""
 

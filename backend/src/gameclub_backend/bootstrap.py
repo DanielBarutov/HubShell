@@ -189,6 +189,8 @@ from gameclub_backend.modules.payment_methods.infrastructure.memory import (
 from gameclub_backend.modules.payment_methods.infrastructure.postgres import (
     PostgresPaymentMethodRepository,
 )
+from gameclub_backend.modules.reservations.application.bot_bookings import BotBookings
+from gameclub_backend.modules.reservations.application.night_requests import NightRequests
 from gameclub_backend.modules.reservations.application.ports import ReservationRepository
 from gameclub_backend.modules.reservations.application.service import ReservationService
 from gameclub_backend.modules.reservations.infrastructure.memory import (
@@ -304,6 +306,8 @@ class ApplicationServices:
     v2_transfer_start: V2TransferStartService | None = None
     v2_transfer_commit: V2TransferCommitService | None = None
     v2_transfer_preparation: V2TransferPreparationService | None = None
+    bot_bookings: BotBookings | None = None
+    night_requests: NightRequests | None = None
 
 
 def build_application_services(
@@ -753,4 +757,27 @@ def build_application_services(
         v2_deposit_credits=v2_deposit_credits,
         command_service=command_service,
         audit_repository=audit_repository,
+        bot_bookings=(
+            BotBookings(
+                reservations,
+                reservation_repository,
+                workstations.booking_pcs,
+                sessions.paid_session_ends_at,
+                clients.account_password_enabled,
+            )
+            if isinstance(reservation_repository, PostgresReservationRepository)
+            else None
+        ),
+        night_requests=(
+            NightRequests(
+                reservations,
+                reservation_repository,
+                workstations.booking_pcs,
+                clients.account_password_enabled,
+                settings.bot_max_staff_chat_id,
+                settings.bot_max_staff_user_ids,
+            )
+            if isinstance(reservation_repository, PostgresReservationRepository)
+            else None
+        ),
     )

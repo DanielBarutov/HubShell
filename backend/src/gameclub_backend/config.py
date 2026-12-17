@@ -1,7 +1,18 @@
 import functools
+from typing import Annotated
 
-from pydantic import Field
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import (
+    Field,
+    SecretStr,
+    StrictInt,
+    TypeAdapter,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+)
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+_BOT_SERVICE_TOKENS = TypeAdapter(dict[str, SecretStr])
 
 
 class Settings(BaseSettings):
@@ -33,6 +44,12 @@ class Settings(BaseSettings):
     dev_operator_username: str | None = None
     dev_operator_password: str | None = None
     device_bootstrap_token: str | None = None
+    bot_occupancy_tokens: Annotated[dict[str, SecretStr], NoDecode] = Field(default_factory=dict)
+    bot_auth_tokens: Annotated[dict[str, SecretStr], NoDecode] = Field(default_factory=dict)
+    bot_auth_jwt_secret: SecretStr | None = None
+    bot_max_staff_token: SecretStr | None = None
+    bot_max_staff_chat_id: int | None = None
+    bot_max_staff_user_ids: frozenset[StrictInt] = Field(default_factory=frozenset)
     workstation_command_ttl_seconds: int = 120
     workstation_stale_after_seconds: int = 45
     workstation_offline_after_seconds: int = 120
@@ -53,6 +70,20 @@ class Settings(BaseSettings):
     v2_confirmed_analytics_metrics_port: int = 9110
     server_metrics_port: int = 9111
     otel_exporter_otlp_endpoint: str | None = None
+
+    @field_validator("bot_occupancy_tokens", "bot_auth_tokens", mode="plain")
+    @classmethod
+    def _parse_bot_tokens(cls, value: object, info: ValidationInfo) -> dict[str, SecretStr]:
+        try:
+            if isinstance(value, str):
+                return _BOT_SERVICE_TOKENS.validate_json(value, strict=True)
+            return _BOT_SERVICE_TOKENS.validate_python(value, strict=True)
+        except ValidationError:
+            pass
+        # ValueError would be wrapped by Pydantic with the original input attached.
+        raise RuntimeError(
+            f"GAMECLUB_{info.field_name.upper()} must be a JSON object of string tokens"
+        )
 
 
 @functools.lru_cache

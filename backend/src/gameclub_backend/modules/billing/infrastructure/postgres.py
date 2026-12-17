@@ -238,6 +238,18 @@ class PostgresChargeRepository:
             )
             return model.to_domain() if model else None
 
+    async def read_charge_amounts(
+        self, client_id: uuid.UUID, session_ids: tuple[uuid.UUID, ...]
+    ) -> dict[uuid.UUID, int]:
+        async with open_session(self._engine_provider) as session:
+            result = await session.execute(
+                select(SessionChargeModel.session_id, SessionChargeModel.amount_cents).where(
+                    SessionChargeModel.client_id == client_id,
+                    SessionChargeModel.session_id.in_(session_ids),
+                )
+            )
+            return {session_id: amount for session_id, amount in result}
+
     async def get_by_idempotency_key(self, idempotency_key: str) -> SessionCharge | None:
         async with open_session(self._engine_provider) as session:
             model = await session.scalar(
