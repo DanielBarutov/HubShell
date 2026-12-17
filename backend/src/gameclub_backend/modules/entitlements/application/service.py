@@ -84,6 +84,11 @@ class EntitlementService:
     async def list_for_client(self, client_id: uuid.UUID) -> list[Entitlement]:
         return await self._repository.list_for_client(client_id)
 
+    async def read_settled_client_purchases(
+        self, client_id: uuid.UUID, start_at: datetime.datetime, end_at: datetime.datetime
+    ) -> list[Entitlement]:
+        return await self._repository.read_settled_client_purchases(client_id, start_at, end_at)
+
     async def get(self, entitlement_id: uuid.UUID) -> Entitlement:
         entitlement = await self._repository.get(entitlement_id)
         if entitlement is None:
