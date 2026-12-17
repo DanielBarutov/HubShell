@@ -64,6 +64,11 @@ Maintenance не должен быть способом выключить kiosk
 - Временное изменение Windows policy выполняется только отдельным provisioning
   инструментом с проверкой прав, backup, audit, explicit apply и restore.
 
+Для расширения [#11](CLIENT-RESTRICTIONS.md) предусмотрено отдельное действие
+только для шести ограничений HubShell: тот же стандартный пользователь Windows,
+отдельное право, текущая серверная авторизация и обратимое применение службой.
+Это целевой сценарий; действующий manager route не снимает системные политики.
+
 ## 3a. Базовый lock и offline manager access
 
 - При старте в `Locked` Windows production adapter выставляет `Topmost`; Linux

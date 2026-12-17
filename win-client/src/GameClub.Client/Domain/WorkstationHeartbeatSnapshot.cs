@@ -12,7 +12,17 @@ public sealed record WorkstationHeartbeatSnapshot(
     DateTimeOffset? ReservationEndsAt = null,
     IReadOnlyList<TimeNotificationSnapshot>? TimeNotificationRules = null,
     WorkstationWallpaperSnapshot? Wallpaper = null,
-    string AccentColor = "");
+    string AccentColor = "",
+    WindowsRestrictionsSnapshot? WindowsRestrictions = null);
+
+public sealed record WindowsRestrictionsSnapshot(
+    Guid Version,
+    bool LockWallpaper,
+    bool LockTheme,
+    bool ReadOnlyDesktop,
+    bool RestoreShortcutLayout,
+    bool BlockChromeDownloads,
+    bool CleanChromeProfile);
 
 public sealed record WorkstationWallpaperSnapshot(string Id, string Sha256, bool IsUnassigned = false)
 {

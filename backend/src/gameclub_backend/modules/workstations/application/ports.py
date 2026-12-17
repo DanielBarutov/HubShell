@@ -15,6 +15,10 @@ from gameclub_backend.modules.workstations.domain import (
 )
 from gameclub_backend.modules.workstations.domain_commands import WorkstationCommand
 from gameclub_backend.modules.workstations.domain_relay import RelaySettings
+from gameclub_backend.modules.workstations.domain_windows import (
+    WindowsRestrictions,
+    WindowsRestrictionsReport,
+)
 
 
 @dataclass(frozen=True)
@@ -52,6 +56,11 @@ class WorkstationGroupRepository(typing.Protocol):
 
     async def delete(self, group_id: str) -> None:
         """Delete a workstation group configuration."""
+
+    async def set_windows_restrictions(
+        self, group_id: str, restrictions: WindowsRestrictions
+    ) -> WorkstationGroup | None:
+        """Replace only the Windows restrictions for an existing zone."""
 
     async def set_wallpaper(
         self, group_id: str, wallpaper: Wallpaper | None, content: bytes | None
@@ -101,6 +110,9 @@ class WorkstationRepository(typing.Protocol):
         now: datetime.datetime,
         client_version: str | None,
         capabilities: tuple[str, ...],
+        *,
+        installation_id: str | None = None,
+        windows_restrictions_report: WindowsRestrictionsReport | None = None,
     ) -> Workstation | None:
         """Update telemetry on the current row; return disabled rows without changing them."""
 

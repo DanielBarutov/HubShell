@@ -62,6 +62,11 @@ export function toUiWorkstation(
     deviceId: workstation.device_id ?? undefined,
     macAddress: workstation.mac_address,
     installationBound: workstation.installation_bound,
+    windowsRestrictions: {
+      zoneId: workstation.group_id,
+      appliedVersion: workstation.windows_restrictions_applied_version,
+      failedVersion: workstation.windows_restrictions_failed_version,
+    },
     sessionSnapshot: workstation.session_snapshot ?? null,
   };
 }

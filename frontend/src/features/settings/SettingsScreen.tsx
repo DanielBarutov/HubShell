@@ -18,6 +18,7 @@ import { ClientUpdateStatus } from "./ClientUpdateStatus";
 import { RightPanel } from "../../shared/components/RightPanel";
 import { ClientGroupEditor, NotificationRuleEditor } from "./SettingsResourceEditors";
 import { ZoneWallpaperSettings } from "./ZoneWallpaperSettings";
+import { ZoneWindowsRestrictions } from "./ZoneWindowsRestrictions";
 
 export function SettingsView({
   api,
@@ -436,12 +437,18 @@ const themeAccentColors = {
 export function GroupSettingsPanel({
   api,
   group,
+  restrictionsGroup = group,
+  pcs = [],
+  onRestrictionsSaved,
   onClose,
   onSaved,
   onWallpaperChanged,
 }: {
   api: GameClubApi;
   group?: BackendWorkstationGroup;
+  restrictionsGroup?: BackendWorkstationGroup;
+  pcs?: Workstation[];
+  onRestrictionsSaved?: () => Promise<unknown>;
   onClose: () => void;
   onSaved: () => void;
   onWallpaperChanged: () => void;
@@ -593,6 +600,15 @@ export function GroupSettingsPanel({
           groupId={group.id}
           initialWallpaper={group.wallpaper}
           onChanged={onWallpaperChanged}
+        />
+      )}
+      {restrictionsGroup && onRestrictionsSaved && (
+        <ZoneWindowsRestrictions
+          key={restrictionsGroup.id}
+          api={api}
+          group={restrictionsGroup}
+          pcs={pcs}
+          onSaved={onRestrictionsSaved}
         />
       )}
       <form className="booking-form flex flex-col gap-3" onSubmit={submit}>
