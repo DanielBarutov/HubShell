@@ -2,7 +2,6 @@ using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using Avalonia.Threading;
-using GameClub.Client.Application;
 using GameClub.Client.Domain;
 using Grpc.Core;
 
@@ -13,7 +12,8 @@ internal sealed class WorkstationWallpaper(
     string directory,
     Func<string, string, CancellationToken, Task<(string MediaType, ReadOnlyMemory<byte> Content)>> download,
     Func<string?, bool> showAccessGateBackground,
-    IWallpaperDesktop desktop)
+    IWallpaperDesktop desktop,
+    Action<string> logDiagnostic)
 {
     private sealed record Applied(WorkstationWallpaperSnapshot Assignment);
     private sealed record Pending(Applied? Target);
@@ -62,6 +62,7 @@ internal sealed class WorkstationWallpaper(
         string deviceId, WorkstationWallpaperSnapshot assignment, CancellationTokenSource work)
     {
         var token = work.Token;
+        var stage = "access_gate";
         try
         {
             if (assignment.IsUnassigned)
@@ -77,13 +78,14 @@ internal sealed class WorkstationWallpaper(
                 }
                 catch (Exception error) when (IsReconcileError(error))
                 {
-                    Report("desktop_failed");
+                    Report("desktop_failed", "state_clear", error);
                 }
                 return;
             }
             if (_shown != assignment)
                 ClearAccessGateBackground();
             var applyDesktop = false;
+            var stateStage = "state_read";
             try
             {
                 var state = ReadState();
@@ -94,11 +96,14 @@ internal sealed class WorkstationWallpaper(
                 if (previous != assignment)
                 {
                     if (state is not null)
+                    {
+                        stateStage = "state_reset";
                         File.Delete(_statePath);
+                    }
                     applyDesktop = true;
                 }
                 else if (state?.Pending is not null)
-                    Report("desktop_failed");
+                    Report("desktop_failed", "state_pending");
                 else if (state?.Skipped is not null)
                     Report("background_changed");
                 else
@@ -106,12 +111,14 @@ internal sealed class WorkstationWallpaper(
             }
             catch (Exception error) when (IsReconcileError(error))
             {
-                Report("desktop_failed");
+                Report("desktop_failed", stateStage, error);
             }
             if (!applyDesktop && _shown == assignment)
                 return;
+            stage = "asset";
             var path = await Task.Run(() => _cache.GetAsync(assignment.Sha256,
                 ct => download(deviceId, assignment.Id, ct), token), token).ConfigureAwait(false);
+            stage = "access_gate";
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
                 if (token.IsCancellationRequested || !ReferenceEquals(_work, work))
@@ -135,7 +142,7 @@ internal sealed class WorkstationWallpaper(
                         WallpaperHashMismatchException => "hash_mismatch",
                         InvalidDataException => "validation_failed",
                         _ => "reconcile_failed",
-                    });
+                    }, stage, error);
             });
         }
         finally
@@ -149,10 +156,29 @@ internal sealed class WorkstationWallpaper(
         }
     }
 
-    private void Report(string outcome)
+    private void Report(string outcome, string? stage = null, Exception? error = null)
     {
-        if (_reported.Add(outcome))
-            ClientLog.Info("wallpaper", $"outcome={outcome}");
+        var diagnostic = $"outcome={outcome}";
+        if (stage is not null)
+            diagnostic += $" stage={stage}";
+        if (error is not null)
+        {
+            var name = error.GetType().Name;
+            var type = name switch
+            {
+                "WallpaperHashMismatchException" or "InvalidDataException" or "IOException" or
+                "FileNotFoundException" or "DirectoryNotFoundException" or "PathTooLongException" or
+                "UnauthorizedAccessException" or "JsonException" or "COMException" or
+                "InvalidOperationException" or "ArgumentException" or "ArgumentNullException" or
+                "ArgumentOutOfRangeException" or "AggregateException" or "RpcException" => name,
+                _ => "OtherException",
+            };
+            diagnostic += $" exception={type}";
+            if (error is COMException or IOException or UnauthorizedAccessException)
+                diagnostic += $" hresult=0x{error.HResult:X8}";
+        }
+        if (_reported.Add(diagnostic))
+            logDiagnostic(diagnostic);
     }
 
     private void ClearAccessGateBackground()
@@ -168,22 +194,29 @@ internal sealed class WorkstationWallpaper(
 
     private void ApplyDesktop(WorkstationWallpaperSnapshot assignment, string path)
     {
+        var stage = "desktop_apply";
         try
         {
             var target = new Applied(assignment);
             // shortcut: after an interrupted native write we cannot distinguish success
             // from a later manual change; revisit if Windows exposes write provenance.
-            if (desktop.TryApply(path, () => Save(new State(Pending: new Pending(target)))))
+            if (desktop.TryApply(path, () =>
+                {
+                    stage = "state_intent";
+                    Save(new State(Pending: new Pending(target)));
+                    stage = "desktop_apply";
+                }))
             {
+                stage = "state_commit";
                 Save(new State(LastApplied: target));
                 Report("applied");
             }
             else
-                Report("desktop_unavailable");
+                Report("desktop_unavailable", stage);
         }
         catch (Exception error) when (IsReconcileError(error))
         {
-            Report("desktop_failed");
+            Report("desktop_failed", stage, error);
         }
     }
 

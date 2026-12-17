@@ -18,7 +18,7 @@ loki.process "pc9_files" {
     }
 
     stage.regex {
-      expression = `^\d{4}-\d\d-\d\dT[^ ]+ level=INFO category=wallpaper thread=\d+ (?P<diagnostic>outcome=(?:assigned|unassigned|applied|desktop_unavailable|unsupported_background|background_changed|hash_mismatch|desktop_failed|validation_failed|reconcile_failed))\r?$`
+      expression = `^\d{4}-\d\d-\d\dT[^ ]+ level=INFO category=wallpaper thread=\d+ (?P<diagnostic>outcome=(?:assigned|unassigned|applied|desktop_unavailable|unsupported_background|background_changed|hash_mismatch|desktop_failed|validation_failed|reconcile_failed)(?: stage=(?:state_clear|state_read|state_pending|state_reset|asset|access_gate|state_intent|desktop_apply|state_commit)(?: exception=(?:WallpaperHashMismatchException|InvalidDataException|IOException|FileNotFoundException|DirectoryNotFoundException|PathTooLongException|UnauthorizedAccessException|JsonException|COMException|InvalidOperationException|ArgumentException|ArgumentNullException|ArgumentOutOfRangeException|AggregateException|RpcException|OtherException)(?: hresult=0x[0-9A-F]{8})?)?)?)\r?$`
     }
 
     stage.template {
@@ -45,7 +45,7 @@ loki.process "pc9_files" {
   }
 
   stage.match {
-    selector            = `{job=~"hubshell-client|hubshell-startup"} !~ "^(category=(startup|bootstrap|connection|enrollment|heartbeat|transport) level=(INFO|WARN|ERROR)|category=wallpaper outcome=(assigned|unassigned|applied|desktop_unavailable|unsupported_background|background_changed|hash_mismatch|desktop_failed|validation_failed|reconcile_failed)|level=INFO event=(Avalonia Windows startup|Avalonia Windows transparency fallback|HubShell tray registration did not succeed|Avalonia Windows tray message handler initialized)|level=ERROR event=(Avalonia Windows startup failed|Unhandled AppDomain exception|Unobserved task exception|Desktop foreground tracking failed|Avalonia Windows tray initialization failed|Access-gate keyboard hook failed))$"`
+    selector            = `{job=~"hubshell-client|hubshell-startup"} !~ "^(category=(startup|bootstrap|connection|enrollment|heartbeat|transport) level=(INFO|WARN|ERROR)|category=wallpaper outcome=(assigned|unassigned|applied|desktop_unavailable|unsupported_background|background_changed|hash_mismatch|desktop_failed|validation_failed|reconcile_failed)( stage=(state_clear|state_read|state_pending|state_reset|asset|access_gate|state_intent|desktop_apply|state_commit)( exception=(WallpaperHashMismatchException|InvalidDataException|IOException|FileNotFoundException|DirectoryNotFoundException|PathTooLongException|UnauthorizedAccessException|JsonException|COMException|InvalidOperationException|ArgumentException|ArgumentNullException|ArgumentOutOfRangeException|AggregateException|RpcException|OtherException)( hresult=0x[0-9A-F]{8})?)?)?|level=INFO event=(Avalonia Windows startup|Avalonia Windows transparency fallback|HubShell tray registration did not succeed|Avalonia Windows tray message handler initialized)|level=ERROR event=(Avalonia Windows startup failed|Unhandled AppDomain exception|Unobserved task exception|Desktop foreground tracking failed|Avalonia Windows tray initialization failed|Access-gate keyboard hook failed))$"`
     action              = "drop"
     drop_counter_reason = "pc9_file_not_allowlisted"
   }
@@ -76,7 +76,7 @@ loki.source.windowsevent "system" {
   </Query>
 </QueryList>`
   use_incoming_timestamp = true
-  exclude_event_data     = true
+  exclude_event_data     = false
   exclude_event_message  = true
   exclude_user_data      = true
   labels                 = {host = "PC9", job = "windows-event"}
@@ -86,7 +86,7 @@ loki.source.windowsevent "system" {
 loki.source.windowsevent "group_policy" {
   eventlog_name          = "Microsoft-Windows-GroupPolicy/Operational"
   use_incoming_timestamp = true
-  exclude_event_data     = true
+  exclude_event_data     = false
   exclude_event_message  = true
   exclude_user_data      = true
   labels                 = {host = "PC9", job = "windows-event"}
@@ -96,19 +96,50 @@ loki.source.windowsevent "group_policy" {
 loki.process "pc9_events" {
   forward_to = [loki.write.pc9.receiver]
 
-  // Windows can add user names/SIDs even with event data and messages disabled.
+  // Alloy's Windows formatter emits EventData.InnerXML as a JSON string; the source sets the channel label.
   stage.json {
-    expressions    = {source = "", event_id = "", level = "", record_id = "eventRecordID"}
+    expressions    = {provider = "source", event_id = "", level = "", record_id = "eventRecordID", event_data = ""}
     drop_malformed = true
   }
 
+  // shortcut: known SCM display names only; check local Event Viewer for other names/locales.
+  stage.match {
+    selector = `{job="windows-event", channel="System"}`
+
+    stage.regex {
+      source     = "event_data"
+      expression = `^\s*<Data Name=['"]param1['"]>(?P<service>HubShell\.Watchdog|Grafana Alloy|Alloy|Windows Update|Background Intelligent Transfer Service|Group Policy Client|Print Spooler|Windows Event Log)</Data>`
+    }
+
+    stage.regex {
+      source     = "event_data"
+      expression = `^\s*<Data Name=['"]param1['"]>[^<]*</Data>\s*<Data Name=['"]param2['"]>%%(?P<scm_code>[0-9]{1,10})</Data>`
+    }
+  }
+
+  stage.match {
+    selector = `{job="windows-event", channel="Microsoft-Windows-GroupPolicy/Operational"}`
+
+    stage.regex {
+      source     = "event_data"
+      expression = `<Data Name=['"]ErrorCode['"]>(?P<gp_code>0x[0-9a-fA-F]{1,8}|[0-9]{1,10})</Data>`
+    }
+  }
+
+  // Only these fields cross the plain-HTTP boundary, never the original JSON or XML.
   stage.template {
     source   = "summary"
-    template = "source={{ .source }} event_id={{ .event_id }} level={{ .level }} record_id={{ .record_id }}"
+    template = `source={{ if or (eq .provider "Service Control Manager") (eq .provider "Microsoft-Windows-GroupPolicy") (eq .provider "HubShell.Watchdog") (eq .provider "Application Error") (eq .provider ".NET Runtime") (eq .provider "Windows Error Reporting") }}{{ .provider }}{{ else }}other{{ end }} event_id={{ .event_id }} level={{ if .level }}{{ .level }}{{ else }}0{{ end }} record_id={{ .record_id }}{{ if and (eq .provider "Service Control Manager") (eq .event_id "7023") }}{{ with .service }} service="{{ . }}"{{ end }}{{ with .scm_code }} win32_code={{ . }}{{ end }}{{ else if eq .provider "Microsoft-Windows-GroupPolicy" }}{{ with .gp_code }} error_code={{ . }}{{ end }}{{ end }}`
   }
 
   stage.output {
     source = "summary"
+  }
+
+  stage.match {
+    selector            = `{job="windows-event"} !~ "^source=(Service Control Manager|Microsoft-Windows-GroupPolicy|HubShell\\.Watchdog|Application Error|\\.NET Runtime|Windows Error Reporting|other) event_id=[0-9]{1,5} level=[0-5] record_id=[0-9]{1,20}( service=\"(HubShell\\.Watchdog|Grafana Alloy|Alloy|Windows Update|Background Intelligent Transfer Service|Group Policy Client|Print Spooler|Windows Event Log)\")?( win32_code=[0-9]{1,10}| error_code=(0x[0-9a-fA-F]{1,8}|[0-9]{1,10}))?$"`
+    action              = "drop"
+    drop_counter_reason = "pc9_event_not_allowlisted"
   }
 
   stage.label_keep {

@@ -37,10 +37,13 @@ function openEditor(group: BackendWorkstationGroup) {
 
 it("сохраняет оранжевый цвет обычной группы из палитры", async () => {
   const editor = openEditor(standard);
+  expect(screen.getByRole("group", { name: "Акцент зоны" })).toContainElement(editor.picker);
+  expect(screen.getByText("Для входа, регистрации и виджета используется цвет выбранной темы.")).toBeVisible();
   expect(editor.hex).toHaveValue("");
   expect(editor.picker).toHaveValue("#b6f35a");
   fireEvent.change(editor.picker, { target: { value: "#ff7a0b" } });
   expect(editor.hex).toHaveValue("#FF7A0B");
+  expect(screen.getByText("Этот цвет используется для входа, регистрации и виджета.")).toBeVisible();
   expect(await editor.saveGroup()).toMatchObject({ accent_color: "#FF7A0B" });
 });
 
