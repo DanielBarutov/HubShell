@@ -17,6 +17,7 @@ from gameclub_backend.modules.clients.application.history import (
     HistoryEntry,
     HistoryKind,
     HistoryPosition,
+    MinuteSessionHistory,
     PackageHistory,
     ProductSaleHistory,
     SessionHistory,
@@ -301,6 +302,7 @@ def create_router(
     read_sessions: SessionHistory | None = None,
     read_product_sales: ProductSaleHistory | None = None,
     read_packages: PackageHistory | None = None,
+    read_minute_sessions: MinuteSessionHistory | None = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/api/v1/clients", tags=["clients"])
 
@@ -401,6 +403,7 @@ def create_router(
             read_sessions=read_sessions,
             read_product_sales=read_product_sales,
             read_packages=read_packages,
+            read_minute_sessions=read_minute_sessions,
         )
         return ClientHistoryResponse(
             items=[HistoryEntryResponse.from_domain(entry) for entry in entries],
