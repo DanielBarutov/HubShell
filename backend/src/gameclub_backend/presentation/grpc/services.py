@@ -55,6 +55,7 @@ from gameclub_backend.modules.workstations.domain import (
 from gameclub_backend.modules.workstations.domain_commands import (
     WorkstationCommand,
 )
+from gameclub_backend.modules.workstations.domain_windows import WindowsRestrictionsReport
 
 
 async def require_principal(
@@ -787,12 +788,30 @@ class DeviceControlGrpcService(device_control_service_pb2_grpc.DeviceControlServ
         request: device_control_service_pb2.DeviceHeartbeatRequest,
         context: grpc.aio.ServicerContext,
     ) -> device_control_service_pb2.DeviceHeartbeatResponse:
-        await require_device(context, self._token_service, request.device_id)
+        principal = await require_device(context, self._token_service, request.device_id)
+        report = None
+        if request.HasField("windows_restrictions_report"):
+            status_report = request.windows_restrictions_report
+            try:
+                report = WindowsRestrictionsReport(
+                    applied_version=str(uuid.UUID(status_report.applied_version))
+                    if status_report.applied_version
+                    else None,
+                    failed_version=str(uuid.UUID(status_report.failed_version))
+                    if status_report.failed_version
+                    else None,
+                )
+            except ValueError:
+                await context.abort(
+                    grpc.StatusCode.INVALID_ARGUMENT, "Invalid Windows restrictions version"
+                )
         try:
             workstation = await self._service.heartbeat(
                 request.device_id,
                 request.client_version or None,
                 request.capabilities,
+                installation_id=principal.installation_id,
+                windows_restrictions_report=report,
             )
             reservation = (
                 await self._reservations.check_entry(workstation.id)
@@ -808,6 +827,13 @@ class DeviceControlGrpcService(device_control_service_pb2_grpc.DeviceControlServ
             else []
         )
         return device_control_service_pb2.DeviceHeartbeatResponse(
+            windows_restrictions=device_control_service_pb2.WindowsRestrictions(
+                version=workstation.windows_restrictions.version(
+                    workstation.group_id,
+                    workstation.wallpaper.id if workstation.wallpaper else None,
+                ),
+                **dataclasses.asdict(workstation.windows_restrictions),
+            ),
             wallpaper=(
                 device_control_service_pb2.DeviceWallpaperState(
                     assigned=device_control_service_pb2.DeviceWallpaper(

@@ -12,6 +12,7 @@ from gameclub_backend.modules.workstations.domain import (
     WorkstationStatus,
     validate_map_layout,
 )
+from gameclub_backend.modules.workstations.domain_windows import WindowsRestrictionsReport
 
 
 class InMemoryWorkstationRepository:
@@ -45,7 +46,16 @@ class InMemoryWorkstationRepository:
     async def save(self, workstation: Workstation) -> Workstation:
         previous = self._items.get(workstation.id)
         if previous is not None:
-            workstation = dataclasses.replace(workstation, map_position=previous.map_position)
+            workstation = dataclasses.replace(
+                workstation,
+                map_position=previous.map_position,
+                windows_restrictions_report=(
+                    previous.windows_restrictions_report
+                    if previous.installation_id == workstation.installation_id
+                    and previous.device_id == workstation.device_id
+                    else None
+                ),
+            )
         self._items[workstation.id] = workstation
         return workstation
 
@@ -56,13 +66,24 @@ class InMemoryWorkstationRepository:
         now: datetime.datetime,
         client_version: str | None,
         capabilities: tuple[str, ...],
+        *,
+        installation_id: str | None = None,
+        windows_restrictions_report: WindowsRestrictionsReport | None = None,
     ) -> Workstation | None:
         current = self._items.get(workstation_id)
         if current is None or current.device_id != device_id:
             return None
+        if current.archived_at is not None or (
+            installation_id is not None and current.installation_id != installation_id
+        ):
+            return None
         if current.status is WorkstationStatus.DISABLED:
             return current
         updated = current.heartbeat(now, client_version, capabilities)
+        if windows_restrictions_report is not None:
+            updated = dataclasses.replace(
+                updated, windows_restrictions_report=windows_restrictions_report
+            )
         self._items[workstation_id] = updated
         return updated
 

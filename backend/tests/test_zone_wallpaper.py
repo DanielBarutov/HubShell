@@ -1,4 +1,5 @@
 import asyncio
+import dataclasses
 import datetime
 import hashlib
 import io
@@ -23,6 +24,10 @@ from gameclub_backend.modules.workstations.domain import (
     WorkstationGroup,
     WorkstationSessionMode,
     WorkstationStatus,
+)
+from gameclub_backend.modules.workstations.domain_windows import (
+    WindowsRestrictions,
+    WindowsRestrictionsReport,
 )
 from gameclub_backend.modules.workstations.infrastructure.deployment_freeze import (
     WorkstationFreezeBase,
@@ -60,6 +65,124 @@ def png_with_size(byte_count: int) -> bytes:
     output = io.BytesIO()
     Image.new("RGB", (10, 10)).save(output, format="PNG", pnginfo=metadata)
     return output.getvalue()
+
+
+async def test_windows_restrictions_need_a_current_device_report(api_context) -> None:
+    """Проверяет разрешение на сохранение, доставку версии и отчёт текущей установки ПК."""
+    app, client, headers = api_context.application, api_context.client, api_context.headers
+    group = f"{GROUPS}/restrictions"
+    created = (
+        (await client.put(group, headers=headers, json={"name": "Restrictions"}))
+        .raise_for_status()
+        .json()
+    )
+    defaults = created["windows_restrictions"]
+    assert len(defaults) == 6 and not any(defaults.values())
+    options = {**defaults, "lock_wallpaper": True, "block_chrome_downloads": True}
+    settings_url = f"{group}/windows-restrictions"
+    token, _ = app.state.jwt_service.issue_access_token(
+        Principal("operator-no-manage", SubjectType.OPERATOR, frozenset(), frozenset())
+    )
+    assert (
+        await client.put(settings_url, json=options, headers={"Authorization": f"Bearer {token}"})
+    ).status_code == 403
+    assert (await client.put(settings_url, json={}, headers=headers)).status_code == 422
+    saved = (
+        (await client.put(settings_url, json=options, headers=headers)).raise_for_status().json()
+    )
+    version = saved["windows_restrictions_version"]
+    assert saved["windows_restrictions"] == options
+    assert version != created["windows_restrictions_version"]
+
+    mac = "00:11:22:33:44:55"
+    pc = (
+        (
+            await client.post(
+                "/api/v1/workstations",
+                headers=headers,
+                json={
+                    "device_id": "restricted-pc",
+                    "name": "Restricted PC",
+                    "group_id": "restrictions",
+                    "mac_address": mac,
+                },
+            )
+        )
+        .raise_for_status()
+        .json()
+    )
+    server = grpc.aio.server()
+    rpc.add_DeviceControlServiceServicer_to_server(
+        DeviceControlGrpcService(app.state.workstations, app.state.jwt_service), server
+    )
+    port = server.add_insecure_port("127.0.0.1:0")
+    await server.start()
+
+    async def versions():
+        workstations = (
+            (await client.get("/api/v1/workstations", headers=headers)).raise_for_status().json()
+        )
+        row = next(item for item in workstations if item["id"] == pc["id"])
+        return row["windows_restrictions_applied_version"], row[
+            "windows_restrictions_failed_version"
+        ]
+
+    try:
+        async with grpc.aio.insecure_channel(f"127.0.0.1:{port}") as channel:
+            device = rpc.DeviceControlServiceStub(channel)
+            enrollment = await device.Enroll(
+                pb.DeviceEnrollmentRequest(mac_addresses=[mac], installation_id="current")
+            )
+            auth = (("authorization", f"Bearer {enrollment.access_token}"),)
+            heartbeat = pb.DeviceHeartbeatRequest(device_id="restricted-pc")
+            desired = (await device.Heartbeat(heartbeat, metadata=auth)).windows_restrictions
+            assert desired == pb.WindowsRestrictions(version=version, **options)
+            assert await versions() == (None, None)
+
+            heartbeat.windows_restrictions_report.applied_version = version
+            await device.Heartbeat(heartbeat, metadata=auth)
+            assert await versions() == (version, None)
+
+            (
+                await client.put(
+                    f"{group}/wallpaper",
+                    content=image_bytes(),
+                    headers={**headers, "Content-Type": "image/png"},
+                )
+            ).raise_for_status()
+            updated = (await device.Heartbeat(heartbeat, metadata=auth)).windows_restrictions
+            assert updated.version != version
+            assert await versions() == (version, None)
+
+            heartbeat.windows_restrictions_report.failed_version = updated.version
+            obsolete_token, _ = app.state.jwt_service.issue_access_token(
+                Principal(
+                    "restricted-pc",
+                    SubjectType.DEVICE,
+                    frozenset(),
+                    frozenset({"workstations.connect"}),
+                    installation_id="obsolete",
+                )
+            )
+            with pytest.raises(grpc.aio.AioRpcError):
+                await device.Heartbeat(
+                    heartbeat, metadata=(("authorization", f"Bearer {obsolete_token}"),)
+                )
+            assert await versions() == (version, None)
+            await device.Heartbeat(heartbeat, metadata=auth)
+            assert await versions() == (version, updated.version)
+
+            cleared = (
+                (await client.put(settings_url, json=defaults, headers=headers))
+                .raise_for_status()
+                .json()
+            )
+            explicit_off = (await device.Heartbeat(heartbeat, metadata=auth)).windows_restrictions
+            assert explicit_off == pb.WindowsRestrictions(
+                version=cleared["windows_restrictions_version"]
+            )
+    finally:
+        await server.stop(None)
 
 
 async def test_wallpaper_upload_accepts_exactly_five_mib_and_preserves_bytes(api_context) -> None:
@@ -303,6 +426,37 @@ async def workstation_repositories(request):
 
 
 HEARTBEAT_TIME = datetime.datetime(2026, 12, 14, 12, tzinfo=datetime.UTC)
+
+
+async def test_zone_and_pc_edits_preserve_restrictions_and_device_report(
+    workstation_repositories,
+) -> None:
+    """Проверяет сохранение настроек и привязку отчёта к текущей установке ПК."""
+    repository, groups = workstation_repositories
+    await groups.save(WorkstationGroup(id="zone-a", name="Zone"))
+    restrictions = WindowsRestrictions(clean_chrome_profile=True)
+    await groups.set_windows_restrictions("zone-a", restrictions)
+    zone = await groups.save(WorkstationGroup(id="zone-a", name="Renamed"))
+    assert zone.windows_restrictions == restrictions
+
+    service = WorkstationService(repository, groups=groups)
+    mac = "00:11:22:33:44:55"
+    pc = await service.register("restricted-pc", "Original PC", "zone-a", mac_address=mac)
+    await service.enroll_by_mac([mac], "current")
+    report = WindowsRestrictionsReport(applied_version=restrictions.version(zone.id, None))
+    await service.heartbeat(
+        "restricted-pc", installation_id="current", windows_restrictions_report=report
+    )
+    await service.update(pc.id, "Renamed PC", "zone-a", None, mac_address=mac)
+    stored = await service.get(pc.id)
+    assert stored is not None
+    assert stored.windows_restrictions == restrictions
+    assert stored.windows_restrictions_report == report
+    await repository.save(dataclasses.replace(stored, installation_id="replacement"))
+    replacement = await service.get(pc.id)
+    assert replacement is not None
+    assert replacement.windows_restrictions == restrictions
+    assert replacement.windows_restrictions_report is None
 
 
 class HeartbeatClock:

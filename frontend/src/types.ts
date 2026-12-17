@@ -25,6 +25,11 @@ export type Workstation = {
   deviceId?: string;
   macAddress?: string | null;
   installationBound?: boolean;
+  windowsRestrictions?: {
+    zoneId: string | null;
+    appliedVersion?: string | null;
+    failedVersion?: string | null;
+  };
   sessionSnapshot?: import("./api/types").BackendSessionSnapshot | null;
 };
 
