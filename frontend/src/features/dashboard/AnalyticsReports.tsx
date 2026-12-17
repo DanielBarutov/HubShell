@@ -24,6 +24,7 @@ import type {
   BackendPaymentMethod,
   BackendTopClient,
   BackendTopProduct,
+  FinanceJournalMetric,
 } from "../../api";
 import { MetricCard } from "../../shared/components/MetricCard";
 import type { MetricInfoData } from "../../shared/components/MetricInfo";
@@ -270,7 +271,7 @@ export function AnalyticsBucketChart({
 export function ReportMetricGrid({ children }: { children: ReactNode }) {
   return (
     <div
-      className="analytics-report-kpis mb-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5 [&>.card]:h-32 [&>.card]:min-h-0! [&>.card]:gap-1 [&>.card]:p-2.5"
+      className="analytics-report-kpis mb-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5 [&>.card]:min-h-32! [&>.card]:gap-1 [&>.card]:p-2.5"
       data-count={Children.count(children)}
     >
       {children}
@@ -696,6 +697,8 @@ export function AnalyticsReportContent({
   hours,
   onClient,
   onOpenDrillDown,
+  onOpenFinanceJournal,
+  financeJournal,
   occupancyScope,
   setOccupancyScope,
   occupancyMeasure,
@@ -728,6 +731,8 @@ export function AnalyticsReportContent({
   hours: (minutes: number) => string;
   onClient: (id: string) => void;
   onOpenDrillDown: () => void;
+  onOpenFinanceJournal: (metric: FinanceJournalMetric, title: string) => void;
+  financeJournal: ReactNode;
   occupancyScope: "workstations" | "zones";
   setOccupancyScope: (scope: "workstations" | "zones") => void;
   occupancyMeasure: "time" | "revenue";
@@ -744,6 +749,12 @@ export function AnalyticsReportContent({
   const depositTopUpsValue = finance?.flow.deposit_top_up_revenue_cents ?? null;
   const depositTopUpsDisplay =
     depositTopUpsValue === null ? "Нет данных" : money(depositTopUpsValue);
+  const revenueJournalAction = finance && (
+    <button type="button" className="btn btn-ghost btn-sm self-start"
+      onClick={() => onOpenFinanceJournal("recognized_revenue_cents", "Выручка клуба")}>
+      Операции по выручке
+    </button>
+  );
   const moneyAxis = (cents: number) =>
     `${new Intl.NumberFormat("ru-RU", { notation: "compact", maximumFractionDigits: 1 }).format(cents / 100)} ₽`;
   const numberAxis = (value: number) =>
@@ -817,6 +828,7 @@ export function AnalyticsReportContent({
             info={metricInfo.revenue}
             state={recognizedRevenue?.state ?? "not_available"}
             stateLabel={stateLabel(recognizedRevenue?.state ?? "not_available")}
+            action={revenueJournalAction}
           />
           <MetricCard
             title="Пополнения депозита"
@@ -832,6 +844,12 @@ export function AnalyticsReportContent({
             stateLabel={stateLabel(
               finance?.metrics.deposit_top_up_revenue_cents?.state ??
                 "not_available",
+            )}
+            action={finance && (
+              <button type="button" className="btn btn-ghost btn-sm self-start"
+                onClick={() => onOpenFinanceJournal("deposit_top_up_revenue_cents", "Пополнения депозита")}>
+                Операции по пополнениям
+              </button>
             )}
           />
           <MetricCard
@@ -865,6 +883,24 @@ export function AnalyticsReportContent({
             stateLabel={stateLabel(requestState)}
           />
         </ReportMetricGrid>
+        {finance && (
+          <div className="mb-3 flex flex-wrap gap-2">
+            {([
+              ["cash_received_cents", "Прямые оплаты"],
+              ["wallet_debit_cents", "Расход депозита"],
+              ["refunds_cents", "Возвраты"],
+            ] as const).map(([metric, title]) => {
+              const value = finance.metrics[metric]?.value_cents;
+              return (
+                <button key={metric} type="button" className="btn btn-outline btn-sm"
+                  onClick={() => onOpenFinanceJournal(metric, title)}>
+                  {title}: {value == null ? "Нет данных" : money(value)}
+                </button>
+              );
+            })}
+          </div>
+        )}
+        {financeJournal}
         <div className="analytics-report-grid mb-4 grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.6fr)_minmax(280px,0.75fr)]">
           <AnalyticsBucketChart
             title="Сумма продаж товаров по дням"
@@ -1240,6 +1276,7 @@ export function AnalyticsReportContent({
           info={metricInfo.revenue}
           state={recognizedRevenue?.state ?? "not_available"}
           stateLabel={stateLabel(recognizedRevenue?.state ?? "not_available")}
+          action={revenueJournalAction}
         />
         <MetricCard
           title="Игровое время"

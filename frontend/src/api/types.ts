@@ -101,6 +101,34 @@ export type BackendBalanceOperation = {
   payment_parts: BackendPaymentPart[];
 };
 
+export type ClientHistoryKind = "top_up" | "debit" | "minutes" | "session" | "product_sale" | "package_purchase";
+
+export type ClientHistoryCursor = { occurred_at: string; id: string };
+
+export type ClientHistoryEntry = ClientHistoryCursor & {
+  kind: ClientHistoryKind;
+  amount_cents: number | null;
+  session_id: string | null;
+  operation_count: number;
+  reason: string | null;
+  actor_id: string | null;
+  payment_parts: BackendPaymentPart[];
+  session_started_at: string | null;
+  session_ended_at: string | null;
+  session_status: string | null;
+  workstation_id: string | null;
+  tariff_id: string | null;
+  product_name: string | null;
+  quantity: number | null;
+  duration_minutes: number | null;
+  bonus_amount_cents: number | null;
+};
+
+export type ClientHistoryPage = {
+  items: ClientHistoryEntry[];
+  next_cursor: ClientHistoryCursor | null;
+};
+
 export type BackendPaymentPart = {
   method: string;
   amount_cents: number;
@@ -489,6 +517,33 @@ export type BackendAnalyticsFinanceResponse = {
   sources: Record<string, { state: BackendAnalyticsDataState }>;
   payment_methods: BackendAnalyticsPaymentMethodAggregate[];
   daily: BackendAnalyticsFinanceDailyBucket[];
+};
+
+export type FinanceJournalMetric =
+  | "recognized_revenue_cents"
+  | "cash_received_cents"
+  | "deposit_top_up_revenue_cents"
+  | "wallet_debit_cents"
+  | "refunds_cents";
+
+export type BackendFinanceJournal = {
+  total_cents: number | null;
+  total_count: number;
+  refunds_available: boolean;
+  items: {
+    source_id: string;
+    operation_reference: string;
+    occurred_at: string;
+    kind: "payment" | "refund" | "top_up" | "debit";
+    operation_type: string | null;
+    amount_cents: number;
+    payment_method_key: string | null;
+    equipment_type: "pc" | "xbox" | null;
+    workstation_key: string | null;
+    tariff_key: string | null;
+    tariff_name: string | null;
+    operator_key: string | null;
+  }[];
 };
 
 export type BackendAnalyticsV2Filter = {

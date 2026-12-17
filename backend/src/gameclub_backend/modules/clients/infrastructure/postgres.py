@@ -400,6 +400,26 @@ class PostgresClientRepository:
             )
             return [model.to_domain() for model in result]
 
+    async def read_balance_history(
+        self, client_id: uuid.UUID, start_at: datetime.datetime, end_at: datetime.datetime
+    ) -> list[tuple[BalanceOperation, str | None]]:
+        async with open_session(self._engine_provider) as session:
+            rows = await session.execute(
+                select(BalanceOperationModel, BonusDebitModel.source_key)
+                .outerjoin(
+                    BonusDebitModel,
+                    (BonusDebitModel.operation_id == BalanceOperationModel.id)
+                    & (BonusDebitModel.client_id == BalanceOperationModel.client_id),
+                )
+                .where(
+                    BalanceOperationModel.client_id == client_id,
+                    BalanceOperationModel.created_at >= start_at,
+                    BalanceOperationModel.created_at < end_at,
+                )
+                .execution_options(gameclub_query_name="clients.period_history")
+            )
+            return [(operation.to_domain(), source_key) for operation, source_key in rows]
+
     async def apply_balance_operation(
         self,
         client: Client,

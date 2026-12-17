@@ -28,7 +28,7 @@ function clientApi(updateClient = vi.fn().mockResolvedValue({})): GameClubApi {
       { id: "queued", tariff_id: "hour", status: "queued", queue_position: 1, remaining_minutes: 60 },
       { id: "pending", tariff_id: "hour", status: "queued", queue_position: 2, remaining_minutes: 90, settlement_status: "pending" },
     ]),
-    listClientOperations: vi.fn().mockResolvedValue([]),
+    listClientHistory: vi.fn().mockResolvedValue({ items: [], next_cursor: null }),
     listDiscountRules: vi.fn().mockResolvedValue([]),
     getClientAnalytics: vi.fn().mockResolvedValue(null),
   } as unknown as GameClubApi;

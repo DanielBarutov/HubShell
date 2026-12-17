@@ -5,6 +5,7 @@ import datetime
 import logging
 import typing
 import uuid
+from functools import partial
 
 from fastapi import FastAPI, Request, Response
 from faststream.kafka import KafkaBroker
@@ -79,6 +80,9 @@ from gameclub_backend.modules.entitlements.presentation.http import (
 from gameclub_backend.modules.eventing_v2.application.outbox import V2ServerOutboxService
 from gameclub_backend.modules.eventing_v2.infrastructure.postgres import (
     PostgresV2ServerOutboxRepository,
+)
+from gameclub_backend.modules.eventing_v2.infrastructure.reconciliation_postgres import (
+    read_confirmed_minute_sessions,
 )
 from gameclub_backend.modules.eventing_v2.infrastructure.snapshot_ed25519 import (
     create_v2_snapshot_signer,
@@ -367,7 +371,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     application.include_router(create_v2_server_events_router())
     application.include_router(create_workstation_groups_router(services.workstation_groups))
-    application.include_router(create_clients_router(services.clients, services.v2_deposit_credits))
+    application.include_router(
+        create_clients_router(
+            services.clients,
+            services.v2_deposit_credits,
+            read_sessions=services.sessions.read_client_session_history,
+            read_product_sales=services.sales.read_completed_client_sales,
+            read_packages=services.entitlements.read_settled_client_purchases,
+            read_minute_sessions=(
+                partial(read_confirmed_minute_sessions, lambda: resources.engine)
+                if resources.engine is not None
+                else None
+            ),
+        )
+    )
     application.include_router(create_bonus_program_router(services.clients))
     application.include_router(create_client_groups_router(services.client_groups))
     application.include_router(create_notification_rules_router(services.notifications))

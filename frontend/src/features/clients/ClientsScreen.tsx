@@ -1,7 +1,5 @@
 import { useEffect, useState } from "react";
 import {
-  ArrowDownLeft,
-  ArrowUpRight,
   ChevronDown,
   ChevronRight,
   Edit3,
@@ -18,18 +16,19 @@ import {
 } from "lucide-react";
 import { ApiError, GameClubApi } from "../../api";
 import type {
-  BackendBalanceOperation,
   BackendClientAnalytics,
   BackendClientGroup,
   BackendEntitlement,
+  BackendPaymentMethod,
   BackendTariff,
 } from "../../api";
 import { toUiClient } from "../../adapters";
 import { BonusWalletSummary } from "./BonusWalletSummary";
+import { ClientHistory } from "./ClientHistory";
 import { formatRussianPhone, getSearchField } from "../../shared/formatters";
 import { PanelHeader } from "../../shared/components/PanelHeader";
 import { MetricDecoration } from "../../shared/components/MetricCard";
-import type { Client } from "../../types";
+import type { Client, Workstation } from "../../types";
 
 export function ClientsView({
   search,
@@ -299,6 +298,8 @@ export function ClientPanel({
   client,
   clientGroups,
   tariffs = [],
+  workstations = [],
+  paymentMethods = [],
   api,
   onClose,
   onSaved,
@@ -308,6 +309,8 @@ export function ClientPanel({
   client: Client;
   clientGroups: BackendClientGroup[];
   tariffs?: BackendTariff[];
+  workstations?: Workstation[];
+  paymentMethods?: BackendPaymentMethod[];
   api?: GameClubApi;
   onClose: () => void;
   onSaved: () => void;
@@ -322,7 +325,6 @@ export function ClientPanel({
   const currentGroup = clientGroups.find(
     (group) => group.id === client.clientGroupId,
   );
-  const [operations, setOperations] = useState<BackendBalanceOperation[]>([]);
   const [analytics, setAnalytics] = useState<BackendClientAnalytics | null>(
     null,
   );
@@ -404,7 +406,6 @@ export function ClientPanel({
     start.setDate(start.getDate() - 29);
     end.setDate(end.getDate() + 1);
     void Promise.all([
-      api.listClientOperations(client.id),
       api.listDiscountRules(),
       api.getClientAnalytics(
         client.id,
@@ -413,9 +414,8 @@ export function ClientPanel({
         6,
       ),
     ])
-      .then(([items, rules, clientAnalytics]) => {
+      .then(([rules, clientAnalytics]) => {
         if (active) {
-          setOperations(items);
           setDiscountRules(rules);
           setAnalytics(clientAnalytics);
           setLoading(false);
@@ -784,69 +784,7 @@ export function ClientPanel({
           {error}
         </div>
       )}
-      <div className="panel-section operation-section rounded-xl border border-primary/15! bg-base-200/40! p-4">
-        <div className="operation-heading mb-2 flex items-center justify-between gap-3">
-          <h3>История операций</h3>
-          <span className="text-xs text-base-content/40!">
-            {api ? "Последние 20" : "Пример"}
-          </span>
-        </div>
-        {!loading && !api && (
-          <div className="flex min-h-40 flex-col items-center justify-center gap-3 text-center before:grid before:size-14 before:place-items-center before:rounded-2xl before:border-2 before:border-primary/25 before:bg-base-200/60 before:text-3xl before:font-light before:leading-none before:text-base-content/35 before:content-['×'] p-4 text-sm text-base-content/60!">
-            Операции появятся после пополнения или списания.
-          </div>
-        )}
-        {!loading && api && !operations.length && (
-          <div className="flex min-h-40 flex-col items-center justify-center gap-3 text-center before:grid before:size-14 before:place-items-center before:rounded-2xl before:border-2 before:border-primary/25 before:bg-base-200/60 before:text-3xl before:font-light before:leading-none before:text-base-content/35 before:content-['×'] p-4 text-sm text-base-content/60!">
-            Операций пока нет
-          </div>
-        )}
-        {operations.map((operation) => (
-          <div
-            className="operation-row flex items-center gap-3 border-t border-primary/10! py-2 text-xs"
-            key={operation.id}
-          >
-            <div
-              className={`grid size-7 place-items-center rounded-lg ${operation.amount_cents >= 0 ? "bg-primary/15! text-primary!" : "bg-error/15! text-error!"}`}
-            >
-              {operation.amount_cents >= 0 ? (
-                <ArrowDownLeft size={14} />
-              ) : (
-                <ArrowUpRight size={14} />
-              )}
-            </div>
-            <div>
-              <strong>
-                {operation.reason ||
-                  (operation.operation_type === "top_up"
-                    ? "Пополнение"
-                    : "Списание")}
-              </strong>
-              <span>
-                {new Date(operation.created_at).toLocaleString("ru-RU", {
-                  day: "2-digit",
-                  month: "2-digit",
-                  hour: "2-digit",
-                  minute: "2-digit",
-                })}
-                {operation.bonus_amount
-                  ? ` · бонус +${operation.bonus_amount} ₽`
-                  : ""}
-              </span>
-            </div>
-            <b
-              className={
-                operation.amount_cents >= 0
-                  ? "whitespace-nowrap text-primary!"
-                  : "whitespace-nowrap text-error!"
-              }
-            >
-              {operation.amount_cents >= 0 ? "+" : ""}
-              {(operation.amount_cents / 100).toLocaleString("ru-RU")} ₽
-            </b>
-          </div>
-        ))}
-      </div>
+      <ClientHistory key={client.id} api={api} clientId={client.id} tariffs={tariffs} workstations={workstations} paymentMethods={paymentMethods} />
       <button
         className="danger-button client-delete-button btn btn-error btn-outline w-full"
         onClick={() => void remove()}
