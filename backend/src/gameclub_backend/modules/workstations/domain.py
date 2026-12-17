@@ -7,6 +7,10 @@ import uuid
 
 from gameclub_backend.domain.equipment import EquipmentType
 from gameclub_backend.modules.workstations.domain_relay import RelaySettings
+from gameclub_backend.modules.workstations.domain_windows import (
+    WindowsRestrictions,
+    WindowsRestrictionsReport,
+)
 
 
 def normalize_mac_address(value: str) -> str:
@@ -101,6 +105,9 @@ class WorkstationGroup:
     lockdown_policy: LockdownPolicy = dataclasses.field(default_factory=LockdownPolicy)
     wallpaper: Wallpaper | None = None
     accent_color: str | None = None
+    windows_restrictions: WindowsRestrictions = dataclasses.field(
+        default_factory=WindowsRestrictions
+    )
 
     def __post_init__(self) -> None:
         if not self.id.strip() or not self.name.strip():
@@ -160,6 +167,10 @@ class Workstation:
     map_position: MapPosition | None = None
     wallpaper: Wallpaper | None = None
     accent_color: str | None = None
+    windows_restrictions: WindowsRestrictions = dataclasses.field(
+        default_factory=WindowsRestrictions
+    )
+    windows_restrictions_report: WindowsRestrictionsReport | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "equipment_type", EquipmentType(self.equipment_type))

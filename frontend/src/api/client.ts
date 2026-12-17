@@ -11,6 +11,7 @@ import type {
   RelaySettings,
   BackendLockdownPolicy,
   BackendWorkstationGroup,
+  WindowsRestrictions,
   WorkstationGroupPayload,
   BackendZoneWallpaper,
   BackendClient,
@@ -269,6 +270,13 @@ export class GameClubApi {
     return this.request<BackendWorkstationGroup>(`/workstation-groups/${encodeURIComponent(groupId)}/lockdown-policy`, {
       method: "PUT",
       body: JSON.stringify(policy),
+    });
+  }
+
+  async setWindowsRestrictions(groupId: string, restrictions: WindowsRestrictions): Promise<BackendWorkstationGroup> {
+    return this.request(`/workstation-groups/${encodeURIComponent(groupId)}/windows-restrictions`, {
+      method: "PUT",
+      body: JSON.stringify(restrictions),
     });
   }
 

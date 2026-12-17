@@ -19,6 +19,7 @@ from gameclub_backend.modules.workstations.application.ports import (
     ZoneRateSynchronizer,
 )
 from gameclub_backend.modules.workstations.domain import LockdownPolicy, Wallpaper, WorkstationGroup
+from gameclub_backend.modules.workstations.domain_windows import WindowsRestrictions
 
 MAX_WALLPAPER_BYTES = 5 * 1024 * 1024
 MAX_WALLPAPER_SIDE = 4096
@@ -155,6 +156,22 @@ class WorkstationGroupService:
             ),
             update_accent_color=False,
         )
+
+    async def set_windows_restrictions(
+        self, principal: Principal, group_id: str, restrictions: WindowsRestrictions
+    ) -> WorkstationGroup:
+        if principal.subject_type is not SubjectType.OPERATOR or not principal.can(
+            "workstations.manage"
+        ):
+            raise ApplicationError(
+                ErrorCode.PERMISSION_DENIED, "Cannot manage Windows restrictions"
+            )
+        group = await self._repository.set_windows_restrictions(
+            group_id.strip().lower(), restrictions
+        )
+        if group is None:
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Workstation group not found")
+        return group
 
     async def set_manager_password(self, group_id: str, password: str) -> WorkstationGroup:
         normalized_id = group_id.strip().lower()
