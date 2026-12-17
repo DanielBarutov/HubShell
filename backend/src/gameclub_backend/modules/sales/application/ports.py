@@ -60,6 +60,11 @@ class ProductSaleRepository(typing.Protocol):
     ) -> list[ProductSale]:
         """Return completed sales for operator and analytics reads."""
 
+    async def read_completed_client_sales(
+        self, client_id: uuid.UUID, start_at: datetime.datetime, end_at: datetime.datetime
+    ) -> list[ProductSale]:
+        """Return confirmed sales completed within the requested period."""
+
     async def list_recoverable(
         self,
         limit: int = 100,

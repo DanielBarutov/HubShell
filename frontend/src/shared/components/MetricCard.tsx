@@ -250,6 +250,7 @@ export function MetricCard({
   state,
   stateLabel,
   dense,
+  action,
 }: {
   title: string;
   value: string;
@@ -261,6 +262,7 @@ export function MetricCard({
   state?: string;
   stateLabel?: string;
   dense?: boolean;
+  action?: ReactNode;
 }) {
   const displayDelta =
     stateLabel && state && state !== "ready" && state !== "available"
@@ -295,6 +297,7 @@ export function MetricCard({
         {positive && <ArrowUpRight size={14} />}
         {displayDelta}
       </div>
+      {action}
     </div>
   );
 }

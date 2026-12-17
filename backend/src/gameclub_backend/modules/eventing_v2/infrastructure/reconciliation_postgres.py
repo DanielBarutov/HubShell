@@ -6,8 +6,8 @@ import datetime
 import json
 import uuid
 
-from sqlalchemy import DateTime, Integer, String, Text, select, text, update
-from sqlalchemy.dialects.postgresql import UUID, insert
+from sqlalchemy import DateTime, Integer, String, Text, any_, bindparam, select, text, update
+from sqlalchemy.dialects.postgresql import ARRAY, UUID, insert
 from sqlalchemy.orm import Mapped, mapped_column
 
 from gameclub.v2 import offline_session_snapshot_pb2
@@ -130,6 +130,23 @@ class V2ConfirmedClientFactModel(V2EventingBase):
             "schema_version": event.schema_version,
             "confirmed_at": confirmed_at,
         }
+
+
+async def read_confirmed_minute_sessions(
+    engine_provider: EngineProvider, client_id: uuid.UUID, operation_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, uuid.UUID]:
+    async with open_session(engine_provider) as session:
+        rows = await session.execute(
+            select(
+                V2ConfirmedClientFactModel.operation_id, V2ConfirmedClientFactModel.session_id
+            ).where(
+                V2ConfirmedClientFactModel.client_id == client_id,
+                V2ConfirmedClientFactModel.event_type == V2EventType.PER_MINUTE_DEBIT.value,
+                V2ConfirmedClientFactModel.operation_id
+                == any_(bindparam("operation_ids", operation_ids, type_=ARRAY(UUID(as_uuid=True)))),
+            )
+        )
+        return {operation_id: session_id for operation_id, session_id in rows}
 
 
 class PostgresV2ClientFactReconciliationRepository:

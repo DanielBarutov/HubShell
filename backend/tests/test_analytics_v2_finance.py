@@ -13,6 +13,7 @@ from gameclub_backend.modules.analytics.finance import (
     FinanceFactsSnapshot,
     FinanceFactType,
     FinanceFilters,
+    FinanceMetric,
     FinancialFact,
     WalletFact,
     WalletFactType,
@@ -24,6 +25,7 @@ from gameclub_backend.modules.analytics.finance import (
 from gameclub_backend.modules.analytics.infrastructure.finance_memory import (
     InMemoryFinanceAnalyticsRepository,
 )
+from gameclub_backend.modules.auth.domain import Principal, SubjectType
 from gameclub_backend.presentation.http.app import create_app
 
 UTC = datetime.UTC
@@ -304,6 +306,27 @@ async def test_finance_flow_includes_refunds_when_refund_source_is_available() -
     assert report.flow.net_cash_received_cents == 400
     assert report.flow.recognized_revenue_cents == 400
     assert report.payment_methods[0].refunds_cents == 100
+    reader = Principal(
+        "operator", SubjectType.OPERATOR, frozenset(), frozenset({"analytics.drill_down"})
+    )
+    journal = await service.journal(reader, period(), FinanceMetric.REVENUE, offset=0, limit=1)
+    assert journal.total_cents == 400
+    assert journal.total_count == 2
+    refund, contribution = journal.items[0]
+    assert refund.fact_type == FinanceFactType.REFUND
+    assert contribution == -100
+
+
+async def test_finance_journal_requires_drill_down_permission(api_context) -> None:
+    """Право на общий финансовый отчёт не даёт доступ к отдельным операциям."""
+    reader = Principal("reader", SubjectType.OPERATOR, frozenset(), frozenset({"analytics.read"}))
+    token, _ = api_context.application.state.jwt_service.issue_access_token(reader)
+    response = await api_context.client.get(
+        "/api/analytics/finance/journal",
+        headers={"Authorization": f"Bearer {token}"},
+        params={"start_at": "2026-09-20T00:00:00Z", "end_at": "2026-09-22T00:00:00Z"},
+    )
+    assert response.status_code == 403
 
 
 @pytest.mark.asyncio

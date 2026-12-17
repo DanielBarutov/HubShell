@@ -279,6 +279,22 @@ class PostgresSessionRepository:
             )
             return [model.to_domain() for model in result]
 
+    async def read_client_session_history(
+        self, client_id: uuid.UUID, start_at: datetime.datetime, end_at: datetime.datetime
+    ) -> builtins.list[Session]:
+        async with open_session(self._engine_provider) as session:
+            rows = await session.scalars(
+                select(SessionModel).where(
+                    SessionModel.client_id == client_id,
+                    SessionModel.status.in_(
+                        [SessionStatus.ACTIVE.value, SessionStatus.COMPLETED.value]
+                    ),
+                    SessionModel.started_at < end_at,
+                    SessionModel.ended_at.is_(None) | (SessionModel.ended_at > start_at),
+                )
+            )
+            return [row.to_domain() for row in rows]
+
     async def list_completed_visits(
         self, client_id: uuid.UUID, before: VisitPosition | None, limit: int
     ) -> builtins.list[CompletedVisit]:
