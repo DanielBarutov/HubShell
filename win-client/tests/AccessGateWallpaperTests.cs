@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Security.Cryptography;
 using Avalonia;
+using Avalonia.Animation;
 using Avalonia.Controls;
 using Avalonia.Controls.Documents;
 using Avalonia.Controls.Presenters;
@@ -20,6 +21,7 @@ using GameClub.Client.Presentation;
 using GameClub.Client.Windows;
 using SkiaSharp;
 using Xunit;
+using Ellipse = Avalonia.Controls.Shapes.Ellipse;
 using Icon = Avalonia.Controls.Shapes.Path;
 
 // Windows API не вызывается: нативный рабочий стол заменён тестовой заглушкой.
@@ -203,26 +205,8 @@ public sealed class AccessGateWallpaperTests
             }
             return true;
 
-            async Task ReceiveHeartbeat(WorkstationHeartbeatSnapshot response)
-            {
-                transport.Heartbeat = response;
-                using var delivered = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
-                try
-                {
-                    await coordinator.RunWorkstationHeartbeatLoopAsync(Device, "test", [],
-                        onThemeReceived: viewModel.ApplyTheme,
-                        cancellationToken: delivered.Token,
-                        refreshSessionSnapshot: () =>
-                        {
-                            delivered.Cancel();
-                            return Task.CompletedTask;
-                        });
-                }
-                catch (OperationCanceledException) when (!timeout.IsCancellationRequested)
-                {
-                    // Достаточно одного ответа, следующего тика не ждём.
-                }
-            }
+            Task ReceiveHeartbeat(WorkstationHeartbeatSnapshot response) =>
+                DeliverHeartbeat(coordinator, transport, viewModel, response, timeout.Token);
 
             void AssertPrimaryButton(string name, string fill, string foreground)
             {
@@ -236,6 +220,298 @@ public sealed class AccessGateWallpaperTests
                 AssertBrush(foreground, face.Foreground);
             }
         }, timeout.Token);
+    }
+
+    [Theory]
+    [InlineData(false, "Игрок")]
+    [InlineData(true, "Гость")]
+    public async Task ZoneAccentUpdatesTheOpenWidgetAndCollapsedTimer(bool guest, string accountLabel)
+    {
+        // В сессии аккаунта и гостя открытый виджет и свёрнутый таймер меняют акцент по heartbeat.
+        // Рамки карточек и строк следуют за акцентом и возвращаются к теме при сбросе.
+        // Будущая бронь текущего ПК видна в аккаунте: рамка меняется, заголовок остаётся голубым.
+        // Шапка содержит только знак BUNKER, статусы и недоступные действия сохраняют цвета.
+        // У кнопки покупки текст читается и в середине перехода при нажатии.
+        using var session = HeadlessUnitTestSession.StartNew(typeof(SkiaTestApp));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var directory = Directory.CreateTempSubdirectory("widget-accent-");
+        try
+        {
+            await session.Dispatch(async () =>
+            {
+                var backend = DispatchProxy.Create<IOfflineTestBackend, NoNetwork>();
+                var transport = (NoNetwork)backend;
+                const string workstation = "pc-01";
+                // Отбор будущих броней читает системные часы; берём время с запасом.
+                var bookingStart = DateTimeOffset.UtcNow.AddHours(3);
+                transport.Portal = new(TestId.ToString(), "Игрок", "79990000000", 10000, 0, 0,
+                    [], [], [], [],
+                    [new("package", "hour", null, "queued", 60, 60, 5000, 1, "Час", TestTime.ToString("O"),
+                        null, false, null, null, null, null, null, "account")],
+                    [new("hour", "Час", null, 60, 5000, false, null, null, null, null, null, "account")],
+                    [new("booking", [workstation], bookingStart.ToString("O"), bookingStart.AddHours(1).ToString("O"),
+                        "confirmed", "hour")]);
+                var coordinator = new ClientSessionCoordinator(backend);
+                var ledger = new V2LocalLedgerCoordinator(new JsonV2LocalLedgerStore(Path.Combine(directory.FullName, "ledger.json")));
+                var credentials = new TestCredentials();
+                var viewModel = new MainViewModel(coordinator, credentials,
+                    deviceId: Device, clock: () => TestTime, v2Ledger: ledger,
+                    v2OfflineLogin: new V2OfflineLoginCoordinator(backend, ledger),
+                    v2MinuteRunner: new V2MinuteLedgerRunner(ledger), v2SignatureVerifier: credentials,
+                    v2ClientPortal: backend);
+                viewModel.SetDeviceIdentity(Device, workstation, "ПК-01");
+                var window = new MainWindow(new TestHost(viewModel));
+                var widget = window.FindControl<Border>("PortalWidgetSurface")!;
+                var header = window.FindControl<Grid>("WidgetHeader")!;
+                var hud = window.FindControl<Button>("CompactWidgetButton")!;
+                window.Show();
+                try
+                {
+                    await ledger.InitializeAsync(V2LocalSessionLedger.Create(1, guest ? Guid.Empty : TestId,
+                        TestId, Device, null, 0, 0, 147,
+                        guest ? [new("package", "hour", null, 60, V2LocalPackageStatus.Queued)] : [],
+                        [new("hour", "Час", null, 60, 5000, 0, false)], snapshotId: TestId,
+                        activatedAtUtc: TestTime, guestPaymentId: guest ? TestId : null), timeout.Token);
+                    await viewModel.RecoverV2SessionAsync(new V2LocalLedgerRecoveryCoordinator(ledger), timeout.Token);
+                    viewModel.ApplyV2ServerEventTransportFailure(new IOException());
+                    await ReceiveAccent("#FF7A0B");
+                    AssertWidget("#FF7A0B", "#FF7A0B", "#000000");
+                    if (!guest)
+                        AssertPurchasePressContrast(window, PurchaseButton());
+                    await ReceiveAccent("#000000");
+                    var darkAccent = AssertWidget(null, "#000000", "#FFFFFF");
+                    Assert.NotEqual(Color.Parse("#FF7A0B"), darkAccent);
+
+                    await SetCollapsed(true);
+                    AssertHud(darkAccent);
+                    await ReceiveAccent("#FF7A0B");
+                    AssertHud(Color.Parse("#FF7A0B"));
+                    await ReceiveAccent("");
+                    AssertHud(Color.Parse("#C49BFF"));
+                    await SetCollapsed(false);
+                    AssertWidget("#C49BFF", "#C49BFF", "#11180C", "#7D65A1");
+                }
+                finally
+                {
+                    viewModel.LockClient();
+                    viewModel.ApplyDeploymentBlock(true);
+                    viewModel.AuthorizeUpdateShutdown();
+                    Dispatcher.UIThread.RunJobs();
+                    window.Close();
+                }
+                return true;
+
+                async Task ReceiveAccent(string accent)
+                {
+                    await DeliverHeartbeat(coordinator, transport, viewModel,
+                        new(Device, "vip", "vip", AccentColor: accent), timeout.Token);
+                    Layout();
+                }
+
+                async Task SetCollapsed(bool collapsed)
+                {
+                    var button = collapsed ? window.FindControl<Button>("HideToTrayButton")! : hud;
+                    Assert.True(button.IsEffectivelyVisible && button.IsEnabled);
+                    button.RaiseEvent(new(Button.ClickEvent));
+
+                    // При развороте HUD кратко скрывается ещё до запуска анимации.
+                    var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    hud.PropertyChanged += OnVisibilityChanged;
+                    try
+                    {
+                        await changed.Task.WaitAsync(timeout.Token);
+                        Layout();
+                    }
+                    finally
+                    {
+                        hud.PropertyChanged -= OnVisibilityChanged;
+                    }
+
+                    void OnVisibilityChanged(object? sender, AvaloniaPropertyChangedEventArgs change)
+                    {
+                        if (change.Property == Visual.IsVisibleProperty && hud.IsVisible == collapsed)
+                            changed.TrySetResult();
+                    }
+                }
+
+                Color AssertWidget(string? expectedAccent, string fill, string ink, string? themeOutline = null)
+                {
+                    Assert.True(widget.IsEffectivelyVisible);
+                    var visibleText = widget.GetVisualDescendants().OfType<TextBlock>()
+                        .Where(text => text.IsEffectivelyVisible).ToArray();
+                    Assert.Contains(visibleText, text => text.Text == accountLabel);
+                    var brand = Assert.Single(visibleText, text => text.Text == "BUNKER");
+                    Assert.DoesNotContain(header.GetVisualDescendants().OfType<TextBlock>(),
+                        text => text.IsEffectivelyVisible && text.Text is "H" or "HUBSHELL");
+                    var frame = Assert.IsType<Border>(brand.Parent);
+                    Assert.True(frame.BorderThickness.Left > 0);
+                    var accent = BrushColor(brand.Foreground);
+                    Assert.Equal(accent, BrushColor(frame.BorderBrush));
+                    if (expectedAccent is not null)
+                        Assert.Equal(Color.Parse(expectedAccent), accent);
+                    AssertReadable(accent, BrushColor(frame.Background));
+                    var active = window.FindControl<Border>("WidgetActiveSessionPanel")!;
+                    AssertFrame(active, accent);
+                    AssertBrush("#61D8FF", Assert.Single(visibleText, text => text.Text == "СЕССИЯ АКТИВНА").Foreground);
+                    AssertBrush("#61D8FF", Assert.Single(active.GetVisualDescendants().OfType<Ellipse>()).Fill);
+
+                    var outline = themeOutline is null ? accent : Color.Parse(themeOutline);
+                    var packages = window.FindControl<ItemsControl>("PortalEntitlementQueueList")!;
+                    AssertFrame(packages.FindAncestorOfType<Border>()!, outline);
+                    var row = Assert.Single(packages.GetVisualDescendants().OfType<Border>(),
+                        border => border.IsEffectivelyVisible && border.Classes.Contains("widget-row"));
+                    AssertFrame(row, outline);
+                    var status = Assert.Single(row.GetVisualDescendants().OfType<Border>(),
+                        border => border.Classes.Contains("package-status"));
+                    AssertBrush("#2C6079", status.BorderBrush);
+                    AssertBrush("#61D8FF", Assert.Single(row.GetVisualDescendants().OfType<Icon>()).Stroke);
+
+                    var warning = window.FindControl<Border>("WidgetDeliveryWarning")!;
+                    Assert.True(warning.IsEffectivelyVisible);
+                    AssertBrush("#D9854E", warning.BorderBrush);
+
+                    if (guest)
+                    {
+                        var transfer = window.FindControl<Button>("GuestTransferButton")!;
+                        Assert.True(transfer.IsEffectivelyVisible);
+                        Assert.False(transfer.IsEnabled);
+                        AssertBrush("#286174", ButtonFace(transfer).BorderBrush);
+                    }
+                    else
+                    {
+                        var booking = window.FindControl<Border>("UpcomingBookingPanel")!;
+                        AssertFrame(booking, outline);
+                        AssertBrush("#1B2733", booking.Background);
+                        var bookingHeading = Assert.Single(booking.GetVisualDescendants().OfType<TextBlock>(),
+                            text => text.IsEffectivelyVisible && text.Text == "БЛИЖАЙШАЯ БРОНЬ НА ЭТОМ МЕСТЕ");
+                        AssertBrush("#61D8FF", bookingHeading.Foreground);
+
+                        var history = window.FindControl<Button>("OpenAccountHistoryButton")!;
+                        Assert.True(history.IsEffectivelyVisible && history.IsEnabled);
+                        Assert.Equal(accent, BrushColor(ButtonFace(history).BorderBrush));
+                        var buy = PurchaseButton();
+                        AssertFrame(window.FindControl<Border>("WidgetTariffPanel")!, outline);
+                        var tariffRow = buy.GetVisualAncestors().OfType<Border>()
+                            .First(border => border.Classes.Contains("widget-row"));
+                        AssertFrame(tariffRow, outline);
+                        Assert.True(buy.IsEnabled);
+                        var face = ButtonFace(buy);
+                        AssertBrush(fill, face.Background);
+                        AssertBrush(ink, face.Foreground);
+                        AssertReadable(BrushColor(face.Foreground), BrushColor(face.Background));
+                    }
+                    return accent;
+                }
+
+                static void AssertFrame(Border border, Color expected)
+                {
+                    Assert.True(border.IsEffectivelyVisible && border.BorderThickness.Left > 0);
+                    Assert.Equal(expected, BrushColor(border.BorderBrush));
+                }
+
+                Button PurchaseButton() => Assert.Single(widget.GetVisualDescendants().OfType<Button>(),
+                    button => button.IsEffectivelyVisible && Equals(button.Content, "Купить"));
+
+                void AssertHud(Color accent)
+                {
+                    Assert.False(widget.IsEffectivelyVisible);
+                    Assert.True(hud.IsEffectivelyVisible);
+                    var timer = Assert.Single(hud.GetVisualDescendants().OfType<TextBlock>(), text => text.Text == "02:27");
+                    Assert.True(timer.IsEffectivelyVisible);
+                    Assert.Equal(accent, BrushColor(timer.Foreground));
+                    var outline = Assert.Single(hud.GetVisualDescendants().OfType<Icon>());
+                    Assert.Equal(accent, BrushColor(outline.Stroke));
+                    var background = Assert.IsAssignableFrom<IGradientBrush>(outline.Fill);
+                    Assert.All(background.GradientStops, stop => AssertReadable(accent, stop.Color));
+                }
+
+                void Layout()
+                {
+                    Dispatcher.UIThread.RunJobs();
+                    window.UpdateLayout();
+                }
+            }, timeout.Token);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    private static void AssertPurchasePressContrast(Window window, Button buy)
+    {
+        var face = ButtonFace(buy);
+        // В Avalonia 11 часы переходов внутренние. Двигаем часы только этого шаблона.
+        const BindingFlags nonPublic = BindingFlags.Instance | BindingFlags.NonPublic;
+        var clockType = typeof(Animatable).Assembly.GetType("Avalonia.Animation.ClockBase", throwOnError: true)!;
+        var clock = Activator.CreateInstance(clockType, nonPublic, null, [], null)!;
+        typeof(Animatable).GetProperty("Clock", nonPublic)!.SetValue(face, clock);
+        var pulse = clockType.GetMethod("Pulse", nonPublic)!.CreateDelegate<Action<TimeSpan>>(clock);
+        Assert.True(buy.Focus());
+        // Задаём наведение без координат: в headless размер поверхности зависит от очереди компоновки.
+        var states = (IPseudoClasses)buy.Classes;
+        states.Set(":pointerover", true);
+        pulse(TimeSpan.Zero);
+        pulse(TimeSpan.FromMilliseconds(140));
+        var hoverBorder = BrushColor(face.BorderBrush);
+        window.KeyPressQwerty(PhysicalKey.Space, RawInputModifiers.None);
+        Assert.True(buy.IsPressed);
+        pulse(TimeSpan.FromMilliseconds(140));
+        pulse(TimeSpan.FromMilliseconds(210));
+        var halfwayBorder = BrushColor(face.BorderBrush);
+        AssertReadable(BrushColor(face.Foreground), BrushColor(face.Background), "через 70 мс после нажатия");
+        pulse(TimeSpan.FromMilliseconds(280));
+        AssertBrush("#333333", face.Background);
+        AssertReadable(BrushColor(face.Foreground), BrushColor(face.Background), "при удержании");
+        Assert.NotEqual(hoverBorder, halfwayBorder);
+        Assert.NotEqual(BrushColor(face.BorderBrush), halfwayBorder);
+
+        // Уводим фокус до отпускания пробела, чтобы не запустить покупку.
+        Assert.True(window.FindControl<Button>("HideToTrayButton")!.Focus());
+        states.Set(":pointerover", false);
+        Assert.False(buy.IsPressed);
+    }
+
+    private static ContentPresenter ButtonFace(Button button) =>
+        Assert.Single(button.GetVisualDescendants().OfType<ContentPresenter>(),
+            presenter => presenter.Name == "PART_ContentPresenter");
+
+    private static Color BrushColor(IBrush? brush) => Assert.IsAssignableFrom<ISolidColorBrush>(brush).Color;
+
+    private static void AssertReadable(Color foreground, Color background, string state = "")
+    {
+        static double Linear(byte channel) => channel <= 10
+            ? channel / 3294.6 : Math.Pow((channel / 255.0 + 0.055) / 1.055, 2.4);
+        static double Luminance(Color color) =>
+            0.2126 * Linear(color.R) + 0.7152 * Linear(color.G) + 0.0722 * Linear(color.B);
+        var a = Luminance(foreground);
+        var b = Luminance(background);
+        var ratio = (Math.Max(a, b) + 0.05) / (Math.Min(a, b) + 0.05);
+        Assert.True(ratio >= 4.5, $"Недостаточный контраст {state}: {ratio:F2}:1 ({foreground} на {background})");
+    }
+
+    private static async Task DeliverHeartbeat(ClientSessionCoordinator coordinator, NoNetwork transport,
+        MainViewModel viewModel, WorkstationHeartbeatSnapshot response, CancellationToken token)
+    {
+        transport.Heartbeat = response;
+        using var delivered = CancellationTokenSource.CreateLinkedTokenSource(token);
+        try
+        {
+            await coordinator.RunWorkstationHeartbeatLoopAsync(Device, "test", [],
+                onThemeReceived: viewModel.ApplyTheme,
+                onConnectionStateChanged: viewModel.ApplyHeartbeatConnectionState,
+                cancellationToken: delivered.Token,
+                refreshSessionSnapshot: () =>
+                {
+                    delivered.Cancel();
+                    return Task.CompletedTask;
+                });
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            // Достаточно одного ответа, следующего тика не ждём.
+        }
+        token.ThrowIfCancellationRequested();
     }
 
     [Theory]
@@ -284,7 +560,7 @@ public sealed class AccessGateWallpaperTests
                 if (path is not null && accepted)
                     shown.TrySetResult(path);
                 return accepted;
-            }, desktop);
+            }, desktop, _ => { });
 
         window.Show();
         try
@@ -362,11 +638,6 @@ public sealed class AccessGateWallpaperTests
             Dispatcher.UIThread.RunJobs();
             Assert.True(widget.IsEffectivelyVisible);
             Assert.False(window.FindControl<Border>("AccessPortalBrand")!.IsEffectivelyVisible);
-            var widgetLabels = window.FindControl<Grid>("WidgetHeader")!.GetVisualDescendants().OfType<TextBlock>()
-                .Where(text => text.IsEffectivelyVisible).Select(text => text.Text);
-            Assert.Contains("H", widgetLabels);
-            Assert.Contains("HUBSHELL", widgetLabels);
-            AssertBrush("#246176", widget.BorderBrush);
             Assert.False(zoneImage.IsEffectivelyVisible);
             Assert.NotNull(zoneImage.Source);
             Assert.Same(widgetBackground, widget.Background);
@@ -454,15 +725,17 @@ public sealed class AccessGateWallpaperTests
         public ValueTask DisposeAsync() => viewModel.DisposeAsync();
     }
 
-    public interface IOfflineTestBackend : IBackendClient, IV2OfflineSessionGateway;
+    public interface IOfflineTestBackend : IBackendClient, IV2OfflineSessionGateway, IV2ClientPortalGateway;
 
     public class NoNetwork : DispatchProxy
     {
         public WorkstationHeartbeatSnapshot? Heartbeat { get; set; }
+        public ClientPortalSnapshot? Portal { get; set; }
 
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) => targetMethod?.Name switch
         {
             nameof(IBackendClient.SendHeartbeatAsync) when Heartbeat is not null => Task.FromResult(Heartbeat),
+            nameof(IV2ClientPortalGateway.ResumePortalAsync) when Portal is not null => Task.FromResult(Portal),
             nameof(IClientPortalGateway.Logout) => null,
             nameof(IAsyncDisposable.DisposeAsync) => ValueTask.CompletedTask,
             _ => throw new InvalidOperationException("В этом сценарии сеть не используется."),

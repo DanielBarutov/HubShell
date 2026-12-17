@@ -648,7 +648,7 @@ export function GroupSettingsPanel({
           </select>
         </label>
         <fieldset className="flex flex-col gap-2 text-sm" disabled={submitting}>
-          <legend className="mb-2">Акцент экрана входа</legend>
+          <legend className="mb-2">Акцент зоны</legend>
           <div className="flex flex-wrap items-center gap-2">
             <input
               aria-label="Палитра акцента"
@@ -680,8 +680,8 @@ export function GroupSettingsPanel({
             {accentInvalid
               ? "Введите цвет в формате #RRGGBB, например #FF6600."
               : accentColor === null
-                ? "Используется цвет выбранной темы."
-                : "Свой цвет для входа и регистрации."}
+                ? "Для входа, регистрации и виджета используется цвет выбранной темы."
+                : "Этот цвет используется для входа, регистрации и виджета."}
           </span>
         </fieldset>
         <label className="flex min-w-0 flex-col gap-2 text-sm">
