@@ -23,6 +23,7 @@ import type {
 } from "../../api";
 import type { Client, Workstation } from "../../types";
 import type { RootState } from "../../app/store";
+import { getAnalyticsDateInputValue, getAnalyticsPeriodBounds } from "../dashboard/analytics";
 
 export type WorkspaceState = {
   workstations: Workstation[];
@@ -31,7 +32,7 @@ export type WorkspaceState = {
   reservations: Reservation[];
   auditEvents: BackendAuditEvent[];
   revenueCents: number | null;
-  revenueChargeCount: number;
+  revenueChargeCount: number | null;
   cashShifts: BackendCashShift[];
   cashShiftSchedules: BackendCashShiftSchedule[];
   cashMovements: BackendCashMovement[];
@@ -62,7 +63,7 @@ const initialState: WorkspaceState = {
   reservations: [],
   auditEvents: [],
   revenueCents: null,
-  revenueChargeCount: 0,
+  revenueChargeCount: null,
   cashShifts: [],
   cashShiftSchedules: [],
   cashMovements: [],
@@ -92,16 +93,17 @@ export const refreshWorkspace = createAsyncThunk<WorkspaceSnapshot | void, void,
     }
     try {
       const today = new Date();
+      const moscowDate = getAnalyticsDateInputValue(today);
+      const financePeriod = getAnalyticsPeriodBounds(moscowDate, moscowDate);
       today.setHours(0, 0, 0, 0);
       const tomorrow = new Date(today);
       tomorrow.setDate(tomorrow.getDate() + 1);
-      const [backendPcs, backendClients, todayReservations, auditEvents, finance, revenue, cashShifts, groups, sales, tariffs, products, productCategories, discountRules, paymentMethods, cashShiftSchedules, clientGroups, notificationRules] = await Promise.all([
+      const [backendPcs, backendClients, todayReservations, auditEvents, finance, cashShifts, groups, sales, tariffs, products, productCategories, discountRules, paymentMethods, cashShiftSchedules, clientGroups, notificationRules] = await Promise.all([
         api.listWorkstations(),
         api.listClients(),
         api.listReservations(today.toISOString(), tomorrow.toISOString()),
         api.listAuditEvents(),
-        api.getAnalyticsFinance({ startAt: today.toISOString(), endAt: tomorrow.toISOString() }).catch(() => null),
-        api.getRevenue(today.toISOString(), tomorrow.toISOString()),
+        api.getAnalyticsFinance(financePeriod).catch(() => null),
         api.listCashShifts(),
         api.listWorkstationGroups(),
         api.listSales({ limit: 100 }),
@@ -119,6 +121,7 @@ export const refreshWorkspace = createAsyncThunk<WorkspaceSnapshot | void, void,
       const groupNames = new Map(groups.map((group) => [group.id, group.name]));
       const clientNames = new Map(backendClients.map((client) => [client.id, client.nickname]));
       const tariffNames = new Map(tariffs.map((tariff) => [tariff.id, tariff.name]));
+      const revenueCents = finance?.metrics.recognized_revenue_cents?.value_cents ?? null;
       return {
         workstations: backendPcs.map((pc) => {
           const session = pc.session_snapshot?.session;
@@ -133,13 +136,13 @@ export const refreshWorkspace = createAsyncThunk<WorkspaceSnapshot | void, void,
         clients: backendClients.map(toUiClient),
         reservations: todayReservations,
         auditEvents,
-        revenueCents: finance?.flow.recognized_revenue_cents ?? revenue.amount_cents,
-        revenueChargeCount: finance
+        revenueCents,
+        revenueChargeCount: finance && revenueCents !== null
           ? finance.payment_methods.reduce(
               (count, method) => count + method.operation_count,
               0,
             )
-          : revenue.charge_count,
+          : null,
         cashShifts,
         cashShiftSchedules,
         cashMovements,
@@ -209,7 +212,7 @@ const workspaceSlice = createSlice({
       state.bookingLoading = false;
       state.bookingError = null;
       state.revenueCents = null;
-      state.revenueChargeCount = 0;
+      state.revenueChargeCount = null;
       state.error = null;
       state.loading = true;
       state.lastUpdatedAt = null;
@@ -262,6 +265,8 @@ const workspaceSlice = createSlice({
       .addCase(refreshWorkspace.rejected, (state, action) => {
         if (state.refreshRequestId !== action.meta.requestId) return;
         state.loading = false;
+        state.revenueCents = null;
+        state.revenueChargeCount = null;
         state.error = action.payload ?? "Не удалось обновить рабочие данные";
       })
       .addCase(refreshBookings.pending, (state, action) => {
