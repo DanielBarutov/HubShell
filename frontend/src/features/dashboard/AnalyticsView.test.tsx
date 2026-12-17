@@ -215,6 +215,39 @@ describe("AnalyticsView", () => {
     expect(screen.getByText(/Состояние данных: Частичные данные/)).toBeVisible();
   });
 
+  it("открывает операции по выручке с фильтрами отчёта и сохраняет итог на второй странице", async () => {
+    const period = {
+      ...emptyFinance.period,
+      start_at: "2026-09-20T21:00:00Z",
+      end_at: "2026-09-21T21:00:00Z",
+      workstation_key: "xbox-1",
+    };
+    const item = {
+      source_id: "payment-1", operation_reference: "guest_session_payment:payment-1",
+      occurred_at: "2026-09-20T22:30:00Z", kind: "payment", operation_type: "session",
+      amount_cents: 500, payment_method_key: "transfer", equipment_type: "xbox",
+      workstation_key: "xbox-1", tariff_key: "tariff-1", tariff_name: "Xbox час", operator_key: "operator",
+    };
+    const getFinanceJournal = vi.fn()
+      .mockResolvedValueOnce({ total_cents: 13000, total_count: 26, refunds_available: false, items: [item] })
+      .mockResolvedValueOnce({ total_cents: 13000, total_count: 26, refunds_available: false, items: [
+        { ...item, source_id: "payment-2", operation_reference: "guest_session_payment:payment-2" },
+      ] });
+    const api = makeApi({
+      getAnalyticsFinance: vi.fn().mockResolvedValue({ ...emptyFinance, period }),
+      getFinanceJournal,
+    });
+    render(<AnalyticsView api={api} clients={[]} onClient={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Операции по выручке" }));
+    expect(await screen.findByText("guest_session_payment:payment-1")).toBeVisible();
+    expect(screen.getByText("Xbox час")).toBeVisible();
+    expect(getFinanceJournal).toHaveBeenLastCalledWith(period, "recognized_revenue_cents", 0, 25);
+    fireEvent.click(screen.getByRole("button", { name: "Далее" }));
+    expect(await screen.findByText("guest_session_payment:payment-2")).toBeVisible();
+    expect(screen.getByText("130 ₽")).toBeVisible();
+    expect(getFinanceJournal).toHaveBeenLastCalledWith(period, "recognized_revenue_cents", 25, 25);
+  });
+
   it("opens operator drill-down without changing the v1 CSV flow", async () => {
     const api = makeApi({
       getAnalyticsDashboard: vi.fn().mockResolvedValue({

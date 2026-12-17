@@ -12,7 +12,9 @@ from gameclub_backend.modules.analytics.finance import (
     FinanceDailyBucket,
     FinanceFilters,
     FinanceFlow,
+    FinanceMetric,
     FinanceReport,
+    FinancialFact,
     MetricComparison,
     MetricInfo,
     MetricResult,
@@ -23,7 +25,64 @@ from gameclub_backend.modules.clients.application.bonus_reporting import BonusRe
 from gameclub_backend.presentation.http.auth import require_permissions
 
 Reader = typing.Annotated[Principal, Depends(require_permissions("analytics.read"))]
+DetailReader = typing.Annotated[Principal, Depends(require_permissions("analytics.drill_down"))]
 QueryDatetime = typing.Annotated[datetime.datetime, Query()]
+
+
+def finance_filters(
+    start_at: QueryDatetime,
+    end_at: QueryDatetime,
+    equipment_type: str | None = None,
+    zone_key: str | None = None,
+    workstation_key: str | None = None,
+    tariff_key: str | None = None,
+    client_group_key: str | None = None,
+    payment_method_key: str | None = None,
+    operation_type: str | None = None,
+    product_key: str | None = None,
+    operator_key: str | None = None,
+) -> FinanceFilters:
+    try:
+        return FinanceFilters(
+            start_at=start_at,
+            end_at=end_at,
+            equipment_type=equipment_type,
+            zone_key=zone_key,
+            workstation_key=workstation_key,
+            tariff_key=tariff_key,
+            client_group_key=client_group_key,
+            payment_method_key=payment_method_key,
+            operation_type=operation_type,
+            product_key=product_key,
+            operator_key=operator_key,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+Filters = typing.Annotated[FinanceFilters, Depends(finance_filters)]
+
+
+class FinanceJournalItem(BaseModel):
+    source_id: str
+    operation_reference: str
+    occurred_at: datetime.datetime
+    kind: str
+    operation_type: str | None
+    amount_cents: int
+    payment_method_key: str | None
+    equipment_type: str | None
+    workstation_key: str | None
+    tariff_key: str | None
+    tariff_name: str | None
+    operator_key: str | None
+
+
+class FinanceJournalResponse(BaseModel):
+    items: list[FinanceJournalItem]
+    total_cents: int | None
+    total_count: int
+    refunds_available: bool
 
 
 class MetricInfoResponse(BaseModel):
@@ -167,37 +226,40 @@ def create_v2_router(service: FinanceAnalyticsService) -> APIRouter:
             raise HTTPException(status_code=422, detail=str(error)) from error
 
     @router.get("/finance", response_model=FinanceResponse)
-    async def finance(
-        principal: Reader,
-        start_at: QueryDatetime,
-        end_at: QueryDatetime,
-        equipment_type: str | None = Query(default=None),
-        zone_key: str | None = Query(default=None),
-        workstation_key: str | None = Query(default=None),
-        tariff_key: str | None = Query(default=None),
-        client_group_key: str | None = Query(default=None),
-        payment_method_key: str | None = Query(default=None),
-        operation_type: str | None = Query(default=None),
-        product_key: str | None = Query(default=None),
-        operator_key: str | None = Query(default=None),
-    ) -> FinanceResponse:
+    async def finance(principal: Reader, filters: Filters) -> FinanceResponse:
         del principal
-        try:
-            filters = FinanceFilters(
-                start_at=start_at,
-                end_at=end_at,
-                equipment_type=equipment_type,
-                zone_key=zone_key,
-                workstation_key=workstation_key,
-                tariff_key=tariff_key,
-                client_group_key=client_group_key,
-                payment_method_key=payment_method_key,
-                operation_type=operation_type,
-                product_key=product_key,
-                operator_key=operator_key,
-            )
-        except ValueError as error:
-            raise HTTPException(status_code=422, detail=str(error)) from error
         return FinanceResponse.from_domain(await service.finance(filters))
+
+    @router.get("/finance/journal", response_model=FinanceJournalResponse)
+    async def finance_journal(
+        principal: DetailReader,
+        filters: Filters,
+        metric: FinanceMetric = FinanceMetric.REVENUE,
+        offset: int = Query(default=0, ge=0),
+        limit: int = Query(default=50, ge=1, le=100),
+    ) -> FinanceJournalResponse:
+        page = await service.journal(principal, filters, metric, offset=offset, limit=limit)
+        return FinanceJournalResponse(
+            items=[
+                FinanceJournalItem(
+                    source_id=fact.source_id,
+                    operation_reference=":".join(fact.source_id.split(":", 2)[:2]),
+                    occurred_at=fact.occurred_at,
+                    kind=fact.fact_type,
+                    operation_type=fact.operation_type,
+                    amount_cents=amount,
+                    payment_method_key=fact.payment_method_key,
+                    equipment_type=fact.equipment_type,
+                    workstation_key=fact.workstation_key,
+                    tariff_key=fact.tariff_key,
+                    tariff_name=fact.tariff_name if isinstance(fact, FinancialFact) else None,
+                    operator_key=fact.operator_key,
+                )
+                for fact, amount in page.items
+            ],
+            total_cents=page.total_cents,
+            total_count=page.total_count,
+            refunds_available=page.refunds_available,
+        )
 
     return router

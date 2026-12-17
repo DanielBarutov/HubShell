@@ -47,6 +47,7 @@ balance_facts = (
 product_sales = sa.table(
     "product_sales",
     sa.column("id", UUID(as_uuid=True)),
+    sa.column("product_id", UUID(as_uuid=True)),
     sa.column("client_id", UUID(as_uuid=True)),
     sa.column("total_price_cents", sa.BigInteger()),
     sa.column("payment_method", sa.String()),
@@ -62,6 +63,7 @@ guest_session_payments = sa.table(
     sa.column("zone_id", sa.String()),
     sa.column("workstation_id", UUID(as_uuid=True)),
     sa.column("tariff_id", UUID(as_uuid=True)),
+    sa.column("tariff_name", sa.String()),
     sa.column("id", UUID(as_uuid=True)),
     sa.column("guest_id", UUID(as_uuid=True)),
     sa.column("total_price_cents", sa.BigInteger()),
@@ -75,6 +77,9 @@ client_entitlements = sa.table(
     "client_entitlements",
     sa.column("id", UUID(as_uuid=True)),
     sa.column("client_id", UUID(as_uuid=True)),
+    sa.column("tariff_id", UUID(as_uuid=True)),
+    sa.column("zone_id", sa.String()),
+    sa.column("purchase_actor_id", sa.String()),
     sa.column("price_cents", sa.BigInteger()),
     sa.column("settlement_status", sa.String()),
     sa.column("purchased_at", sa.DateTime(timezone=True)),
@@ -137,6 +142,7 @@ def _wallet_facts_from_balance_row(row: dict[str, object]) -> list[WalletFact]:
                 occurred_at=occurred_at,
                 status="completed",
                 source_reference=str(row.get("idempotency_key") or source_id),
+                payment_method_key="balance" if fact_type is WalletFactType.DEBIT else None,
                 operator_key=str(row.get("actor_id") or "") or None,
                 client_id=_as_uuid(row.get("client_id")),
                 operation_type=operation_type,
@@ -169,17 +175,19 @@ def _wallet_facts_from_balance_row(row: dict[str, object]) -> list[WalletFact]:
 def _payment_facts_from_parts(
     *,
     source_type: str,
+    operation_type: str,
     source_id: str,
     occurred_at: datetime.datetime,
     status: str,
     parts: list[dict[str, object]],
     client_id: uuid.UUID | None = None,
     operator_key: str | None = None,
-    guest_id: uuid.UUID | None = None,
     equipment_type: str | None = None,
     zone_key: str | None = None,
     workstation_key: str | None = None,
     tariff_key: str | None = None,
+    tariff_name: str | None = None,
+    product_key: str | None = None,
     cash_shift_id: str | None = None,
 ) -> list[FinancialFact]:
     if not is_confirmed_status(status):
@@ -199,12 +207,14 @@ def _payment_facts_from_parts(
                 status=status,
                 source_reference=(_part_reference(part) or f"{source_type}:{source_id}:{index}"),
                 payment_method_key=method_key,
-                operation_type="payment",
+                operation_type=operation_type,
                 operator_key=operator_key,
                 equipment_type=equipment_type,
                 zone_key=zone_key,
                 workstation_key=workstation_key,
                 tariff_key=tariff_key,
+                tariff_name=tariff_name,
+                product_key=product_key,
                 cash_shift_id=cash_shift_id if method_key == "cash" else None,
                 client_id=client_id,
             )
@@ -218,12 +228,14 @@ def _product_sale_facts(row: dict[str, object]) -> list[FinancialFact]:
     if parts:
         return _payment_facts_from_parts(
             source_type="product_sale",
+            operation_type="product_sale",
             source_id=source_id,
             occurred_at=typing.cast(datetime.datetime, row["created_at"]),
             status=str(row.get("status") or ""),
             parts=parts,
             client_id=_as_uuid(row.get("client_id")),
             operator_key=str(row.get("sold_by") or "") or None,
+            product_key=str(row.get("product_id") or "") or None,
             cash_shift_id=_cash_shift_id(row),
         )
     method_key = str(row.get("payment_method") or "")
@@ -238,7 +250,8 @@ def _product_sale_facts(row: dict[str, object]) -> list[FinancialFact]:
             status=str(row["status"]),
             source_reference=f"product_sale:{source_id}",
             payment_method_key=method_key,
-            operation_type="payment",
+            operation_type="product_sale",
+            product_key=str(row.get("product_id") or "") or None,
             operator_key=str(row.get("sold_by") or "") or None,
             cash_shift_id=_cash_shift_id(row) if method_key == "cash" else None,
             client_id=_as_uuid(row.get("client_id")),
@@ -251,11 +264,16 @@ def _entitlement_facts(row: dict[str, object]) -> list[FinancialFact]:
     normalized_status = "confirmed" if settlement_status == "settled" else settlement_status
     return _payment_facts_from_parts(
         source_type="entitlement",
+        operation_type="session",
         source_id=str(row["id"]),
         occurred_at=typing.cast(datetime.datetime, row["purchased_at"]),
         status=normalized_status,
         parts=_as_parts(row.get("payment_parts")),
         client_id=_as_uuid(row.get("client_id")),
+        equipment_type="pc",
+        zone_key=str(row.get("zone_id") or "") or None,
+        tariff_key=str(row.get("tariff_id") or "") or None,
+        operator_key=str(row.get("purchase_actor_id") or "") or None,
         cash_shift_id=_cash_shift_id(row),
     )
 
@@ -263,15 +281,16 @@ def _entitlement_facts(row: dict[str, object]) -> list[FinancialFact]:
 def _guest_payment_facts(row: dict[str, object]) -> list[FinancialFact]:
     return _payment_facts_from_parts(
         source_type="guest_session_payment",
+        operation_type="session",
         source_id=str(row["id"]),
         occurred_at=typing.cast(datetime.datetime, row["created_at"]),
         status=str(row.get("status") or ""),
         parts=_as_parts(row.get("payment_parts")),
-        guest_id=_as_uuid(row.get("guest_id")),
         equipment_type=str(row.get("equipment_type") or "pc"),
         zone_key=str(row.get("zone_id") or "") or None,
         workstation_key=str(row.get("workstation_id") or "") or None,
         tariff_key=str(row.get("tariff_id") or "") or None,
+        tariff_name=str(row.get("tariff_name") or "") or None,
         operator_key=str(row.get("created_by") or "") or None,
         cash_shift_id=_cash_shift_id(row),
     )

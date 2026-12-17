@@ -238,3 +238,23 @@ async def test_http_package_quote_and_bonus_payment_use_server_amounts(api_conte
     assert wallet.json()["available_cents"] == 400
     assert wallet.json()["pending_cents"] == 0
     assert (await api.application.state.clients.get(uuid.UUID(client_id))).balance_cents == 2000
+
+    purchased_at = datetime.datetime.fromisoformat(first.json()["purchased_at"])
+    history = await api.client.get(
+        f"/api/v1/clients/{client_id}/history",
+        params={
+            "start_at": (purchased_at - datetime.timedelta(minutes=1)).isoformat(),
+            "end_at": (purchased_at + datetime.timedelta(minutes=1)).isoformat(),
+        },
+        headers=api.headers,
+    )
+    assert history.status_code == 200
+    assert [item["kind"] for item in history.json()["items"]] == ["package_purchase", "top_up"]
+    package = history.json()["items"][0]
+    assert package["id"] == first.json()["id"]
+    assert package["tariff_id"] == str(tariff.id)
+    assert package["duration_minutes"] == 60
+    assert (package["amount_cents"], package["bonus_amount_cents"]) == (-8000, 2000)
+    assert package["payment_parts"] == [
+        {"method": "balance", "amount_cents": 8000, "reference": None}
+    ]

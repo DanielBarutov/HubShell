@@ -16,6 +16,9 @@ import type {
   BackendClient,
   BackendGuest,
   BackendBalanceOperation,
+  ClientHistoryCursor,
+  ClientHistoryKind,
+  ClientHistoryPage,
   BackendPaymentPart,
   BackendV2Deposit,
   BackendEntitlement,
@@ -33,6 +36,9 @@ import type {
   BackendProductSale,
   BackendAnalyticsOverview,
   BackendAnalyticsFinanceResponse,
+  BackendAnalyticsFinanceFilters,
+  BackendFinanceJournal,
+  FinanceJournalMetric,
   BackendAnalyticsV2Dashboard,
   BackendAnalyticsDrillDown,
   BackendClientAnalytics,
@@ -484,6 +490,27 @@ export class GameClubApi {
     return this.request<BackendBalanceOperation[]>(`/clients/${clientId}/balance-operations?${params}`);
   }
 
+  async listClientHistory(
+    clientId: string,
+    filters: {
+      startAt: string;
+      endAt: string;
+      kind?: ClientHistoryKind;
+      sessionId?: string;
+      before?: ClientHistoryCursor;
+    },
+    signal?: AbortSignal,
+  ): Promise<ClientHistoryPage> {
+    const query = new URLSearchParams({ start_at: filters.startAt, end_at: filters.endAt });
+    if (filters.kind) query.set("kind", filters.kind);
+    if (filters.sessionId) query.set("session_id", filters.sessionId);
+    if (filters.before) {
+      query.set("before_at", filters.before.occurred_at);
+      query.set("before_id", filters.before.id);
+    }
+    return this.request<ClientHistoryPage>(`/clients/${encodeURIComponent(clientId)}/history?${query}`, { signal });
+  }
+
   async listAuditEvents(limit = 8): Promise<BackendAuditEvent[]> {
     const params = new URLSearchParams({ limit: String(limit) });
     return this.request<BackendAuditEvent[]>(`/audit/events?${params}`);
@@ -813,6 +840,21 @@ export class GameClubApi {
       {},
       true,
       this.analyticsBaseUrl,
+    );
+  }
+
+  async getFinanceJournal(
+    period: BackendAnalyticsFinanceFilters,
+    metric: FinanceJournalMetric,
+    offset: number,
+    limit: number,
+  ): Promise<BackendFinanceJournal> {
+    const query = new URLSearchParams({ metric, offset: String(offset), limit: String(limit) });
+    for (const [key, value] of Object.entries(period)) {
+      if (value) query.set(key, value);
+    }
+    return this.request<BackendFinanceJournal>(
+      `/analytics/finance/journal?${query}`, undefined, true, this.analyticsBaseUrl,
     );
   }
 
