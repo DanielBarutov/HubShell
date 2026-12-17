@@ -33,6 +33,9 @@ import type {
   BackendProductSale,
   BackendAnalyticsOverview,
   BackendAnalyticsFinanceResponse,
+  BackendAnalyticsFinanceFilters,
+  BackendFinanceJournal,
+  FinanceJournalMetric,
   BackendAnalyticsV2Dashboard,
   BackendAnalyticsDrillDown,
   BackendClientAnalytics,
@@ -813,6 +816,21 @@ export class GameClubApi {
       {},
       true,
       this.analyticsBaseUrl,
+    );
+  }
+
+  async getFinanceJournal(
+    period: BackendAnalyticsFinanceFilters,
+    metric: FinanceJournalMetric,
+    offset: number,
+    limit: number,
+  ): Promise<BackendFinanceJournal> {
+    const query = new URLSearchParams({ metric, offset: String(offset), limit: String(limit) });
+    for (const [key, value] of Object.entries(period)) {
+      if (value) query.set(key, value);
+    }
+    return this.request<BackendFinanceJournal>(
+      `/analytics/finance/journal?${query}`, undefined, true, this.analyticsBaseUrl,
     );
   }
 
