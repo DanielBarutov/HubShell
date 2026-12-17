@@ -22,6 +22,7 @@ from gameclub_backend.modules.clients.application.history import (
     HistoryEntry,
     HistoryKind,
     HistoryPosition,
+    MinuteSessionHistory,
     PackageHistory,
     ProductSaleHistory,
     SessionHistory,
@@ -30,6 +31,7 @@ from gameclub_backend.modules.clients.application.history import (
     describe_product_sales,
     describe_session,
     page_history,
+    read_legacy_minute_sessions,
 )
 from gameclub_backend.modules.clients.application.ports import ClientRepository, Clock
 from gameclub_backend.modules.clients.bonus import (
@@ -399,6 +401,7 @@ class ClientService:
         read_sessions: SessionHistory | None = None,
         read_product_sales: ProductSaleHistory | None = None,
         read_packages: PackageHistory | None = None,
+        read_minute_sessions: MinuteSessionHistory | None = None,
     ) -> tuple[list[HistoryEntry], HistoryPosition | None]:
         if principal.subject_type != SubjectType.OPERATOR or not principal.can("clients.manage"):
             raise ApplicationError(
@@ -445,7 +448,14 @@ class ClientService:
                 entries.extend(packages)
         if kind in (None, HistoryKind.TOP_UP, HistoryKind.MINUTES, HistoryKind.DEBIT):
             operations = await self._repository.read_balance_history(client_id, start_at, end_at)
-            entries.extend(build_balance_history(operations, kind, session_id, purchase_debits))
+            legacy_minutes = (
+                await read_legacy_minute_sessions(client_id, operations, read_minute_sessions)
+                if read_minute_sessions is not None and kind != HistoryKind.TOP_UP
+                else {}
+            )
+            entries.extend(
+                build_balance_history(operations, kind, session_id, purchase_debits, legacy_minutes)
+            )
         if read_sessions is not None and session_id is None and kind in (None, HistoryKind.SESSION):
             entries.extend(
                 describe_session(session, start_at)

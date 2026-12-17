@@ -19,6 +19,7 @@ ProductSaleHistory = Callable[
 PackageHistory = Callable[
     [uuid.UUID, datetime.datetime, datetime.datetime], Awaitable[list[Entitlement]]
 ]
+MinuteSessionHistory = Callable[[uuid.UUID, list[uuid.UUID]], Awaitable[dict[uuid.UUID, uuid.UUID]]]
 
 
 class HistoryKind(enum.StrEnum):
@@ -67,6 +68,7 @@ def build_balance_history(
     kind: HistoryKind | None,
     session_id: uuid.UUID | None,
     purchase_debits: dict[str, int],
+    legacy_minute_sessions: dict[uuid.UUID, uuid.UUID],
 ) -> list[HistoryEntry]:
     # shortcut: fold one client's bounded 31-day period in memory; move grouping to SQL
     # if measured ledger volume makes these reads slow.
@@ -78,7 +80,9 @@ def build_balance_history(
             and purchase_debits.get(operation.idempotency_key) == -operation.amount_cents
         ):
             continue
-        linked_session = _metered_session(operation, source_key)
+        linked_session = _metered_session(operation, source_key) or legacy_minute_sessions.get(
+            operation.id
+        )
         item_kind = HistoryKind.MINUTES if linked_session else HistoryKind(operation.operation_type)
         if kind is not None and kind != item_kind:
             continue
@@ -228,3 +232,27 @@ def _metered_session(operation: BalanceOperation, source_key: str | None) -> uui
         return uuid.UUID(value)
     except ValueError:
         return None
+
+
+async def read_legacy_minute_sessions(
+    client_id: uuid.UUID,
+    operations: list[tuple[BalanceOperation, str | None]],
+    read_minute_sessions: MinuteSessionHistory,
+) -> dict[uuid.UUID, uuid.UUID]:
+    debit_ids: dict[uuid.UUID, uuid.UUID] = {}
+    for operation, source_key in operations:
+        if operation.operation_type != BalanceOperationType.DEBIT:
+            continue
+        prefix, _, suffix = operation.idempotency_key.partition(":")
+        if prefix != "v2-per-minute-debit" or _metered_session(operation, source_key) is not None:
+            continue
+        try:
+            operation_id = uuid.UUID(suffix)
+        except ValueError:
+            continue
+        if uuid.uuid5(operation_id, "v2-per-minute-balance-operation") == operation.id:
+            debit_ids[operation_id] = operation.id
+    if not debit_ids:
+        return {}
+    sessions = await read_minute_sessions(client_id, list(debit_ids))
+    return {debit_ids[operation_id]: session_id for operation_id, session_id in sessions.items()}
