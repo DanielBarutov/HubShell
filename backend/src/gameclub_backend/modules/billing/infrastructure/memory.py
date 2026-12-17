@@ -57,6 +57,16 @@ class InMemoryChargeRepository:
         charge_id = self._by_session.get(session_id)
         return self._items.get(charge_id) if charge_id else None
 
+    async def read_charge_amounts(
+        self, client_id: uuid.UUID, session_ids: tuple[uuid.UUID, ...]
+    ) -> dict[uuid.UUID, int]:
+        amounts = {}
+        for session_id in session_ids:
+            charge = await self.get_by_session_id(session_id)
+            if charge is not None and charge.client_id == client_id:
+                amounts[session_id] = charge.amount_cents
+        return amounts
+
     async def get_by_idempotency_key(self, idempotency_key: str) -> SessionCharge | None:
         charge_id = self._by_key.get(idempotency_key)
         return self._items.get(charge_id) if charge_id else None

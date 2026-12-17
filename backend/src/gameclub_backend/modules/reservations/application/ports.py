@@ -56,7 +56,10 @@ class ReservationRepository(typing.Protocol):
         """Delete a reservation if it still exists."""
 
     async def save(
-        self, reservation: Reservation, *, existing_required: bool = False
+        self,
+        reservation: Reservation,
+        *,
+        expected: Reservation | None = None,
     ) -> Reservation:
         """Persist a reservation."""
 

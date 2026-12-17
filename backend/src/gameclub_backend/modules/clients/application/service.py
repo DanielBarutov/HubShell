@@ -1,6 +1,7 @@
 import dataclasses
 import datetime
 import hashlib
+import re
 import secrets
 import uuid
 from collections.abc import Mapping, Sequence
@@ -37,6 +38,9 @@ from gameclub_backend.modules.payment_methods.domain import (
     normalize_payment_parts,
     validate_mixed_cash_transfer,
 )
+
+# Keep password-verification cost for accounts that cannot authenticate.
+_DUMMY_PASSWORD_HASH = f"scrypt${'00' * 16}${'00' * 64}"
 
 
 class UtcClock:
@@ -150,14 +154,7 @@ class ClientService:
             raise ApplicationError(ErrorCode.CONFLICT, str(error)) from error
 
     async def authenticate_portal(self, identifier: str, password: str) -> Client:
-        normalized_identifier = identifier.strip()
-        if not normalized_identifier:
-            raise ApplicationError(ErrorCode.UNAUTHENTICATED, "Invalid client credentials")
-        client = await self._repository.get_by_nickname(normalized_identifier)
-        if client is None:
-            canonical_phone = normalize_phone(normalized_identifier)
-            if len(canonical_phone) == 11 and canonical_phone.startswith("7"):
-                client = await self._repository.get_by_phone(canonical_phone)
+        client = await self._find_login_client(identifier)
         if client is None or client.blocked_at is not None:
             raise ApplicationError(ErrorCode.UNAUTHENTICATED, "Invalid client credentials")
         if client.password_reset_required:
@@ -178,6 +175,52 @@ class ClientService:
             self._verify_password, password, client.password_hash, limiter=self._password_workers
         ):
             raise ApplicationError(ErrorCode.UNAUTHENTICATED, "Invalid client credentials")
+        return client
+
+    async def verify_account_password(self, identifier: str, password: str) -> uuid.UUID | None:
+        """Verify a password without permitting or consuming a Windows reset login."""
+        if not password.strip() or not 4 <= len(password) <= 128:
+            return None
+        client = await self._find_login_client(identifier, canonical_phone_only=True)
+        password_hash = self._enabled_password_hash(client)
+        matched = await to_thread.run_sync(
+            self._verify_password,
+            password,
+            password_hash or _DUMMY_PASSWORD_HASH,
+            limiter=self._password_workers,
+        )
+        return client.id if client is not None and password_hash and matched else None
+
+    async def account_password_enabled(self, client_id: uuid.UUID) -> bool:
+        """Return whether the account can use password-backed authentication."""
+        return bool(self._enabled_password_hash(await self._repository.get(client_id)))
+
+    async def read_enabled_account_balance(self, client_id: uuid.UUID) -> int | None:
+        """Return the monetary balance only if the same account snapshot permits access."""
+        client = await self._repository.get(client_id)
+        if client is None or not self._enabled_password_hash(client):
+            return None
+        return client.balance_cents
+
+    @staticmethod
+    def _enabled_password_hash(client: Client | None) -> str | None:
+        if client is None or client.blocked_at is not None or client.password_reset_required:
+            return None
+        return client.password_hash
+
+    async def _find_login_client(
+        self, identifier: str, *, canonical_phone_only: bool = False
+    ) -> Client | None:
+        identifier = identifier.strip()
+        if not identifier:
+            return None
+        client = await self._repository.get_by_nickname(identifier)
+        if client is None:
+            if canonical_phone_only and not re.fullmatch(r"\+?7[0-9]{10}", identifier):
+                return None
+            phone = normalize_phone(identifier)
+            if len(phone) == 11 and phone.startswith("7"):
+                return await self._repository.get_by_phone(phone)
         return client
 
     async def update(

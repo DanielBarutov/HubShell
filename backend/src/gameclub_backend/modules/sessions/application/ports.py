@@ -4,6 +4,7 @@ import builtins
 import datetime
 import typing
 import uuid
+from dataclasses import dataclass
 
 from gameclub_backend.modules.catalog.domain import Tariff
 from gameclub_backend.modules.clients.domain import Client, Guest
@@ -16,6 +17,15 @@ from gameclub_backend.modules.sessions.domain import (
     SessionTransferOffer,
 )
 from gameclub_backend.modules.workstations.domain import Workstation
+
+VisitPosition = tuple[datetime.datetime, uuid.UUID]
+
+
+@dataclass(frozen=True)
+class CompletedVisit:
+    id: uuid.UUID
+    started_at: datetime.datetime
+    ended_at: datetime.datetime
 
 
 class SessionRepository(typing.Protocol):
@@ -40,6 +50,11 @@ class SessionRepository(typing.Protocol):
 
     async def list_for_client(self, client_id: uuid.UUID, limit: int) -> builtins.list[Session]:
         """Return recent sessions belonging to one client."""
+
+    async def list_completed_visits(
+        self, client_id: uuid.UUID, before: VisitPosition | None, limit: int
+    ) -> builtins.list[CompletedVisit]:
+        """Return completed sessions with recorded ends, ordered by start and ID descending."""
 
     async def save(self, session: Session) -> Session:
         """Persist a session or its lifecycle transition."""

@@ -16,6 +16,7 @@ from gameclub_backend.modules.reservations.domain import ReservationStatus
 from gameclub_backend.modules.sessions.application.ports import (
     ClientLookup,
     Clock,
+    CompletedVisit,
     EntitlementLookup,
     GuestLookup,
     GuestPaymentLookup,
@@ -25,6 +26,7 @@ from gameclub_backend.modules.sessions.application.ports import (
     TariffLookup,
     TimeNotificationLookup,
     V2SessionLeaseRevoker,
+    VisitPosition,
     WorkstationLookup,
 )
 from gameclub_backend.modules.sessions.domain import (
@@ -457,12 +459,31 @@ class SessionService:
     ) -> list[Session]:
         return await self._repository.list(workstation_id, active_only)
 
+    async def list_occupied_workstations(
+        self, now: datetime.datetime
+    ) -> dict[uuid.UUID, datetime.datetime | None]:
+        """Map active places to server-recorded future ends, not projected spending time."""
+        return {
+            session.workstation_id: (
+                session.expires_at if session.expires_at and session.expires_at > now else None
+            )
+            for session in await self._repository.list(active_only=True)
+        }
+
     async def list_for_client(
         self,
         client_id: uuid.UUID,
         limit: int = 50,
     ) -> builtins.list[Session]:
         return await self._repository.list_for_client(client_id, max(1, min(limit, 100)))
+
+    async def list_completed_visits(
+        self, client_id: uuid.UUID, before: VisitPosition | None, limit: int
+    ) -> list[CompletedVisit]:
+        """Return a bounded page, including at most one lookahead row."""
+        return await self._repository.list_completed_visits(
+            client_id, before, max(1, min(limit, 101))
+        )
 
     async def paid_session_ends_at(self, workstation_id: uuid.UUID) -> datetime.datetime | None:
         session = await self._repository.get_active_for_workstation(workstation_id)

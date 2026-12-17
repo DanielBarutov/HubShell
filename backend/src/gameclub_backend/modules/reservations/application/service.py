@@ -117,16 +117,10 @@ class ReservationService:
         if workstation.status is WorkstationStatus.DISABLED:
             return EntryDecision(False, "workstation_disabled")
 
-        protection_end = current_time + datetime.timedelta(minutes=self.ENTRY_PROTECTION_MINUTES)
         candidates = [
             item
-            for item in await self._repository.list(
-                current_time, protection_end + datetime.timedelta.resolution
-            )
-            if item.status in {ReservationStatus.CONFIRMED, ReservationStatus.ACTIVE}
-            and workstation_id in item.workstation_ids
-            and item.end_at > current_time
-            and item.start_at <= protection_end
+            for item in await self._entry_protection_candidates(current_time)
+            if workstation_id in item.workstation_ids
         ]
         candidates.sort(key=lambda item: (item.start_at, str(item.id)))
         for reservation in candidates:
@@ -166,6 +160,26 @@ class ReservationService:
         if guest_reservation_id is not None:
             return EntryDecision(False, "guest_reservation_unavailable")
         return EntryDecision(allowed=True, reason="allowed")
+
+    async def list_protected_workstations(self, now: datetime.datetime) -> set[uuid.UUID]:
+        """List places protected against entry without a matching activated reservation."""
+        return {
+            workstation_id
+            for item in await self._entry_protection_candidates(now)
+            for workstation_id in item.workstation_ids
+        }
+
+    async def _entry_protection_candidates(self, now: datetime.datetime) -> list[Reservation]:
+        protection_end = now + datetime.timedelta(minutes=self.ENTRY_PROTECTION_MINUTES)
+        return [
+            item
+            for item in await self._repository.list(
+                now, protection_end + datetime.timedelta.resolution
+            )
+            if item.status in {ReservationStatus.CONFIRMED, ReservationStatus.ACTIVE}
+            and item.end_at > now
+            and item.start_at <= protection_end
+        ]
 
     async def create(
         self,
@@ -346,7 +360,7 @@ class ReservationService:
             raise ApplicationError(ErrorCode.CONFLICT, str(error)) from error
 
         try:
-            return await self._repository.save(updated, existing_required=True)
+            return await self._repository.save(updated, expected=reservation)
         except ValueError as error:
             raise ApplicationError(ErrorCode.CONFLICT, str(error)) from error
 
@@ -358,21 +372,21 @@ class ReservationService:
         reservation = await self.get(reservation_id)
         try:
             cancelled = reservation.cancel(self._clock.now())
+            return await self._repository.save(cancelled, expected=reservation)
         except ValueError as error:
             raise ApplicationError(ErrorCode.CONFLICT, str(error)) from error
-        return await self._repository.save(cancelled, existing_required=True)
 
     async def activate(self, reservation_id: uuid.UUID) -> Reservation:
         reservation = await self.get(reservation_id)
         try:
-            return await self._repository.save(reservation.activate(), existing_required=True)
+            return await self._repository.save(reservation.activate(), expected=reservation)
         except ValueError as error:
             raise ApplicationError(ErrorCode.CONFLICT, str(error)) from error
 
     async def complete(self, reservation_id: uuid.UUID) -> Reservation:
         reservation = await self.get(reservation_id)
         try:
-            return await self._repository.save(reservation.complete(), existing_required=True)
+            return await self._repository.save(reservation.complete(), expected=reservation)
         except ValueError as error:
             raise ApplicationError(ErrorCode.CONFLICT, str(error)) from error
 
@@ -381,7 +395,7 @@ class ReservationService:
         try:
             return await self._repository.save(
                 reservation.mark_no_show(self._clock.now(), self._grace_period_minutes),
-                existing_required=True,
+                expected=reservation,
             )
         except ValueError as error:
             raise ApplicationError(ErrorCode.CONFLICT, str(error)) from error

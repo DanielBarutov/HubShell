@@ -4,7 +4,9 @@ import datetime
 import typing
 import uuid
 from collections.abc import Mapping
+from dataclasses import dataclass
 
+from gameclub_backend.domain.equipment import EquipmentType
 from gameclub_backend.modules.workstations.domain import (
     MapPosition,
     Wallpaper,
@@ -13,6 +15,22 @@ from gameclub_backend.modules.workstations.domain import (
 )
 from gameclub_backend.modules.workstations.domain_commands import WorkstationCommand
 from gameclub_backend.modules.workstations.domain_relay import RelaySettings
+
+
+@dataclass(frozen=True)
+class OccupancyPlace:
+    id: uuid.UUID
+    name: str
+    zone: str
+    equipment_type: EquipmentType
+    operational: bool
+
+
+@dataclass(frozen=True)
+class BookingPc:
+    id: uuid.UUID
+    name: str
+    zone_id: str
 
 
 class RelayControl(typing.Protocol):
