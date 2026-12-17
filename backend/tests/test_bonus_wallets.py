@@ -1,5 +1,6 @@
 import asyncio
 import dataclasses
+import datetime
 import os
 import uuid
 
@@ -527,8 +528,6 @@ async def test_concurrent_confirmed_receipts_issue_one_credit(wallet_context):
 
 @pytest.fixture
 async def bonus_commerce(wallet_context):
-    import datetime
-
     from gameclub_backend.modules.catalog.application.service import CatalogService
     from gameclub_backend.modules.catalog.infrastructure.memory import InMemoryCatalogRepository
     from gameclub_backend.modules.catalog.infrastructure.postgres import PostgresCatalogRepository
@@ -846,6 +845,24 @@ async def test_package_payment_uses_confirmed_bonus_split_and_earns_only_on_mone
         )
         assert repeated.id == package.id
         assert len(await entitlements.list_for_client(client.id)) == 1
+        history, _ = await clients.read_history(
+            OPERATOR,
+            client.id,
+            package.purchased_at - datetime.timedelta(minutes=1),
+            package.purchased_at + datetime.timedelta(minutes=1),
+            None,
+            None,
+            None,
+            100,
+            read_packages=entitlements.read_settled_client_purchases,
+        )
+        (purchase,) = [item for item in history if item.kind == "package_purchase"]
+        assert purchase.id == package.id
+        assert (purchase.amount_cents, purchase.bonus_amount_cents) == (
+            -quote.money_cents,
+            quote.bonus_cents,
+        )
+        assert all(item.kind != "debit" for item in history)
     finally:
         await clients.update_bonus_policy(original, admin, f"{client.id}:restore")
 

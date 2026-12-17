@@ -373,6 +373,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             services.v2_deposit_credits,
             read_sessions=services.sessions.read_client_session_history,
             read_product_sales=services.sales.read_completed_client_sales,
+            read_packages=services.entitlements.read_settled_client_purchases,
         )
     )
     application.include_router(create_bonus_program_router(services.clients))
