@@ -18,6 +18,21 @@ from gameclub_backend.modules.clients.application.bonus import (
     BonusOperation,
 )
 from gameclub_backend.modules.clients.application.bonus_reporting import BonusReport
+from gameclub_backend.modules.clients.application.history import (
+    HistoryEntry,
+    HistoryKind,
+    HistoryPosition,
+    MinuteSessionHistory,
+    PackageHistory,
+    ProductSaleHistory,
+    SessionHistory,
+    build_balance_history,
+    describe_package_purchases,
+    describe_product_sales,
+    describe_session,
+    page_history,
+    read_legacy_minute_sessions,
+)
 from gameclub_backend.modules.clients.application.ports import ClientRepository, Clock
 from gameclub_backend.modules.clients.bonus import (
     BonusOperationKind,
@@ -372,6 +387,81 @@ class ClientService:
         await self.get(client_id)
         bounded_limit = max(1, min(limit, 100))
         return await self._repository.list_operations(client_id, bounded_limit)
+
+    async def read_history(
+        self,
+        principal: Principal,
+        client_id: uuid.UUID,
+        start_at: datetime.datetime,
+        end_at: datetime.datetime,
+        kind: HistoryKind | None,
+        session_id: uuid.UUID | None,
+        before: HistoryPosition | None,
+        limit: int,
+        read_sessions: SessionHistory | None = None,
+        read_product_sales: ProductSaleHistory | None = None,
+        read_packages: PackageHistory | None = None,
+        read_minute_sessions: MinuteSessionHistory | None = None,
+    ) -> tuple[list[HistoryEntry], HistoryPosition | None]:
+        if principal.subject_type != SubjectType.OPERATOR or not principal.can("clients.manage"):
+            raise ApplicationError(
+                ErrorCode.PERMISSION_DENIED, "Client history requires clients.manage"
+            )
+        if (
+            start_at.utcoffset() is None
+            or end_at.utcoffset() is None
+            or not datetime.timedelta(0) < end_at - start_at <= datetime.timedelta(days=31)
+            or not 1 <= limit <= 100
+            or (session_id is not None and kind not in (None, HistoryKind.MINUTES))
+            or (
+                before is not None
+                and (
+                    before.occurred_at.utcoffset() is None
+                    or not start_at <= before.occurred_at < end_at
+                )
+            )
+        ):
+            raise ApplicationError(ErrorCode.INVALID_ARGUMENT, "Invalid client history filters")
+        await self.get(client_id)
+        entries = []
+        purchase_debits: dict[str, int] = {}
+        if (
+            read_product_sales is not None
+            and session_id is None
+            and kind in (None, HistoryKind.DEBIT, HistoryKind.PRODUCT_SALE)
+        ):
+            sales, purchase_debits = describe_product_sales(
+                await read_product_sales(client_id, start_at, end_at)
+            )
+            if kind != HistoryKind.DEBIT:
+                entries.extend(sales)
+        if (
+            read_packages is not None
+            and session_id is None
+            and kind in (None, HistoryKind.DEBIT, HistoryKind.PACKAGE_PURCHASE)
+        ):
+            packages, package_debits = describe_package_purchases(
+                await read_packages(client_id, start_at, end_at)
+            )
+            purchase_debits.update(package_debits)
+            if kind != HistoryKind.DEBIT:
+                entries.extend(packages)
+        if kind in (None, HistoryKind.TOP_UP, HistoryKind.MINUTES, HistoryKind.DEBIT):
+            operations = await self._repository.read_balance_history(client_id, start_at, end_at)
+            legacy_minutes = (
+                await read_legacy_minute_sessions(client_id, operations, read_minute_sessions)
+                if read_minute_sessions is not None and kind != HistoryKind.TOP_UP
+                else {}
+            )
+            entries.extend(
+                build_balance_history(operations, kind, session_id, purchase_debits, legacy_minutes)
+            )
+        if read_sessions is not None and session_id is None and kind in (None, HistoryKind.SESSION):
+            entries.extend(
+                describe_session(session, start_at)
+                for session in await read_sessions(client_id, start_at, end_at)
+            )
+        return page_history(entries, before, limit)
 
     async def top_up(
         self,

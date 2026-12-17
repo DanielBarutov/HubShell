@@ -477,6 +477,11 @@ class SessionService:
     ) -> builtins.list[Session]:
         return await self._repository.list_for_client(client_id, max(1, min(limit, 100)))
 
+    async def read_client_session_history(
+        self, client_id: uuid.UUID, start_at: datetime.datetime, end_at: datetime.datetime
+    ) -> builtins.list[Session]:
+        return await self._repository.read_client_session_history(client_id, start_at, end_at)
+
     async def list_completed_visits(
         self, client_id: uuid.UUID, before: VisitPosition | None, limit: int
     ) -> list[CompletedVisit]:

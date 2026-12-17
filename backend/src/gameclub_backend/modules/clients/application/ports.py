@@ -61,6 +61,11 @@ class ClientRepository(typing.Protocol):
     ) -> list[BalanceOperation]:
         """Return the most recent balance operations for a client."""
 
+    async def read_balance_history(
+        self, client_id: uuid.UUID, start_at: datetime.datetime, end_at: datetime.datetime
+    ) -> list[tuple[BalanceOperation, str | None]]:
+        """Return period ledger rows and stored metered session links."""
+
     async def apply_balance_operation(
         self,
         client: Client,

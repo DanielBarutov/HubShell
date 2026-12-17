@@ -512,3 +512,8 @@ class ProductSaleService:
         return await self._repository.list_sales(
             start_at, end_at, client_id, max(1, min(limit, 500))
         )
+
+    async def read_completed_client_sales(
+        self, client_id: uuid.UUID, start_at: datetime.datetime, end_at: datetime.datetime
+    ) -> list[ProductSale]:
+        return await self._repository.read_completed_client_sales(client_id, start_at, end_at)

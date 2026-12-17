@@ -1,4 +1,5 @@
 import asyncio
+import datetime
 import os
 import uuid
 
@@ -8,8 +9,10 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from bonus_cleanup import clear_client_bonus_records
 from gameclub_backend.application.errors import ApplicationError, ErrorCode
+from gameclub_backend.modules.auth.domain import Principal, SubjectType
 from gameclub_backend.modules.catalog.application.service import CatalogService
 from gameclub_backend.modules.catalog.infrastructure.postgres import PostgresCatalogRepository
+from gameclub_backend.modules.clients.application.history import HistoryKind
 from gameclub_backend.modules.clients.application.service import ClientService
 from gameclub_backend.modules.clients.infrastructure.postgres import PostgresClientRepository
 from gameclub_backend.modules.sales.application.service import ProductSaleService
@@ -51,10 +54,7 @@ def postgres_dsn() -> str:
 
 
 async def test_postgres_product_sale_reserves_stock_and_debits_once(postgres_dsn: str) -> None:
-    """
-    Проверяет сценарий «test_postgres_product_sale_reserves_stock_and_debits_once» и
-    подтверждает ожидаемый публичный результат согласно соответствующему бизнес-правилу.
-    """
+    """Проверяет однократное списание, резерв товара и одну строку покупки в истории."""
     engine = create_async_engine(postgres_dsn, pool_pre_ping=True)
     product_id: uuid.UUID | None = None
     client_id: uuid.UUID | None = None
@@ -108,6 +108,39 @@ async def test_postgres_product_sale_reserves_stock_and_debits_once(postgres_dsn
         assert final_sale.status.value == "completed"
         assert final_product.stock_quantity == 1
         assert final_client.balance_cents == 700
+
+        # A separate debit of the same amount is not a duplicate.
+        await clients.debit(client.id, 300, "Отдельное списание", "operator", f"other:{client.id}")
+        assert final_sale.completed_at is not None
+        start = final_sale.created_at - datetime.timedelta(minutes=1)
+        end = final_sale.completed_at + datetime.timedelta(minutes=1)
+        principal = Principal("operator", SubjectType.OPERATOR, frozenset(), frozenset({"*"}))
+        entries, _ = await clients.read_history(
+            principal,
+            client.id,
+            start,
+            end,
+            None,
+            None,
+            None,
+            100,
+            read_product_sales=service.read_completed_client_sales,
+        )
+        (purchase,) = [item for item in entries if item.kind is HistoryKind.PRODUCT_SALE]
+        assert purchase.id == final_sale.id
+        assert purchase.product_name == product.name
+        assert purchase.quantity == 1
+        assert purchase.amount_cents == -300
+        assert [(part.method, part.amount_cents) for part in purchase.payment_parts] == [
+            ("balance", 300),
+        ]
+        assert [item.reason for item in entries if item.kind is HistoryKind.DEBIT] == [
+            "Отдельное списание",
+        ]
+        assert (
+            await service.read_completed_client_sales(client.id, start, final_sale.completed_at)
+            == []
+        )
     finally:
         async with engine.begin() as connection:
             if product_id is not None:

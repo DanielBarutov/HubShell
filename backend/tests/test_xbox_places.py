@@ -187,6 +187,99 @@ async def test_xbox_stop_burns_time_without_restart_or_new_payment(xbox_context)
     assert not await ctx.app.state.sessions.list(
         workstation_id=uuid.UUID(ctx.place["id"]), active_only=True
     )
+    if ctx.postgres:
+        sold_at = datetime.datetime.fromisoformat(payment.json()["created_at"])
+        day = sold_at.astimezone(datetime.timezone(datetime.timedelta(hours=3))).replace(
+            hour=0,
+            minute=0,
+            second=0,
+            microsecond=0,
+        )
+        filters = {
+            "start_at": day.isoformat(),
+            "end_at": (day + datetime.timedelta(days=1)).isoformat(),
+            "equipment_type": "xbox",
+            "workstation_key": ctx.place["id"],
+            "operation_type": "session",
+        }
+        report = await ctx.client.get("/api/analytics/finance", headers=ctx.headers, params=filters)
+        journal = await ctx.client.get(
+            "/api/analytics/finance/journal",
+            headers=ctx.headers,
+            params=filters,
+        )
+        assert journal.status_code == 200, journal.text
+        assert (
+            journal.json()["total_cents"]
+            == report.json()["flow"]["recognized_revenue_cents"]
+            == 10_000
+        )
+        assert journal.json()["total_count"] == 1
+        (row,) = journal.json()["items"]
+        assert row["operation_reference"] == f"guest_session_payment:{payment.json()['id']}"
+        assert row["workstation_key"] == ctx.place["id"]
+        assert row["tariff_name"] == "Xbox час"
+
+
+async def test_finance_journal_matches_all_pages_after_top_up_retry(xbox_context):
+    """Повтор пополнения не удваивает доход, а расход депозита виден отдельно."""
+    ctx = xbox_context
+    if not ctx.postgres:
+        pytest.skip("Финансовый журнал читает подтверждённые операции из PostgreSQL")
+    start = datetime.datetime.now(datetime.UTC)
+    created = await ctx.client.post(
+        "/api/v1/clients",
+        headers=ctx.headers,
+        json={"nickname": f"Journal{uuid.uuid4().hex[:8]}"},
+    )
+    created.raise_for_status()
+    client_id = uuid.UUID(created.json()["id"])
+    url = f"/api/v1/clients/{client_id}/top-up"
+    ids = []
+    for amount in (20_000, 10_000):
+        headers = {**ctx.headers, "Idempotency-Key": str(uuid.uuid4())}
+        body = {
+            "amount_cents": amount,
+            "reason": "Пополнение",
+            "payment_parts": [{"method": "transfer", "amount_cents": amount}],
+        }
+        first = await ctx.client.post(url, headers=headers, json=body)
+        repeat = await ctx.client.post(url, headers=headers, json=body)
+        first.raise_for_status()
+        repeat.raise_for_status()
+        assert first.json()["operation_id"] == repeat.json()["operation_id"]
+        ids.append(first.json()["operation_id"])
+    await ctx.app.state.clients.debit(client_id, 3_000, "Игра", "system", str(uuid.uuid4()))
+    filters = {
+        "start_at": start.isoformat(),
+        "end_at": datetime.datetime.now(datetime.UTC).isoformat(),
+    }
+    report = await ctx.client.get("/api/analytics/finance", headers=ctx.headers, params=filters)
+    assert report.json()["flow"]["recognized_revenue_cents"] == 30_000
+    journal = "/api/analytics/finance/journal"
+    for offset, amount, source_id in zip((0, 1), (10_000, 20_000), reversed(ids), strict=True):
+        response = await ctx.client.get(
+            journal,
+            headers=ctx.headers,
+            params={**filters, "limit": 1, "offset": offset},
+        )
+        response.raise_for_status()
+        page = response.json()
+        (item,) = page["items"]
+        assert (page["total_cents"], page["total_count"], item["amount_cents"]) == (
+            30_000,
+            2,
+            amount,
+        )
+        assert item["operation_reference"] == f"balance_operation:{source_id}"
+    for metric, expected in (("wallet_debit_cents", 3_000), ("refunds_cents", None)):
+        response = await ctx.client.get(
+            journal,
+            headers=ctx.headers,
+            params={**filters, "metric": metric},
+        )
+        response.raise_for_status()
+        assert response.json()["total_cents"] == expected
 
 
 async def test_xbox_expiration_uses_saved_deadline_after_downtime(xbox_context):
