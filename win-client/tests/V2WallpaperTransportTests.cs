@@ -125,6 +125,40 @@ public sealed class V2WallpaperTransportTests
         Assert.Empty(legacy.AccentColor);
     }
 
+    [Fact]
+    public async Task HeartbeatDistinguishesOffRestrictionsFromALegacyResponse()
+    {
+        // Явное отключение всех флагов имеет версию; отсутствие поля у старого сервера не имеет.
+        var version = Guid.NewGuid();
+        await using var app = CreateLoopbackServer();
+        app.MapPost($"{Service}/Heartbeat", async (HttpContext context) =>
+        {
+            var request = await ReadGrpcRequestAsync(context, DeviceHeartbeatRequest.Parser);
+            var response = new DeviceHeartbeatResponse { DeviceId = request.DeviceId };
+            if (request.ClientVersion != "legacy")
+                response.WindowsRestrictions = new WindowsRestrictions
+                {
+                    Version = version.ToString("D"),
+                    LockWallpaper = request.ClientVersion == "enabled",
+                    CleanChromeProfile = request.ClientVersion == "enabled",
+                };
+            await WriteGrpcResponseAsync(context, response);
+        });
+        await app.StartAsync();
+        await using var client = new V2GrpcBackendClient(new Uri(Assert.Single(app.Urls)), new TestTokenProvider());
+
+        var enabled = (await client.SendHeartbeatAsync(Device, "enabled", [])).WindowsRestrictions;
+        Assert.NotNull(enabled);
+        Assert.True(enabled.LockWallpaper);
+        Assert.True(enabled.CleanChromeProfile);
+        Assert.Null((await client.SendHeartbeatAsync(Device, "legacy", [])).WindowsRestrictions);
+        var off = (await client.SendHeartbeatAsync(Device, "off", [])).WindowsRestrictions;
+        Assert.NotNull(off);
+        Assert.Equal(version, off.Version);
+        Assert.False(off.LockWallpaper);
+        Assert.False(off.CleanChromeProfile);
+    }
+
     private static WebApplication CreateLoopbackServer()
     {
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions
