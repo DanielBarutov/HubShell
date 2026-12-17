@@ -68,7 +68,7 @@ type DashboardProps = {
   auditEvents: BackendAuditEvent[];
   liveMode: boolean;
   revenueCents: number | null;
-  revenueChargeCount: number;
+  revenueChargeCount: number | null;
   group: string;
   setGroup: (group: string) => void;
   zoneOptions: string[];
@@ -1414,7 +1414,13 @@ export function Dashboard({
                 : `${(revenueCents / 100).toLocaleString("ru-RU")} ₽`
               : "0 ₽"
           }
-          delta={liveMode ? `${revenueChargeCount} операций` : "0 операций"}
+          delta={
+            !liveMode
+              ? "0 операций"
+              : revenueChargeCount === null
+                ? "Данные недоступны"
+                : `${revenueChargeCount} операций`
+          }
           positive={!liveMode && revenueCents === null}
           icon={<Banknote size={18} />}
           accent="green"
