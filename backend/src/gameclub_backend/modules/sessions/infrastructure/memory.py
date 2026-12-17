@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import builtins
+import datetime
 import uuid
 
 from gameclub_backend.modules.sessions.application.ports import CompletedVisit, VisitPosition
@@ -67,6 +68,18 @@ class InMemorySessionRepository:
             key=lambda item: item.started_at,
             reverse=True,
         )[:limit]
+
+    async def read_client_session_history(
+        self, client_id: uuid.UUID, start_at: datetime.datetime, end_at: datetime.datetime
+    ) -> builtins.list[Session]:
+        return [
+            item
+            for item in self._items.values()
+            if item.client_id == client_id
+            and item.status in {SessionStatus.ACTIVE, SessionStatus.COMPLETED}
+            and item.started_at < end_at
+            and (item.ended_at is None or item.ended_at > start_at)
+        ]
 
     async def list_completed_visits(
         self, client_id: uuid.UUID, before: VisitPosition | None, limit: int
