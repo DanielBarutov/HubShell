@@ -1,0 +1,43 @@
+name: Задача или фича
+description: Предложить функциональность, улучшение или рефакторинг.
+title: "feat: "
+labels: [enhancement, needs-triage]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Заголовок: `feat: экспорт отчёта в CSV с фильтрами`.
+        Для рефакторинга замените префикс: `refactor: вынести разбор токенов в отдельный модуль`.
+        Один issue — одна ветка и один PR.
+  - type: textarea
+    id: motivation
+    attributes:
+      label: Зачем это нужно
+      description: Какую проблему пользователя или бизнеса решаем?
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope (что входит / что нет)
+      placeholder: |
+        - Входит: …
+        - Не входит: …
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Критерии готовности (AC)
+      description: Запишите проверяемые условия. Чекбоксы можно отметить после реализации.
+      placeholder: |
+        - [ ] Поведение X работает так-то.
+        - [ ] Проверены крайние случаи, нужные сценарии покрыты тестами.
+        - [ ] Документация или конфигурация обновлены, если нужно.
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Заметки / ссылки
+      description: Макеты, связанные issue, ограничения по производительности.
