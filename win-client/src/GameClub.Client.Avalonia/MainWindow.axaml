@@ -508,23 +508,59 @@
     <!-- Виджет использует те же данные и команды, что и access-gate. -->
     <Grid Name="ExpandedWidgetContainer">
     <Border Name="PortalWidgetSurface" IsVisible="{Binding IsWidgetContentVisible}" CornerRadius="14"
-            BorderBrush="#246176" BorderThickness="1" ClipToBounds="True">
+            BorderBrush="{DynamicResource PortalAccentMutedBrush}" BorderThickness="1" ClipToBounds="True">
       <Border.Background><LinearGradientBrush StartPoint="0%,0%" EndPoint="100%,100%"><GradientStop Color="#020D12" Offset="0"/><GradientStop Color="#061E2A" Offset="1"/></LinearGradientBrush></Border.Background>
       <ScrollViewer Name="PortalWidgetScroll" Margin="12" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
         <ScrollViewer.Styles>
+          <Style Selector="Button.widget-primary /template/ ContentPresenter#PART_ContentPresenter">
+            <!-- Меняем фон и текст вместе, иначе промежуточные цвета сливаются. -->
+            <Setter Property="Transitions">
+              <Transitions>
+                <BrushTransition Property="BorderBrush" Duration="0:0:0.14"/>
+              </Transitions>
+            </Setter>
+          </Style>
+          <Style Selector="Button.widget-primary:not(:disabled) /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource PortalAccentFillBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource PortalAccentTextBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource PortalAccentBrush}"/>
+          </Style>
+          <Style Selector="Button.widget-primary:pointerover:not(:disabled) /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="BorderBrush" Value="{DynamicResource PortalAccentTextBrush}"/>
+            <Setter Property="BorderThickness" Value="2"/>
+          </Style>
+          <Style Selector="Button.widget-secondary.zone-accent:not(:disabled) /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Foreground" Value="{DynamicResource PortalAccentBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource PortalAccentBrush}"/>
+          </Style>
+          <Style Selector="Button.widget-secondary.zone-accent:pointerover:not(:disabled) /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#262626"/>
+            <Setter Property="BorderThickness" Value="2"/>
+          </Style>
+          <Style Selector="Button.widget-primary:pressed:not(:disabled) /template/ ContentPresenter#PART_ContentPresenter, Button.widget-secondary.zone-accent:pressed:not(:disabled) /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#333333"/>
+            <Setter Property="Foreground" Value="{DynamicResource PortalAccentBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource PortalAccentBrush}"/>
+          </Style>
+          <Style Selector="Button.widget-primary:focus-visible /template/ ContentPresenter#PART_ContentPresenter, Button.widget-secondary.zone-accent:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="BorderThickness" Value="3"/>
+          </Style>
           <Style Selector="Button.widget-secondary.guest-transfer:disabled"><Setter Property="Background" Value="#80071113"/><Setter Property="Foreground" Value="{DynamicResource SecondaryTextBrush}"/><Setter Property="BorderBrush" Value="#286174"/></Style>
           <Style Selector="Button.widget-secondary.guest-transfer:disabled /template/ ContentPresenter#PART_ContentPresenter"><Setter Property="Background" Value="#80071113"/><Setter Property="Foreground" Value="{DynamicResource SecondaryTextBrush}"/><Setter Property="BorderBrush" Value="#286174"/></Style>
-          <Style Selector="Border.widget-card"><Setter Property="Background" Value="#80030F16"/><Setter Property="BorderBrush" Value="#285466"/><Setter Property="BorderThickness" Value="1"/><Setter Property="CornerRadius" Value="12"/><Setter Property="Padding" Value="12"/></Style>
-          <Style Selector="Border.widget-row"><Setter Property="Background" Value="#80020C11"/><Setter Property="BorderBrush" Value="#234959"/><Setter Property="BorderThickness" Value="1"/><Setter Property="CornerRadius" Value="10"/><Setter Property="Padding" Value="10,6"/><Setter Property="Margin" Value="0,3"/></Style>
+          <Style Selector="Border.widget-card"><Setter Property="Background" Value="#80030F16"/><Setter Property="BorderBrush" Value="{DynamicResource PortalAccentMutedBrush}"/><Setter Property="BorderThickness" Value="1"/><Setter Property="CornerRadius" Value="12"/><Setter Property="Padding" Value="12"/></Style>
+          <Style Selector="Border.widget-row"><Setter Property="Background" Value="#80020C11"/><Setter Property="BorderBrush" Value="{DynamicResource PortalAccentMutedBrush}"/><Setter Property="BorderThickness" Value="1"/><Setter Property="CornerRadius" Value="10"/><Setter Property="Padding" Value="10,6"/><Setter Property="Margin" Value="0,3"/></Style>
           <Style Selector="Border.package-status"><Setter Property="Background" Value="#173B50"/><Setter Property="BorderBrush" Value="#2C6079"/><Setter Property="BorderThickness" Value="1"/><Setter Property="CornerRadius" Value="7"/><Setter Property="Padding" Value="8,4"/></Style>
           <Style Selector="Border.package-status.active"><Setter Property="Background" Value="#294F25"/><Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/></Style>
         </ScrollViewer.Styles>
         <StackPanel Spacing="8">
-          <Grid Name="WidgetHeader" ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="12">
-            <Border Width="32" Height="32" Background="{DynamicResource AccentBrush}" CornerRadius="9"><TextBlock Text="H" FontWeight="Black" FontSize="24" Foreground="{DynamicResource AccentTextBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
-            <TextBlock Grid.Column="1" Text="HUBSHELL" FontSize="17" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Center"/>
-            <Button Name="PortalLogoutButton" Grid.Column="2" IsVisible="{Binding !IsActiveSessionVisible}" Click="Logout" Background="Transparent" Foreground="{DynamicResource AccentBrush}" Padding="6" Content="Выйти"/>
-            <Button Name="HideToTrayButton" Grid.Column="3" Click="CollapseWidget" Background="Transparent" Foreground="{DynamicResource PrimaryTextBrush}" Width="32" Height="32" Padding="0" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" ToolTip.Tip="Свернуть в таймер" AutomationProperties.Name="Свернуть в таймер"><Path Width="14" Height="14" Stretch="Uniform" Stroke="{DynamicResource PrimaryTextBrush}" StrokeThickness="1.5" Data="M0,0 L14,14 M14,0 L0,14"/></Button>
+          <Grid Name="WidgetHeader" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="12">
+            <Border Name="WidgetBrand" Height="32" HorizontalAlignment="Left" Padding="10,0"
+                    Background="#141414" BorderBrush="{DynamicResource PortalAccentBrush}" BorderThickness="1" CornerRadius="9">
+              <TextBlock Text="BUNKER" Foreground="{DynamicResource PortalAccentBrush}"
+                         FontSize="17" FontWeight="Bold" VerticalAlignment="Center"/>
+            </Border>
+            <Button Name="PortalLogoutButton" Grid.Column="1" IsVisible="{Binding !IsActiveSessionVisible}" Click="Logout" Background="Transparent" Foreground="{DynamicResource PortalAccentBrush}" Padding="6" Content="Выйти"/>
+            <Button Name="HideToTrayButton" Grid.Column="2" Click="CollapseWidget" Background="Transparent" Foreground="{DynamicResource PrimaryTextBrush}" Width="32" Height="32" Padding="0" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" ToolTip.Tip="Свернуть в таймер" AutomationProperties.Name="Свернуть в таймер"><Path Width="14" Height="14" Stretch="Uniform" Stroke="{DynamicResource PrimaryTextBrush}" StrokeThickness="1.5" Data="M0,0 L14,14 M14,0 L0,14"/></Button>
           </Grid>
           <Border Classes="widget-card" Padding="8">
             <Grid ColumnDefinitions="52,*" ColumnSpacing="14">
@@ -577,9 +613,9 @@
               </Border>
             </Grid>
           </Border>
-<Border Name="UpcomingBookingPanel" IsVisible="{Binding IsUpcomingBookingVisible}" Background="#1B2733" BorderBrush="#4D61D8FF" BorderThickness="1" CornerRadius="10" Padding="11"><StackPanel Spacing="3"><TextBlock Text="БЛИЖАЙШАЯ БРОНЬ НА ЭТОМ МЕСТЕ" Foreground="{DynamicResource SignalBrush}" FontSize="9" /><TextBlock Text="{Binding UpcomingBookingTitle}" Foreground="{DynamicResource PrimaryTextBrush}" FontWeight="SemiBold" /><TextBlock Text="{Binding UpcomingBookingDetails}" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="10" TextWrapping="Wrap" /></StackPanel></Border>
+<Border Name="UpcomingBookingPanel" IsVisible="{Binding IsUpcomingBookingVisible}" Background="#1B2733" BorderBrush="{DynamicResource PortalAccentMutedBrush}" BorderThickness="1" CornerRadius="10" Padding="11"><StackPanel Spacing="3"><TextBlock Text="БЛИЖАЙШАЯ БРОНЬ НА ЭТОМ МЕСТЕ" Foreground="{DynamicResource SignalBrush}" FontSize="9" /><TextBlock Text="{Binding UpcomingBookingTitle}" Foreground="{DynamicResource PrimaryTextBrush}" FontWeight="SemiBold" /><TextBlock Text="{Binding UpcomingBookingDetails}" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="10" TextWrapping="Wrap" /></StackPanel></Border>
 
-          <Border Classes="widget-card" Name="WidgetActiveSessionPanel" IsVisible="{Binding IsActiveSessionVisible}" BorderBrush="{DynamicResource SignalBrush}">
+          <Border Classes="widget-card" Name="WidgetActiveSessionPanel" IsVisible="{Binding IsActiveSessionVisible}" BorderBrush="{DynamicResource PortalAccentBrush}">
             <StackPanel Spacing="10">
               <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
                 <StackPanel Orientation="Horizontal" Spacing="8"><Ellipse Width="12" Height="12" Fill="{DynamicResource SignalBrush}" VerticalAlignment="Center"/><TextBlock Text="СЕССИЯ АКТИВНА" FontSize="12" Foreground="{DynamicResource SignalBrush}"/></StackPanel>
@@ -597,7 +633,7 @@
               </Grid>
               <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
                 <TextBlock Text="{Binding CurrentSessionTariffSummary}" FontSize="12" Foreground="{DynamicResource PrimaryTextBrush}" TextWrapping="Wrap" VerticalAlignment="Center"/>
-                <Button Name="StopActiveSessionButton" Grid.Column="1" Click="StopCurrentSession" IsEnabled="{Binding CanStopActiveSession}" Background="Transparent" Foreground="{DynamicResource AccentBrush}" Padding="6,2" FontSize="12" FontWeight="SemiBold" Content="Выйти"/>
+                <Button Name="StopActiveSessionButton" Grid.Column="1" Click="StopCurrentSession" IsEnabled="{Binding CanStopActiveSession}" Background="Transparent" Foreground="{DynamicResource PortalAccentBrush}" Padding="6,2" FontSize="12" FontWeight="SemiBold" Content="Выйти"/>
               </Grid>
             </StackPanel>
           </Border>
@@ -610,10 +646,10 @@
                 <ItemsControl.ItemTemplate><DataTemplate>
                   <Border Classes="widget-row">
                     <Grid ColumnDefinitions="30,*,Auto" ColumnSpacing="12">
-<Viewbox Width="28" Height="28" VerticalAlignment="Center"><Canvas Width="34" Height="34"><Path Data="M16,1 A15,15 0 1 1 15.9,1 M16,6 L16,16 L23,20" Stroke="{DynamicResource AccentBrush}" StrokeThickness="2"/></Canvas></Viewbox>
+<Viewbox Width="28" Height="28" VerticalAlignment="Center"><Canvas Width="34" Height="34"><Path Data="M16,1 A15,15 0 1 1 15.9,1 M16,6 L16,16 L23,20" Stroke="{DynamicResource PortalAccentBrush}" StrokeThickness="2"/></Canvas></Viewbox>
                       <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
                         <TextBlock Text="{Binding Name}" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource PrimaryTextBrush}" TextTrimming="CharacterEllipsis"/>
-                        <StackPanel Orientation="Horizontal" Spacing="8"><TextBlock Text="{Binding DurationSummary}" FontSize="11" Foreground="{DynamicResource SecondaryTextBrush}"/><TextBlock Text="{Binding PriceSummary}" FontSize="12" Foreground="{DynamicResource AccentBrush}"/></StackPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="8"><TextBlock Text="{Binding DurationSummary}" FontSize="11" Foreground="{DynamicResource SecondaryTextBrush}"/><TextBlock Text="{Binding PriceSummary}" FontSize="12" Foreground="{DynamicResource PortalAccentBrush}"/></StackPanel>
                       </StackPanel>
                       <Button Grid.Column="2" Tag="{Binding Id}" Click="PurchaseTariff" Classes="widget-primary" MinWidth="80" MinHeight="38" VerticalContentAlignment="Center" HorizontalContentAlignment="Center" FontSize="13" Content="Купить"/>
                     </Grid>
@@ -640,30 +676,30 @@
                   </Border>
                 </DataTemplate></ItemsControl.ItemTemplate>
               </ItemsControl>
-              <Button IsVisible="{Binding IsAccountWidgetReadyVisible}" Name="ActivatePortalEntitlementButton" Click="ActivateFirstPortalEntitlement" IsEnabled="{Binding CanActivatePortalEntitlement}" Classes="widget-secondary" HorizontalAlignment="Stretch" VerticalContentAlignment="Center" HorizontalContentAlignment="Center" MinHeight="38" Foreground="{DynamicResource PrimaryTextBrush}" Content="Активировать сохранённый пакет" FontSize="12"/>
+              <Button IsVisible="{Binding IsAccountWidgetReadyVisible}" Name="ActivatePortalEntitlementButton" Click="ActivateFirstPortalEntitlement" IsEnabled="{Binding CanActivatePortalEntitlement}" Classes="widget-secondary zone-accent" HorizontalAlignment="Stretch" VerticalContentAlignment="Center" HorizontalContentAlignment="Center" MinHeight="38" Foreground="{DynamicResource PrimaryTextBrush}" Content="Активировать сохранённый пакет" FontSize="12"/>
             </StackPanel>
           </Border>
-          <Button Name="GuestTransferButton" Click="ToggleTransferPanel" IsVisible="{Binding IsGuestWidgetVisible}" IsEnabled="{Binding CanStartV2Transfer}" Classes="widget-secondary guest-transfer" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" MinHeight="54">
+          <Button Name="GuestTransferButton" Click="ToggleTransferPanel" IsVisible="{Binding IsGuestWidgetVisible}" IsEnabled="{Binding CanStartV2Transfer}" Classes="widget-secondary guest-transfer zone-accent" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" MinHeight="54">
             <Grid ColumnDefinitions="26,*" ColumnSpacing="12">
               <Viewbox Width="24" Height="24"><Canvas Width="34" Height="34"><Path Data="M2,2 L30,2 L30,23 L2,23 Z M16,23 L16,31 M8,31 L24,31" Stroke="{DynamicResource PrimaryTextBrush}" StrokeThickness="2"/></Canvas></Viewbox>
               <TextBlock Grid.Column="1" Text="Перенести сессию на другой ПК" FontSize="12" TextWrapping="Wrap" VerticalAlignment="Center"/>
             </Grid>
           </Button>
           <Grid Name="WidgetFooterActions" ColumnDefinitions="*,*" ColumnSpacing="6" IsVisible="{Binding IsAccountWidgetReadyVisible}">
-            <Button Name="ToggleTransferButton" Click="ToggleTransferPanel" IsEnabled="{Binding CanOpenTransfer}" Classes="widget-secondary" HorizontalAlignment="Stretch" VerticalContentAlignment="Center" HorizontalContentAlignment="Center" MinHeight="50" Padding="8,6">
+            <Button Name="ToggleTransferButton" Click="ToggleTransferPanel" IsEnabled="{Binding CanOpenTransfer}" Classes="widget-secondary zone-accent" HorizontalAlignment="Stretch" VerticalContentAlignment="Center" HorizontalContentAlignment="Center" MinHeight="50" Padding="8,6">
               <Grid ColumnDefinitions="22,*" ColumnSpacing="8">
 <Viewbox Width="22" Height="22" VerticalAlignment="Center"><Canvas Width="34" Height="34"><Path Data="M2,2 L30,2 L30,23 L2,23 Z M16,23 L16,31 M8,31 L24,31" Stroke="{DynamicResource PrimaryTextBrush}" StrokeThickness="2"/></Canvas></Viewbox>
                 <TextBlock Grid.Column="1" Text="{Binding TransferToggleLabel}" FontSize="11" TextWrapping="Wrap" Foreground="{DynamicResource PrimaryTextBrush}" VerticalAlignment="Center"/>
               </Grid>
             </Button>
-            <Button Name="OpenAccountHistoryButton" Grid.Column="1" Click="OpenAccountHistory" Classes="widget-secondary" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" MinHeight="50" Padding="8,6">
+            <Button Name="OpenAccountHistoryButton" Grid.Column="1" Click="OpenAccountHistory" Classes="widget-secondary zone-accent" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" MinHeight="50" Padding="8,6">
               <Grid ColumnDefinitions="22,*" ColumnSpacing="8">
 <Viewbox Width="22" Height="22" VerticalAlignment="Center"><Canvas Width="34" Height="34"><Path Data="M5,5 A14,14 0 1 1 2,18 M2,1 L2,10 L11,10 M16,7 L16,16 L23,21" Stroke="{DynamicResource PrimaryTextBrush}" StrokeThickness="2"/></Canvas></Viewbox>
                 <TextBlock Grid.Column="1" Text="История аккаунта" FontSize="11" TextWrapping="Wrap" Foreground="{DynamicResource PrimaryTextBrush}" VerticalAlignment="Center"/>
               </Grid>
             </Button>
           </Grid>
-<Border Name="TransferPanel" IsVisible="{Binding IsTransferPanelVisible}" Background="{DynamicResource CardBackgroundBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="11"><StackPanel Spacing="8"><TextBlock Text="Перенос сессии" Foreground="{DynamicResource PrimaryTextBrush}" FontSize="13" FontWeight="SemiBold" /><TextBlock Text="{Binding TransferMessage}" IsVisible="{Binding IsTransferMessageVisible}" Foreground="{DynamicResource AccentBrush}" FontSize="10" TextWrapping="Wrap" /><TextBlock Text="После подтверждения войдите в этот же аккаунт на другом ПК. Мы дождёмся входа и перенесём текущую сессию автоматически." IsVisible="{Binding IsTransferWaiting}" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="10" TextWrapping="Wrap" /><ProgressBar IsVisible="{Binding IsTransferWaiting}" IsIndeterminate="True" Width="120" HorizontalAlignment="Left" /><Button Click="CreateTransferOffer" IsEnabled="{Binding CanCreateTransferOffer}" Classes="widget-secondary"><TextBlock Text="Пересесть на другой ПК" FontSize="10" /></Button></StackPanel></Border>
+<Border Name="TransferPanel" IsVisible="{Binding IsTransferPanelVisible}" Background="{DynamicResource CardBackgroundBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="11"><StackPanel Spacing="8"><TextBlock Text="Перенос сессии" Foreground="{DynamicResource PrimaryTextBrush}" FontSize="13" FontWeight="SemiBold" /><TextBlock Text="{Binding TransferMessage}" IsVisible="{Binding IsTransferMessageVisible}" Foreground="{DynamicResource AccentBrush}" FontSize="10" TextWrapping="Wrap" /><TextBlock Text="После подтверждения войдите в этот же аккаунт на другом ПК. Мы дождёмся входа и перенесём текущую сессию автоматически." IsVisible="{Binding IsTransferWaiting}" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="10" TextWrapping="Wrap" /><ProgressBar IsVisible="{Binding IsTransferWaiting}" IsIndeterminate="True" Width="120" HorizontalAlignment="Left" /><Button Click="CreateTransferOffer" IsEnabled="{Binding CanCreateTransferOffer}" Classes="widget-secondary zone-accent"><TextBlock Text="Пересесть на другой ПК" FontSize="10" /></Button></StackPanel></Border>
 
         </StackPanel>
       </ScrollViewer>
@@ -675,15 +711,14 @@
       <Button.Template><ControlTemplate>
         <Grid Name="CompactHudSurface">
           <Viewbox Stretch="Fill"><Canvas Width="68" Height="280">
-            <Path Data="M68,0 C68,26 62,30 34,38 C14,44 1,55 1,78 L1,202 C1,224 14,236 34,242 C62,250 68,254 68,280 L68,0 Z" StrokeThickness="1.5">
+            <Path Data="M68,0 C68,26 62,30 34,38 C14,44 1,55 1,78 L1,202 C1,224 14,236 34,242 C62,250 68,254 68,280 L68,0 Z" Stroke="{DynamicResource PortalAccentBrush}" StrokeThickness="1.5">
               <Path.Fill><LinearGradientBrush StartPoint="0%,0%" EndPoint="100%,100%"><GradientStop Color="#020D12" Offset="0"/><GradientStop Color="#061E2A" Offset="1"/></LinearGradientBrush></Path.Fill>
-              <Path.Stroke><LinearGradientBrush StartPoint="0%,0%" EndPoint="0%,100%"><GradientStop Color="#61D8FF" Offset="0"/><GradientStop Color="#B6F35A" Offset="1"/></LinearGradientBrush></Path.Stroke>
             </Path>
           </Canvas></Viewbox>
           <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="26">
-            <Border Width="30" Height="30" CornerRadius="6" Background="{DynamicResource AccentBrush}"><TextBlock Text="H" FontWeight="Black" FontSize="24" Foreground="{DynamicResource AccentTextBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+            <Border Width="30" Height="30" CornerRadius="6" Background="{DynamicResource PortalAccentFillBrush}"><TextBlock Text="H" FontWeight="Black" FontSize="24" Foreground="{DynamicResource PortalAccentTextBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
             <LayoutTransformControl><LayoutTransformControl.LayoutTransform><RotateTransform Angle="90"/></LayoutTransformControl.LayoutTransform>
-              <TextBlock Name="CompactWidgetTimer" Text="{Binding WidgetTimerSummary}" FontSize="34" FontWeight="SemiBold"><TextBlock.Foreground><LinearGradientBrush StartPoint="0%,0%" EndPoint="100%,0%"><GradientStop Color="#61D8FF" Offset="0"/><GradientStop Color="#B6F35A" Offset="1"/></LinearGradientBrush></TextBlock.Foreground></TextBlock>
+              <TextBlock Name="CompactWidgetTimer" Text="{Binding WidgetTimerSummary}" FontSize="34" FontWeight="SemiBold" Foreground="{DynamicResource PortalAccentBrush}"/>
             </LayoutTransformControl>
           </StackPanel>
         </Grid>

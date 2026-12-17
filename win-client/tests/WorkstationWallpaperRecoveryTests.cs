@@ -28,6 +28,7 @@ public sealed class WorkstationWallpaperRecoveryTests : IDisposable
 
     private readonly DirectoryInfo _directory = Directory.CreateTempSubdirectory();
     private readonly FakeDesktop _desktop = new();
+    private readonly List<string> _diagnostics = [];
     private string? _gate;
     private TaskCompletionSource _shown = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -123,12 +124,16 @@ public sealed class WorkstationWallpaperRecoveryTests : IDisposable
         var wallpaper = CreateWallpaper();
         await ObserveAndWaitForGate(wallpaper, Managed, token);
         Assert.Single(_desktop.Writes);
+        Assert.Contains("outcome=desktop_failed stage=desktop_apply exception=COMException hresult=0x80070005",
+            _diagnostics);
+        Assert.DoesNotContain(_diagnostics, line => line.Contains("SECRET", StringComparison.Ordinal));
 
         _desktop.Current = "manual";
         wallpaper.Observe(Device, Managed, token);
         await ObserveAndWaitForGate(CreateWallpaper(), Managed, token);
         Assert.Equal("manual", _desktop.Current);
         Assert.Single(_desktop.Writes);
+        Assert.Contains("outcome=desktop_failed stage=state_pending", _diagnostics);
     });
 
     [Fact]
@@ -173,7 +178,7 @@ public sealed class WorkstationWallpaperRecoveryTests : IDisposable
                 if (path is not null)
                     _shown.TrySetResult();
                 return true;
-            }, _desktop);
+            }, _desktop, _diagnostics.Add);
 
     private async Task ObserveAndWaitForGate(WorkstationWallpaper wallpaper, WorkstationWallpaperSnapshot assignment,
         CancellationToken token)
@@ -203,7 +208,8 @@ public sealed class WorkstationWallpaperRecoveryTests : IDisposable
             Current = path;
             OnWrite?.Invoke();
             if (FailAfterWrite)
-                throw new COMException("Interrupted desktop write.");
+                throw new COMException(@"Interrupted desktop write: C:\Users\SECRET\wallpaper.png token=SECRET",
+                    unchecked((int)0x80070005));
             return true;
         }
     }

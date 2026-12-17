@@ -87,7 +87,8 @@ public sealed class WindowsClientHost : IClientHost
                 "HubShell", "wallpaper"),
             backend.DownloadWallpaperAsync,
             _windowAdapter.SetAccessGateBackground,
-            new WindowsDesktopWallpaper());
+            new WindowsDesktopWallpaper(),
+            diagnostic => ClientLog.Info("wallpaper", diagnostic));
         var v2Ledger = _v2Ledger = new V2LocalLedgerCoordinator(new ProtectedV2LocalLedgerStore());
         _v2Recovery = new V2LocalLedgerRecoveryCoordinator(v2Ledger);
         Uri? v2ServerEventsEndpoint = null;
