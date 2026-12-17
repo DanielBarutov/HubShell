@@ -59,6 +59,11 @@ Shell Launcher.
    только явное действие, проверка administrator rights, backup/restore, audit и
    native Windows smoke.
 
+Тикет [#11](../22-windows-lockdown/CLIENT-RESTRICTIONS.md) добавляет отдельное
+действие для временного снятия ограничений HubShell в той же учётной записи.
+Локальная проверка manager password не заменяет серверную авторизацию этого
+действия.
+
 ## Архитектурное решение
 
 - `MainViewModel` содержит проверяемое правило допуска shortcut и не знает об API

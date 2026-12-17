@@ -237,7 +237,18 @@ public sealed partial class V2GrpcBackendClient :
                     WorkstationWallpaperSnapshot.Unassigned,
                 _ => null,
             },
-            AccentColor: response.AccentColor);
+            AccentColor: response.AccentColor,
+            WindowsRestrictions: response.WindowsRestrictions is { } restrictions
+                && Guid.TryParseExact(restrictions.Version, "D", out var version)
+                ? new WindowsRestrictionsSnapshot(
+                    version,
+                    restrictions.LockWallpaper,
+                    restrictions.LockTheme,
+                    restrictions.ReadOnlyDesktop,
+                    restrictions.RestoreShortcutLayout,
+                    restrictions.BlockChromeDownloads,
+                    restrictions.CleanChromeProfile)
+                : null);
     }
 
     public async Task<(string MediaType, ReadOnlyMemory<byte> Content)> DownloadWallpaperAsync(

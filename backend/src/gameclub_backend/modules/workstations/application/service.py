@@ -28,6 +28,10 @@ from gameclub_backend.modules.workstations.domain import (
     normalize_mac_address,
 )
 from gameclub_backend.modules.workstations.domain_relay import RelaySettings
+from gameclub_backend.modules.workstations.domain_windows import (
+    WindowsRestrictions,
+    WindowsRestrictionsReport,
+)
 
 LEGACY_WORKSTATION_GROUP_IDS = frozenset({"main", "vip"})
 
@@ -127,7 +131,12 @@ class WorkstationService:
         device_id: str,
         client_version: str | None = None,
         capabilities: typing.Sequence[str] = (),
+        *,
+        installation_id: str | None = None,
+        windows_restrictions_report: WindowsRestrictionsReport | None = None,
     ) -> Workstation:
+        if windows_restrictions_report is not None and not installation_id:
+            raise ApplicationError(ErrorCode.PERMISSION_DENIED, "Device enrollment is not active")
         device_id = device_id.strip()
         workstation = await self._repository.get_by_device_id(device_id)
         if workstation is None:
@@ -140,6 +149,8 @@ class WorkstationService:
             self._clock.now(),
             client_version,
             self._normalize_capabilities(capabilities),
+            installation_id=installation_id,
+            windows_restrictions_report=windows_restrictions_report,
         )
         if saved is None:
             raise ApplicationError(ErrorCode.NOT_FOUND, "Workstation not found")
@@ -399,6 +410,7 @@ class WorkstationService:
             manager_password_verifier=group.manager_password_verifier if group else None,
             lockdown_policy=group.lockdown_policy if group else workstation.lockdown_policy,
             wallpaper=group.wallpaper if group else None,
+            windows_restrictions=group.windows_restrictions if group else WindowsRestrictions(),
         )
 
     @staticmethod

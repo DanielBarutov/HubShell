@@ -14,12 +14,13 @@ from gameclub_backend.modules.workstations.domain import (
     WorkstationStatus,
 )
 from gameclub_backend.modules.workstations.domain_relay import RelaySettings
+from gameclub_backend.modules.workstations.domain_windows import WindowsRestrictionsReport
 
 RedisProvider = typing.Callable[[], redis_asyncio.Redis | None]
 
 
 class RedisWorkstationSnapshotCache:
-    _key = "gameclub:workstations:snapshot:v5"
+    _key = "gameclub:workstations:snapshot:v6"
 
     def __init__(self, redis_provider: RedisProvider) -> None:
         self._redis_provider = redis_provider
@@ -83,6 +84,11 @@ class RedisWorkstationSnapshotCache:
             "client_version": workstation.client_version,
             "disabled_reason": workstation.disabled_reason,
             "capabilities": list(workstation.capabilities),
+            "windows_restrictions_report": (
+                dataclasses.asdict(workstation.windows_restrictions_report)
+                if workstation.windows_restrictions_report is not None
+                else None
+            ),
             "theme": workstation.theme,
             "archived_at": workstation.archived_at.isoformat() if workstation.archived_at else None,
             "session_mode": workstation.session_mode.value,
@@ -129,6 +135,11 @@ class RedisWorkstationSnapshotCache:
             client_version=payload.get("client_version"),
             disabled_reason=payload.get("disabled_reason"),
             capabilities=tuple(capabilities),
+            windows_restrictions_report=(
+                WindowsRestrictionsReport(**payload["windows_restrictions_report"])
+                if payload.get("windows_restrictions_report") is not None
+                else None
+            ),
             theme=str(payload.get("theme", "standard")),
             archived_at=parse_datetime(payload.get("archived_at")),
             session_mode=WorkstationSessionMode(str(payload["session_mode"])),
