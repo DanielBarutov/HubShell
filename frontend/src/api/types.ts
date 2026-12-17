@@ -491,6 +491,33 @@ export type BackendAnalyticsFinanceResponse = {
   daily: BackendAnalyticsFinanceDailyBucket[];
 };
 
+export type FinanceJournalMetric =
+  | "recognized_revenue_cents"
+  | "cash_received_cents"
+  | "deposit_top_up_revenue_cents"
+  | "wallet_debit_cents"
+  | "refunds_cents";
+
+export type BackendFinanceJournal = {
+  total_cents: number | null;
+  total_count: number;
+  refunds_available: boolean;
+  items: {
+    source_id: string;
+    operation_reference: string;
+    occurred_at: string;
+    kind: "payment" | "refund" | "top_up" | "debit";
+    operation_type: string | null;
+    amount_cents: number;
+    payment_method_key: string | null;
+    equipment_type: "pc" | "xbox" | null;
+    workstation_key: string | null;
+    tariff_key: string | null;
+    tariff_name: string | null;
+    operator_key: string | null;
+  }[];
+};
+
 export type BackendAnalyticsV2Filter = {
   start_at: string;
   end_at: string;
