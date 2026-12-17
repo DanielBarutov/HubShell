@@ -22,8 +22,10 @@ from gameclub_backend.modules.clients.application.history import (
     HistoryEntry,
     HistoryKind,
     HistoryPosition,
+    ProductSaleHistory,
     SessionHistory,
     build_balance_history,
+    describe_product_sales,
     describe_session,
     page_history,
 )
@@ -393,6 +395,7 @@ class ClientService:
         before: HistoryPosition | None,
         limit: int,
         read_sessions: SessionHistory | None = None,
+        read_product_sales: ProductSaleHistory | None = None,
     ) -> tuple[list[HistoryEntry], HistoryPosition | None]:
         if principal.subject_type != SubjectType.OPERATOR or not principal.can("clients.manage"):
             raise ApplicationError(
@@ -415,9 +418,20 @@ class ClientService:
             raise ApplicationError(ErrorCode.INVALID_ARGUMENT, "Invalid client history filters")
         await self.get(client_id)
         entries = []
-        if kind != HistoryKind.SESSION:
+        product_debits: dict[str, int] = {}
+        if (
+            read_product_sales is not None
+            and session_id is None
+            and kind in (None, HistoryKind.DEBIT, HistoryKind.PRODUCT_SALE)
+        ):
+            sales, product_debits = describe_product_sales(
+                await read_product_sales(client_id, start_at, end_at)
+            )
+            if kind != HistoryKind.DEBIT:
+                entries.extend(sales)
+        if kind not in (HistoryKind.SESSION, HistoryKind.PRODUCT_SALE):
             operations = await self._repository.read_balance_history(client_id, start_at, end_at)
-            entries = build_balance_history(operations, kind, session_id)
+            entries.extend(build_balance_history(operations, kind, session_id, product_debits))
         if read_sessions is not None and session_id is None and kind in (None, HistoryKind.SESSION):
             entries.extend(
                 describe_session(session, start_at)
