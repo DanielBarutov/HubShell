@@ -124,6 +124,18 @@ class InMemoryProductSaleRepository:
             items = [item for item in items if item.client_id == client_id]
         return sorted(items, key=lambda item: item.created_at, reverse=True)[:limit]
 
+    async def read_completed_client_sales(
+        self, client_id: uuid.UUID, start_at: datetime.datetime, end_at: datetime.datetime
+    ) -> list[ProductSale]:
+        return [
+            item
+            for item in self._items.values()
+            if item.client_id == client_id
+            and item.status is ProductSaleStatus.COMPLETED
+            and item.completed_at is not None
+            and start_at <= item.completed_at < end_at
+        ]
+
     async def list_recoverable(
         self,
         limit: int = 100,

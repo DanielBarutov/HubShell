@@ -30,6 +30,43 @@ OPERATOR = Principal("operator", SubjectType.OPERATOR, frozenset(), frozenset({"
 
 
 @pytest.mark.api
+async def test_history_returns_confirmed_product_purchase_and_payment_parts(api_context) -> None:
+    """Проверяет, что в карточку приходит покупка товара с разбивкой оплаты."""
+    app = api_context.application
+    clients = app.state.clients
+    client = await clients.create("PurchaseFox")
+    product = await app.state.catalog.create_product("Чай", "drinks", 300, stock_quantity=2)
+    await clients.top_up(client.id, 1_000, 0, "Пополнение", "operator", "purchase-deposit")
+    sale = await app.state.sales.sell(
+        product.id,
+        quantity=1,
+        client_id=client.id,
+        payment_method="balance",
+        cash_shift_id=None,
+        sold_by="operator",
+        idempotency_key="history-product-sale",
+    )
+    query = {
+        "start_at": (sale.created_at - datetime.timedelta(minutes=1)).isoformat(),
+        "end_at": (sale.created_at + datetime.timedelta(minutes=1)).isoformat(),
+    }
+    path = f"/api/v1/clients/{client.id}/history"
+    response = await api_context.client.get(
+        path, params={**query, "kind": "product_sale"}, headers=api_context.headers
+    )
+    assert response.status_code == 200
+    (item,) = response.json()["items"]
+    assert item["id"] == str(sale.id)
+    assert (item["product_name"], item["quantity"], item["amount_cents"]) == ("Чай", 1, -300)
+    assert item["payment_parts"] == [{"method": "balance", "amount_cents": 300, "reference": None}]
+    response = await api_context.client.get(
+        path, params={**query, "kind": "debit"}, headers=api_context.headers
+    )
+    assert response.status_code == 200
+    assert response.json()["items"] == []
+
+
+@pytest.mark.api
 async def test_history_pages_filtered_legacy_minutes_and_checks_permissions(
     api_context, monkeypatch
 ) -> None:

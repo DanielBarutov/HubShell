@@ -275,6 +275,20 @@ class PostgresProductSaleRepository:
             )
             return [model.to_domain() for model in result]
 
+    async def read_completed_client_sales(
+        self, client_id: uuid.UUID, start_at: datetime.datetime, end_at: datetime.datetime
+    ) -> list[ProductSale]:
+        async with open_session(self._engine_provider) as session:
+            rows = await session.scalars(
+                select(ProductSaleModel).where(
+                    ProductSaleModel.client_id == client_id,
+                    ProductSaleModel.status == ProductSaleStatus.COMPLETED.value,
+                    ProductSaleModel.completed_at >= start_at,
+                    ProductSaleModel.completed_at < end_at,
+                )
+            )
+            return [row.to_domain() for row in rows]
+
     async def list_recoverable(
         self,
         limit: int = 100,
