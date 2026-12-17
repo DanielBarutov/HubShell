@@ -35,6 +35,29 @@ class WalletFactType(enum.StrEnum):
     DEBIT = "debit"
 
 
+class FinanceMetric(enum.StrEnum):
+    REVENUE = "recognized_revenue_cents"
+    PAYMENTS = "cash_received_cents"
+    TOP_UPS = "deposit_top_up_revenue_cents"
+    DEBITS = "wallet_debit_cents"
+    REFUNDS = "refunds_cents"
+
+    def contribution(self, fact: FinancialFact | WalletFact) -> int | None:
+        if self is FinanceMetric.REVENUE:
+            if fact.fact_type is FinanceFactType.REFUND:
+                return -fact.amount_cents
+            if fact.fact_type in (FinanceFactType.PAYMENT, WalletFactType.TOP_UP):
+                return fact.amount_cents
+            return None
+        expected = {
+            FinanceMetric.PAYMENTS: FinanceFactType.PAYMENT,
+            FinanceMetric.TOP_UPS: WalletFactType.TOP_UP,
+            FinanceMetric.DEBITS: WalletFactType.DEBIT,
+            FinanceMetric.REFUNDS: FinanceFactType.REFUND,
+        }[self]
+        return fact.amount_cents if fact.fact_type is expected else None
+
+
 @dataclasses.dataclass(frozen=True, slots=True)
 class FinanceFilters:
     start_at: datetime.datetime
@@ -71,11 +94,15 @@ class FinanceFilters:
             (self.tariff_key, fact.tariff_key),
             (self.client_group_key, fact.client_group_key),
             (self.payment_method_key, fact.payment_method_key),
-            (self.operation_type, fact.operation_type),
             (self.product_key, fact.product_key),
             (self.operator_key, fact.operator_key),
         )
-        return all(expected is None or expected == actual for expected, actual in dimensions)
+        operation_matches = self.operation_type in (None, fact.operation_type) or (
+            self.operation_type == "payment" and fact.fact_type is FinanceFactType.PAYMENT
+        )
+        return operation_matches and all(
+            expected is None or expected == actual for expected, actual in dimensions
+        )
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -97,6 +124,7 @@ class FinancialFact:
     operator_key: str | None = None
     cash_shift_id: str | None = None
     client_id: uuid.UUID | None = None
+    tariff_name: str | None = None
 
     def __post_init__(self) -> None:
         if not self.source_id.strip():
@@ -308,24 +336,28 @@ def _fact_key(fact: FinancialFact | WalletFact) -> str:
     return fact.source_reference or fact.source_id
 
 
+def confirmed_finance_facts(
+    financial_facts: typing.Iterable[FinancialFact] | None,
+    wallet_facts: typing.Iterable[WalletFact] | None,
+    filters: FinanceFilters,
+) -> typing.Iterator[FinancialFact | WalletFact]:
+    seen: set[str] = set()
+    for fact in (*tuple(financial_facts or ()), *tuple(wallet_facts or ())):
+        if not filters.matches(fact) or not is_confirmed_status(fact.status):
+            continue
+        key = _fact_key(fact)
+        if key not in seen:
+            seen.add(key)
+            yield fact
+
+
 def aggregate_finance_facts(
     financial_facts: typing.Iterable[FinancialFact] | None,
     wallet_facts: typing.Iterable[WalletFact] | None,
     filters: FinanceFilters,
 ) -> FinanceTotals:
     totals = FinanceTotals()
-    seen: set[str] = set()
-    facts: list[FinancialFact | WalletFact] = [
-        *tuple(financial_facts or ()),
-        *tuple(wallet_facts or ()),
-    ]
-    for fact in facts:
-        if not filters.matches(fact) or not is_confirmed_status(fact.status):
-            continue
-        key = _fact_key(fact)
-        if key in seen:
-            continue
-        seen.add(key)
+    for fact in confirmed_finance_facts(financial_facts, wallet_facts, filters):
         if isinstance(fact, FinancialFact):
             if fact.fact_type is FinanceFactType.PAYMENT:
                 totals = dataclasses.replace(
@@ -361,18 +393,7 @@ def aggregate_payment_methods(
     amounts: dict[str, int] = {}
     counts: dict[str, int] = {}
     refunds: dict[str, int] = {}
-    seen: set[str] = set()
-    facts: tuple[FinancialFact | WalletFact, ...] = (
-        *tuple(financial_facts or ()),
-        *tuple(wallet_facts or ()),
-    )
-    for fact in facts:
-        if not filters.matches(fact) or not is_confirmed_status(fact.status):
-            continue
-        key = _fact_key(fact)
-        if key in seen:
-            continue
-        seen.add(key)
+    for fact in confirmed_finance_facts(financial_facts, wallet_facts, filters):
         method = fact.payment_method_key
         if not method:
             continue
