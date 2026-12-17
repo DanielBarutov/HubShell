@@ -1,9 +1,11 @@
+import dataclasses
 import datetime
 import os
 import uuid
+from functools import partial
 
 import pytest
-from sqlalchemy import delete
+from sqlalchemy import delete, insert
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from gameclub_backend.modules.auth.domain import Principal, SubjectType
@@ -22,6 +24,11 @@ from gameclub_backend.modules.clients.infrastructure.postgres import (
     BalanceOperationModel,
     ClientModel,
     PostgresClientRepository,
+)
+from gameclub_backend.modules.eventing_v2.domain import V2Event, V2EventType
+from gameclub_backend.modules.eventing_v2.infrastructure.reconciliation_postgres import (
+    V2ConfirmedClientFactModel,
+    read_confirmed_minute_sessions,
 )
 
 START = datetime.datetime(2026, 12, 17, 21, tzinfo=datetime.UTC)
@@ -119,7 +126,7 @@ async def test_history_pages_filtered_legacy_minutes_and_checks_permissions(
 @pytest.mark.integration
 @pytest.mark.postgres
 async def test_postgres_history_keeps_top_up_visible_after_25_v2_debits() -> None:
-    """Проверяет свёртку подтверждённых минут и отдельное пополнение в PostgreSQL."""
+    """Проверяет свёртку старых и новых минут, не скрывая списание без подтверждённой связи."""
     dsn = os.getenv("GAMECLUB_TEST_POSTGRES_DSN")
     if not dsn:
         pytest.skip("Set GAMECLUB_TEST_POSTGRES_DSN for client history")
@@ -151,7 +158,29 @@ async def test_postgres_history_keeps_top_up_visible_after_25_v2_debits() -> Non
         for offset in range(1, 26):
             receipt = uuid.uuid4()
             debit = operation(-100, f"v2-per-minute-debit:{receipt}", offset)
+            if offset == 1:
+                debit = dataclasses.replace(
+                    debit, id=uuid.uuid5(receipt, "v2-per-minute-balance-operation")
+                )
             client, _ = await repository.apply_balance_operation(client, debit)
+            if offset == 1:
+                event = V2Event.create(
+                    operation_id=receipt,
+                    event_type=V2EventType.PER_MINUTE_DEBIT,
+                    producer_id="workstation:history",
+                    client_id=client.id,
+                    session_id=session_id,
+                    device_id="history",
+                    sequence=1,
+                    occurred_at=debit.created_at,
+                    payload={"amount_cents": 100},
+                )
+                async with engine.begin() as connection:
+                    await connection.execute(
+                        insert(V2ConfirmedClientFactModel),
+                        V2ConfirmedClientFactModel.values_from_event(event, debit.created_at),
+                    )
+                continue
             await repository.confirm_bonus_earning(
                 BonusEarningCommand(
                     receipt_id=receipt,
@@ -165,22 +194,47 @@ async def test_postgres_history_keeps_top_up_visible_after_25_v2_debits() -> Non
                 ),
                 debit.created_at,
             )
+        unknown = uuid.uuid4()
+        orphan = dataclasses.replace(
+            operation(-99, f"v2-per-minute-debit:{unknown}", 26),
+            id=uuid.uuid5(unknown, "v2-per-minute-balance-operation"),
+        )
+        await repository.apply_balance_operation(client, orphan)
+        read_minutes = partial(read_confirmed_minute_sessions, lambda: engine)
         entries, cursor = await service.read_history(
-            OPERATOR, client.id, START, END, None, None, None, 2
+            OPERATOR,
+            client.id,
+            START,
+            END,
+            None,
+            None,
+            None,
+            3,
+            read_minute_sessions=read_minutes,
         )
         assert cursor is None
         assert [(row.kind, row.amount_cents, row.operation_count) for row in entries] == [
+            (HistoryKind.DEBIT, -99, 1),
             (HistoryKind.MINUTES, -2_500, 25),
             (HistoryKind.TOP_UP, 20_000, 1),
         ]
         details, _ = await service.read_history(
-            OPERATOR, client.id, START, END, HistoryKind.MINUTES, session_id, None, 50
+            OPERATOR,
+            client.id,
+            START,
+            END,
+            HistoryKind.MINUTES,
+            session_id,
+            None,
+            50,
+            read_minute_sessions=read_minutes,
         )
         assert len(details) == 25
-        assert sum(item.amount_cents for item in details) == entries[0].amount_cents
+        assert sum(item.amount_cents for item in details) == entries[1].amount_cents
     finally:
         async with engine.begin() as connection:
             for model in (
+                V2ConfirmedClientFactModel,
                 BonusReceiptModel,
                 BonusEarningModel,
                 BonusDebitModel,
