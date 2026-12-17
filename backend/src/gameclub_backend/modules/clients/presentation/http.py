@@ -1,10 +1,11 @@
 import dataclasses
+import datetime
 import logging
 import typing
 import uuid
 
 from fastapi import APIRouter, Depends, Header, Query, status
-from pydantic import BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field
 
 from gameclub_backend.application.errors import ApplicationError, ErrorCode
 from gameclub_backend.modules.auth.domain import Principal
@@ -12,6 +13,15 @@ from gameclub_backend.modules.client_groups.application.service import ClientGro
 from gameclub_backend.modules.client_groups.domain import ClientGroup
 from gameclub_backend.modules.clients.application.bonus import BonusOperation
 from gameclub_backend.modules.clients.application.guests import GuestService
+from gameclub_backend.modules.clients.application.history import (
+    HistoryEntry,
+    HistoryKind,
+    HistoryPosition,
+    MinuteSessionHistory,
+    PackageHistory,
+    ProductSaleHistory,
+    SessionHistory,
+)
 from gameclub_backend.modules.clients.application.service import ClientService
 from gameclub_backend.modules.clients.bonus import BonusPolicy, BonusWallet
 from gameclub_backend.modules.clients.domain import BalanceOperation, Client, Guest
@@ -236,9 +246,63 @@ class BalanceOperationResponse(BaseModel):
         )
 
 
+class HistoryEntryResponse(BaseModel):
+    id: uuid.UUID
+    occurred_at: datetime.datetime
+    kind: HistoryKind
+    amount_cents: int | None
+    session_id: uuid.UUID | None
+    operation_count: int
+    reason: str | None
+    actor_id: str | None
+    payment_parts: list[PaymentPartResponse]
+    session_started_at: datetime.datetime | None
+    session_ended_at: datetime.datetime | None
+    session_status: str | None
+    workstation_id: uuid.UUID | None
+    tariff_id: uuid.UUID | None
+    product_name: str | None
+    quantity: int | None
+    duration_minutes: int | None
+    bonus_amount_cents: int | None
+
+    @classmethod
+    def from_domain(cls, entry: HistoryEntry) -> "HistoryEntryResponse":
+        return cls(
+            id=entry.id,
+            occurred_at=entry.occurred_at,
+            kind=entry.kind,
+            amount_cents=entry.amount_cents,
+            session_id=entry.session_id,
+            operation_count=entry.operation_count,
+            reason=entry.reason,
+            actor_id=entry.actor_id,
+            payment_parts=[PaymentPartResponse.from_domain(part) for part in entry.payment_parts],
+            session_started_at=entry.session_started_at,
+            session_ended_at=entry.session_ended_at,
+            session_status=entry.session_status,
+            workstation_id=entry.workstation_id,
+            tariff_id=entry.tariff_id,
+            product_name=entry.product_name,
+            quantity=entry.quantity,
+            duration_minutes=entry.duration_minutes,
+            bonus_amount_cents=entry.bonus_amount_cents,
+        )
+
+
+class ClientHistoryResponse(BaseModel):
+    items: list[HistoryEntryResponse]
+    next_cursor: HistoryPosition | None
+
+
 def create_router(
     service: ClientService,
     v2_deposit_credits: V2DepositCreditService | None = None,
+    *,
+    read_sessions: SessionHistory | None = None,
+    read_product_sales: ProductSaleHistory | None = None,
+    read_packages: PackageHistory | None = None,
+    read_minute_sessions: MinuteSessionHistory | None = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/api/v1/clients", tags=["clients"])
 
@@ -307,6 +371,44 @@ def create_router(
         del principal
         operations = await service.list_operations(client_id, limit)
         return [BalanceOperationResponse.from_domain(operation) for operation in operations]
+
+    @router.get("/{client_id}/history", response_model=ClientHistoryResponse)
+    async def read_history(
+        client_id: uuid.UUID,
+        principal: Operator,
+        start_at: AwareDatetime,
+        end_at: AwareDatetime,
+        kind: HistoryKind | None = None,
+        session_id: uuid.UUID | None = None,
+        before_at: AwareDatetime | None = None,
+        before_id: uuid.UUID | None = None,
+        limit: int = Query(default=50, ge=1, le=100),
+    ) -> ClientHistoryResponse:
+        if (before_at is None) != (before_id is None):
+            raise ApplicationError(ErrorCode.INVALID_ARGUMENT, "Both cursor fields are required")
+        before = (
+            HistoryPosition(before_at, before_id)
+            if before_at is not None and before_id is not None
+            else None
+        )
+        entries, cursor = await service.read_history(
+            principal,
+            client_id,
+            start_at,
+            end_at,
+            kind,
+            session_id,
+            before,
+            limit,
+            read_sessions=read_sessions,
+            read_product_sales=read_product_sales,
+            read_packages=read_packages,
+            read_minute_sessions=read_minute_sessions,
+        )
+        return ClientHistoryResponse(
+            items=[HistoryEntryResponse.from_domain(entry) for entry in entries],
+            next_cursor=cursor,
+        )
 
     @router.post("/{client_id}/top-up", response_model=TopUpResponse)
     async def top_up(

@@ -154,6 +154,16 @@ class InMemoryClientRepository:
         operations.sort(key=lambda item: item.created_at, reverse=True)
         return operations[:limit]
 
+    async def read_balance_history(
+        self, client_id: uuid.UUID, start_at: datetime.datetime, end_at: datetime.datetime
+    ) -> list[tuple[BalanceOperation, str | None]]:
+        return [
+            (operation, debit.source_key if debit and debit.client_id == client_id else None)
+            for operation in self._operations.values()
+            if operation.client_id == client_id and start_at <= operation.created_at < end_at
+            for debit in (self._bonus_debits.get(operation.id),)
+        ]
+
     async def apply_balance_operation(
         self,
         client: Client,
