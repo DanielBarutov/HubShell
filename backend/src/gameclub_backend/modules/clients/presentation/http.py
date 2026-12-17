@@ -17,6 +17,7 @@ from gameclub_backend.modules.clients.application.history import (
     HistoryEntry,
     HistoryKind,
     HistoryPosition,
+    SessionHistory,
 )
 from gameclub_backend.modules.clients.application.service import ClientService
 from gameclub_backend.modules.clients.bonus import BonusPolicy, BonusWallet
@@ -246,12 +247,17 @@ class HistoryEntryResponse(BaseModel):
     id: uuid.UUID
     occurred_at: datetime.datetime
     kind: HistoryKind
-    amount_cents: int
+    amount_cents: int | None
     session_id: uuid.UUID | None
     operation_count: int
     reason: str | None
     actor_id: str | None
     payment_parts: list[PaymentPartResponse]
+    session_started_at: datetime.datetime | None
+    session_ended_at: datetime.datetime | None
+    session_status: str | None
+    workstation_id: uuid.UUID | None
+    tariff_id: uuid.UUID | None
 
     @classmethod
     def from_domain(cls, entry: HistoryEntry) -> "HistoryEntryResponse":
@@ -265,6 +271,11 @@ class HistoryEntryResponse(BaseModel):
             reason=entry.reason,
             actor_id=entry.actor_id,
             payment_parts=[PaymentPartResponse.from_domain(part) for part in entry.payment_parts],
+            session_started_at=entry.session_started_at,
+            session_ended_at=entry.session_ended_at,
+            session_status=entry.session_status,
+            workstation_id=entry.workstation_id,
+            tariff_id=entry.tariff_id,
         )
 
 
@@ -276,6 +287,8 @@ class ClientHistoryResponse(BaseModel):
 def create_router(
     service: ClientService,
     v2_deposit_credits: V2DepositCreditService | None = None,
+    *,
+    read_sessions: SessionHistory | None = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/api/v1/clients", tags=["clients"])
 
@@ -365,7 +378,7 @@ def create_router(
             else None
         )
         entries, cursor = await service.read_history(
-            principal, client_id, start_at, end_at, kind, session_id, before, limit
+            principal, client_id, start_at, end_at, kind, session_id, before, limit, read_sessions
         )
         return ClientHistoryResponse(
             items=[HistoryEntryResponse.from_domain(entry) for entry in entries],
