@@ -18,6 +18,12 @@ from gameclub_backend.modules.clients.application.bonus import (
     BonusOperation,
 )
 from gameclub_backend.modules.clients.application.bonus_reporting import BonusReport
+from gameclub_backend.modules.clients.application.history import (
+    HistoryEntry,
+    HistoryKind,
+    HistoryPosition,
+    build_balance_history,
+)
 from gameclub_backend.modules.clients.application.ports import ClientRepository, Clock
 from gameclub_backend.modules.clients.bonus import (
     BonusOperationKind,
@@ -372,6 +378,40 @@ class ClientService:
         await self.get(client_id)
         bounded_limit = max(1, min(limit, 100))
         return await self._repository.list_operations(client_id, bounded_limit)
+
+    async def read_history(
+        self,
+        principal: Principal,
+        client_id: uuid.UUID,
+        start_at: datetime.datetime,
+        end_at: datetime.datetime,
+        kind: HistoryKind | None,
+        session_id: uuid.UUID | None,
+        before: HistoryPosition | None,
+        limit: int,
+    ) -> tuple[list[HistoryEntry], HistoryPosition | None]:
+        if principal.subject_type != SubjectType.OPERATOR or not principal.can("clients.manage"):
+            raise ApplicationError(
+                ErrorCode.PERMISSION_DENIED, "Client history requires clients.manage"
+            )
+        if (
+            start_at.utcoffset() is None
+            or end_at.utcoffset() is None
+            or not datetime.timedelta(0) < end_at - start_at <= datetime.timedelta(days=31)
+            or not 1 <= limit <= 100
+            or (session_id is not None and kind not in (None, HistoryKind.MINUTES))
+            or (
+                before is not None
+                and (
+                    before.occurred_at.utcoffset() is None
+                    or not start_at <= before.occurred_at < end_at
+                )
+            )
+        ):
+            raise ApplicationError(ErrorCode.INVALID_ARGUMENT, "Invalid client history filters")
+        await self.get(client_id)
+        operations = await self._repository.read_balance_history(client_id, start_at, end_at)
+        return build_balance_history(operations, kind, session_id, before, limit)
 
     async def top_up(
         self,

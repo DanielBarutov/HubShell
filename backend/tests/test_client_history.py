@@ -1,0 +1,155 @@
+import datetime
+import os
+import uuid
+
+import pytest
+from sqlalchemy import delete
+from sqlalchemy.ext.asyncio import create_async_engine
+
+from gameclub_backend.modules.auth.domain import Principal, SubjectType
+from gameclub_backend.modules.clients.application.bonus import BonusEarningCommand
+from gameclub_backend.modules.clients.application.history import HistoryKind
+from gameclub_backend.modules.clients.application.service import ClientService, UtcClock
+from gameclub_backend.modules.clients.bonus import BonusPolicy, BonusSource
+from gameclub_backend.modules.clients.domain import BalanceOperation, BalanceOperationType
+from gameclub_backend.modules.clients.infrastructure.bonus_postgres import (
+    BonusDebitModel,
+    BonusEarningModel,
+    BonusReceiptModel,
+    BonusSessionModel,
+)
+from gameclub_backend.modules.clients.infrastructure.postgres import (
+    BalanceOperationModel,
+    ClientModel,
+    PostgresClientRepository,
+)
+
+START = datetime.datetime(2026, 12, 17, 21, tzinfo=datetime.UTC)
+END = START + datetime.timedelta(days=1)
+OPERATOR = Principal("operator", SubjectType.OPERATOR, frozenset(), frozenset({"clients.manage"}))
+
+
+@pytest.mark.api
+async def test_history_pages_filtered_legacy_minutes_and_checks_permissions(
+    api_context, monkeypatch
+) -> None:
+    """Проверяет границы суток, порядок при равном времени, раскрытие и права оператора."""
+    app = api_context.application
+    clients = app.state.clients
+    client = await clients.create("HistoryFox")
+    session_id = uuid.uuid4()
+    monkeypatch.setattr(UtcClock, "now", lambda self: START)
+    await clients.top_up(client.id, 20_000, 0, "Пополнение", "operator", "history-top-up")
+    await clients.debit(client.id, 200, "Минута", "operator", f"session-meter:{session_id}:1")
+    await clients.debit(client.id, 100, "Списание без связи", "operator", "history-loose-debit")
+    monkeypatch.setattr(UtcClock, "now", lambda self: END)
+    await clients.debit(
+        client.id, 900, "Следующие сутки", "operator", f"session-meter:{session_id}:2"
+    )
+    path = f"/api/v1/clients/{client.id}/history"
+    params = {"start_at": START.isoformat(), "end_at": END.isoformat(), "limit": 1}
+    first = await api_context.client.get(path, params=params, headers=api_context.headers)
+    assert first.status_code == 200
+    cursor = first.json()["next_cursor"]
+    second = await api_context.client.get(
+        path,
+        params={**params, "before_at": cursor["occurred_at"], "before_id": cursor["id"]},
+        headers=api_context.headers,
+    )
+    assert second.status_code == 200
+    assert first.json()["items"][0]["id"] > second.json()["items"][0]["id"]
+
+    details = await api_context.client.get(
+        path, params={**params, "session_id": str(session_id)}, headers=api_context.headers
+    )
+    assert details.status_code == 200
+    assert [item["amount_cents"] for item in details.json()["items"]] == [-200]
+    assert details.json()["next_cursor"] is None
+
+    invalid = await api_context.client.get(
+        path, params={**params, "before_id": cursor["id"]}, headers=api_context.headers
+    )
+    assert invalid.status_code == 400
+    token, _ = app.state.jwt_service.issue_access_token(
+        Principal("viewer", SubjectType.OPERATOR, frozenset(), frozenset({"analytics.read"}))
+    )
+    denied = await api_context.client.get(
+        path, params=params, headers={"Authorization": f"Bearer {token}"}
+    )
+    assert denied.status_code == 403
+
+
+@pytest.mark.integration
+@pytest.mark.postgres
+async def test_postgres_history_keeps_top_up_visible_after_25_v2_debits() -> None:
+    """Проверяет свёртку подтверждённых минут и отдельное пополнение в PostgreSQL."""
+    dsn = os.getenv("GAMECLUB_TEST_POSTGRES_DSN")
+    if not dsn:
+        pytest.skip("Set GAMECLUB_TEST_POSTGRES_DSN for client history")
+    engine = create_async_engine(dsn)
+    repository = PostgresClientRepository(lambda: engine)
+    service = ClientService(repository)
+    client = await service.create(f"History{uuid.uuid4().hex}")
+    session_id = uuid.uuid4()
+
+    def operation(amount: int, key: str, offset: int) -> BalanceOperation:
+        return BalanceOperation(
+            id=uuid.uuid4(),
+            client_id=client.id,
+            amount_cents=amount,
+            bonus_amount=0,
+            reason="History fixture",
+            actor_id="operator",
+            idempotency_key=key,
+            created_at=START + datetime.timedelta(minutes=offset),
+            operation_type=BalanceOperationType.TOP_UP
+            if amount > 0
+            else BalanceOperationType.DEBIT,
+        )
+
+    try:
+        client, _ = await repository.apply_balance_operation(
+            client, operation(20_000, f"top-up:{client.id}", 0)
+        )
+        for offset in range(1, 26):
+            receipt = uuid.uuid4()
+            debit = operation(-100, f"v2-per-minute-debit:{receipt}", offset)
+            client, _ = await repository.apply_balance_operation(client, debit)
+            await repository.confirm_bonus_earning(
+                BonusEarningCommand(
+                    receipt_id=receipt,
+                    client_id=client.id,
+                    source_key=f"minutes:{session_id}",
+                    source=BonusSource.GAME,
+                    policy=BonusPolicy(enabled=False),
+                    debit_operation_ids=(debit.id,),
+                    session_id=session_id,
+                    actor_id="operator",
+                ),
+                debit.created_at,
+            )
+        entries, cursor = await service.read_history(
+            OPERATOR, client.id, START, END, None, None, None, 2
+        )
+        assert cursor is None
+        assert [(row.kind, row.amount_cents, row.operation_count) for row in entries] == [
+            (HistoryKind.MINUTES, -2_500, 25),
+            (HistoryKind.TOP_UP, 20_000, 1),
+        ]
+        details, _ = await service.read_history(
+            OPERATOR, client.id, START, END, HistoryKind.MINUTES, session_id, None, 50
+        )
+        assert len(details) == 25
+        assert sum(item.amount_cents for item in details) == entries[0].amount_cents
+    finally:
+        async with engine.begin() as connection:
+            for model in (
+                BonusReceiptModel,
+                BonusEarningModel,
+                BonusDebitModel,
+                BonusSessionModel,
+                BalanceOperationModel,
+            ):
+                await connection.execute(delete(model).where(model.client_id == client.id))
+            await connection.execute(delete(ClientModel).where(ClientModel.id == client.id))
+        await engine.dispose()
