@@ -1,0 +1,54 @@
+name: Ошибка
+description: Сообщить о сбое и описать, как его воспроизвести.
+title: "fix: "
+labels: [bug, needs-triage]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Заголовок: `fix: 500 при оплате картой в Safari`.
+        Один issue — одна ветка и один PR. В форме укажите симптомы и проверенные факты; гипотезы оставьте в комментариях.
+  - type: textarea
+    id: summary
+    attributes:
+      label: Что произошло
+      description: Опишите сбой в 1–2 предложениях.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Шаги воспроизведения
+      placeholder: |
+        1. Открыть…
+        2. Нажать…
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Ожидаемый результат
+      description: Как должно работать?
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Фактический результат и логи
+      description: Опишите результат. Если есть, приложите текст ошибки, стек вызовов, скриншот, видео или ссылку на трассу. Уберите токены и персональные данные.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Ветка / коммит / релиз
+      placeholder: Если версия неизвестна, так и укажите.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: ОС / браузер / устройство
+      placeholder: Windows 11 / Chrome / игровой ПК
+    validations:
+      required: true
