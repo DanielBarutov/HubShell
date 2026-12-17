@@ -95,8 +95,21 @@ async def test_windows_restrictions_need_a_current_device_report(api_context) ->
     assert version != created["windows_restrictions_version"]
 
     mac = "00:11:22:33:44:55"
-    pc = await app.state.workstations.register(
-        "restricted-pc", "Restricted PC", "restrictions", mac_address=mac
+    pc = (
+        (
+            await client.post(
+                "/api/v1/workstations",
+                headers=headers,
+                json={
+                    "device_id": "restricted-pc",
+                    "name": "Restricted PC",
+                    "group_id": "restrictions",
+                    "mac_address": mac,
+                },
+            )
+        )
+        .raise_for_status()
+        .json()
     )
     server = grpc.aio.server()
     rpc.add_DeviceControlServiceServicer_to_server(
@@ -109,7 +122,7 @@ async def test_windows_restrictions_need_a_current_device_report(api_context) ->
         workstations = (
             (await client.get("/api/v1/workstations", headers=headers)).raise_for_status().json()
         )
-        row = next(item for item in workstations if item["id"] == str(pc.id))
+        row = next(item for item in workstations if item["id"] == pc["id"])
         return row["windows_restrictions_applied_version"], row[
             "windows_restrictions_failed_version"
         ]

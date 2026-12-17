@@ -25,6 +25,7 @@ import { ApiError, GameClubApi } from "../../api";
 import type {
   BackendAnalyticsDrillDown,
   BackendAnalyticsFinanceResponse,
+  FinanceJournalMetric,
   BackendAnalyticsOverview,
   BackendAnalyticsV2Dashboard,
   BackendAuditEvent,
@@ -52,6 +53,7 @@ import {
   AnalyticsComparison,
   AnalyticsReportContent,
 } from "./AnalyticsReports";
+import { FinanceJournal } from "./FinanceJournal";
 import type { Client, Workstation } from "../../types";
 
 type DashboardProps = {
@@ -66,7 +68,7 @@ type DashboardProps = {
   auditEvents: BackendAuditEvent[];
   liveMode: boolean;
   revenueCents: number | null;
-  revenueChargeCount: number;
+  revenueChargeCount: number | null;
   group: string;
   setGroup: (group: string) => void;
   zoneOptions: string[];
@@ -507,6 +509,8 @@ export function AnalyticsView({
     null,
   );
   const [drillDownLoading, setDrillDownLoading] = useState(false);
+  const [financeJournal, setFinanceJournal] =
+    useState<{ metric: FinanceJournalMetric; title: string } | null>(null);
   const [analyticsFilters, setAnalyticsFilters] =
     useState<AnalyticsFilterValues>({});
   const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
@@ -1290,6 +1294,25 @@ export function AnalyticsView({
             onClient={openClient}
             paymentMethods={paymentMethods}
             onOpenDrillDown={() => void openDrillDown()}
+            onOpenFinanceJournal={(metric, title) => {
+              setFinanceJournal({ metric, title });
+              setActiveAnalyticsTab("finance");
+            }}
+            financeJournal={finance && financeJournal && (
+              <FinanceJournal
+                key={`${financeJournal.metric}:${JSON.stringify(finance.period)}`}
+                api={api}
+                period={finance.period}
+                {...financeJournal}
+                money={money}
+                onClose={() => setFinanceJournal(null)}
+                labels={{
+                  workstations: new Map(workstations.map((place) => [place.id, place.name])),
+                  tariffs: new Map(tariffs.map((tariff) => [tariff.id, tariff.name])),
+                  paymentMethods: new Map(paymentMethods.map((method) => [method.key, method.name])),
+                }}
+              />
+            )}
             occupancyScope={occupancyScope}
             setOccupancyScope={setOccupancyScope}
             occupancyMeasure={occupancyMeasure}
@@ -1391,7 +1414,13 @@ export function Dashboard({
                 : `${(revenueCents / 100).toLocaleString("ru-RU")} ₽`
               : "0 ₽"
           }
-          delta={liveMode ? `${revenueChargeCount} операций` : "0 операций"}
+          delta={
+            !liveMode
+              ? "0 операций"
+              : revenueChargeCount === null
+                ? "Данные недоступны"
+                : `${revenueChargeCount} операций`
+          }
           positive={!liveMode && revenueCents === null}
           icon={<Banknote size={18} />}
           accent="green"

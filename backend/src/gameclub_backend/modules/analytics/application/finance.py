@@ -15,18 +15,31 @@ from gameclub_backend.modules.analytics.finance import (
     FinanceFactsSnapshot,
     FinanceFilters,
     FinanceFlow,
+    FinanceMetric,
     FinanceReport,
     FinanceTotals,
+    FinancialFact,
     MetricComparison,
     MetricResult,
     PeriodComparison,
+    WalletFact,
     aggregate_daily_finance_facts,
     aggregate_finance_facts,
     aggregate_payment_methods,
     build_period_comparison,
     compare_metric,
+    confirmed_finance_facts,
 )
+from gameclub_backend.modules.auth.domain import Principal
 from gameclub_backend.modules.clients.application.bonus_reporting import BonusReport
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class FinanceJournalPage:
+    items: list[tuple[FinancialFact | WalletFact, int]]
+    total_cents: int | None
+    total_count: int
+    refunds_available: bool
 
 
 class FinanceAnalyticsService:
@@ -45,6 +58,48 @@ class FinanceAnalyticsService:
                 ErrorCode.DEPENDENCY_UNAVAILABLE, "Bonus reporting is not configured"
             )
         return await self._bonuses.read_bonus_report(period.start_at, period.end_at)
+
+    async def journal(
+        self,
+        principal: Principal,
+        filters: FinanceFilters,
+        metric: FinanceMetric,
+        *,
+        offset: int,
+        limit: int,
+    ) -> FinanceJournalPage:
+        if not principal.can("analytics.drill_down"):
+            raise ApplicationError(ErrorCode.PERMISSION_DENIED, "analytics.drill_down required")
+
+        snapshot = await self._repository.snapshot(filters)
+        available = {
+            FinanceMetric.REVENUE: (
+                snapshot.financial_facts is not None or snapshot.wallet_facts is not None
+            ),
+            FinanceMetric.PAYMENTS: snapshot.financial_facts is not None,
+            FinanceMetric.TOP_UPS: snapshot.wallet_facts is not None,
+            FinanceMetric.DEBITS: snapshot.wallet_facts is not None,
+            FinanceMetric.REFUNDS: snapshot.refunds_available
+            and snapshot.financial_facts is not None,
+        }[metric]
+        if not available:
+            return FinanceJournalPage([], None, 0, snapshot.refunds_available)
+
+        # shortcut: paginate in memory; move totals and pages to SQL for large periods.
+        items = [
+            (fact, contribution)
+            for fact in confirmed_finance_facts(
+                snapshot.financial_facts, snapshot.wallet_facts, filters
+            )
+            if (contribution := metric.contribution(fact)) is not None
+        ]
+        items.sort(key=lambda item: (item[0].occurred_at, item[0].source_id), reverse=True)
+        return FinanceJournalPage(
+            items[offset : offset + limit],
+            sum(amount for _, amount in items),
+            len(items),
+            snapshot.refunds_available,
+        )
 
     async def finance(
         self,
