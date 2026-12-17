@@ -5,6 +5,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 
 from gameclub_backend.modules.clients.domain import BalanceOperation, BalanceOperationType
+from gameclub_backend.modules.entitlements.domain import Entitlement
 from gameclub_backend.modules.payment_methods.domain import PaymentPart
 from gameclub_backend.modules.sales.domain import ProductSale
 from gameclub_backend.modules.sessions.domain import Session, SessionStatus
@@ -15,6 +16,9 @@ SessionHistory = Callable[
 ProductSaleHistory = Callable[
     [uuid.UUID, datetime.datetime, datetime.datetime], Awaitable[list[ProductSale]]
 ]
+PackageHistory = Callable[
+    [uuid.UUID, datetime.datetime, datetime.datetime], Awaitable[list[Entitlement]]
+]
 
 
 class HistoryKind(enum.StrEnum):
@@ -23,6 +27,7 @@ class HistoryKind(enum.StrEnum):
     MINUTES = "minutes"
     SESSION = "session"
     PRODUCT_SALE = "product_sale"
+    PACKAGE_PURCHASE = "package_purchase"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -49,6 +54,8 @@ class HistoryEntry:
     tariff_id: uuid.UUID | None = None
     product_name: str | None = None
     quantity: int | None = None
+    duration_minutes: int | None = None
+    bonus_amount_cents: int | None = None
 
     @property
     def position(self) -> HistoryPosition:
@@ -59,7 +66,7 @@ def build_balance_history(
     operations: list[tuple[BalanceOperation, str | None]],
     kind: HistoryKind | None,
     session_id: uuid.UUID | None,
-    product_debits: dict[str, int],
+    purchase_debits: dict[str, int],
 ) -> list[HistoryEntry]:
     # shortcut: fold one client's bounded 31-day period in memory; move grouping to SQL
     # if measured ledger volume makes these reads slow.
@@ -68,7 +75,7 @@ def build_balance_history(
     for operation, source_key in operations:
         if (
             operation.operation_type is BalanceOperationType.DEBIT
-            and product_debits.get(operation.idempotency_key) == -operation.amount_cents
+            and purchase_debits.get(operation.idempotency_key) == -operation.amount_cents
         ):
             continue
         linked_session = _metered_session(operation, source_key)
@@ -160,6 +167,35 @@ def describe_session(session: Session, start_at: datetime.datetime) -> HistoryEn
         workstation_id=session.workstation_id,
         tariff_id=session.tariff_id,
     )
+
+
+def describe_package_purchases(
+    packages: list[Entitlement],
+) -> tuple[list[HistoryEntry], dict[str, int]]:
+    entries: list[HistoryEntry] = []
+    debits: dict[str, int] = {}
+    for package in packages:
+        for index, part in enumerate(package.payment_parts):
+            if part.method == "balance":
+                key = f"entitlement-purchase:{package.idempotency_key}:{index}"
+                debits[key] = part.amount_cents
+        entries.append(
+            HistoryEntry(
+                id=package.id,
+                occurred_at=package.purchased_at,
+                kind=HistoryKind.PACKAGE_PURCHASE,
+                amount_cents=-(package.price_cents - package.bonus_amount_cents),
+                session_id=package.bonus_session_id,
+                operation_count=1,
+                reason=package.purchase_reason,
+                actor_id=package.purchase_actor_id,
+                payment_parts=package.payment_parts,
+                tariff_id=package.tariff_id,
+                duration_minutes=package.duration_minutes,
+                bonus_amount_cents=package.bonus_amount_cents,
+            )
+        )
+    return entries, debits
 
 
 def page_history(

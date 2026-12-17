@@ -22,9 +22,11 @@ from gameclub_backend.modules.clients.application.history import (
     HistoryEntry,
     HistoryKind,
     HistoryPosition,
+    PackageHistory,
     ProductSaleHistory,
     SessionHistory,
     build_balance_history,
+    describe_package_purchases,
     describe_product_sales,
     describe_session,
     page_history,
@@ -396,6 +398,7 @@ class ClientService:
         limit: int,
         read_sessions: SessionHistory | None = None,
         read_product_sales: ProductSaleHistory | None = None,
+        read_packages: PackageHistory | None = None,
     ) -> tuple[list[HistoryEntry], HistoryPosition | None]:
         if principal.subject_type != SubjectType.OPERATOR or not principal.can("clients.manage"):
             raise ApplicationError(
@@ -418,20 +421,31 @@ class ClientService:
             raise ApplicationError(ErrorCode.INVALID_ARGUMENT, "Invalid client history filters")
         await self.get(client_id)
         entries = []
-        product_debits: dict[str, int] = {}
+        purchase_debits: dict[str, int] = {}
         if (
             read_product_sales is not None
             and session_id is None
             and kind in (None, HistoryKind.DEBIT, HistoryKind.PRODUCT_SALE)
         ):
-            sales, product_debits = describe_product_sales(
+            sales, purchase_debits = describe_product_sales(
                 await read_product_sales(client_id, start_at, end_at)
             )
             if kind != HistoryKind.DEBIT:
                 entries.extend(sales)
-        if kind not in (HistoryKind.SESSION, HistoryKind.PRODUCT_SALE):
+        if (
+            read_packages is not None
+            and session_id is None
+            and kind in (None, HistoryKind.DEBIT, HistoryKind.PACKAGE_PURCHASE)
+        ):
+            packages, package_debits = describe_package_purchases(
+                await read_packages(client_id, start_at, end_at)
+            )
+            purchase_debits.update(package_debits)
+            if kind != HistoryKind.DEBIT:
+                entries.extend(packages)
+        if kind in (None, HistoryKind.TOP_UP, HistoryKind.MINUTES, HistoryKind.DEBIT):
             operations = await self._repository.read_balance_history(client_id, start_at, end_at)
-            entries.extend(build_balance_history(operations, kind, session_id, product_debits))
+            entries.extend(build_balance_history(operations, kind, session_id, purchase_debits))
         if read_sessions is not None and session_id is None and kind in (None, HistoryKind.SESSION):
             entries.extend(
                 describe_session(session, start_at)
