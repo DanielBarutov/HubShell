@@ -6,10 +6,14 @@ from collections.abc import Awaitable, Callable
 
 from gameclub_backend.modules.clients.domain import BalanceOperation, BalanceOperationType
 from gameclub_backend.modules.payment_methods.domain import PaymentPart
+from gameclub_backend.modules.sales.domain import ProductSale
 from gameclub_backend.modules.sessions.domain import Session, SessionStatus
 
 SessionHistory = Callable[
     [uuid.UUID, datetime.datetime, datetime.datetime], Awaitable[list[Session]]
+]
+ProductSaleHistory = Callable[
+    [uuid.UUID, datetime.datetime, datetime.datetime], Awaitable[list[ProductSale]]
 ]
 
 
@@ -18,6 +22,7 @@ class HistoryKind(enum.StrEnum):
     DEBIT = "debit"
     MINUTES = "minutes"
     SESSION = "session"
+    PRODUCT_SALE = "product_sale"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -42,6 +47,8 @@ class HistoryEntry:
     session_status: SessionStatus | None = None
     workstation_id: uuid.UUID | None = None
     tariff_id: uuid.UUID | None = None
+    product_name: str | None = None
+    quantity: int | None = None
 
     @property
     def position(self) -> HistoryPosition:
@@ -52,12 +59,18 @@ def build_balance_history(
     operations: list[tuple[BalanceOperation, str | None]],
     kind: HistoryKind | None,
     session_id: uuid.UUID | None,
+    product_debits: dict[str, int],
 ) -> list[HistoryEntry]:
     # shortcut: fold one client's bounded 31-day period in memory; move grouping to SQL
     # if measured ledger volume makes these reads slow.
     entries: list[HistoryEntry] = []
     minutes: dict[uuid.UUID, HistoryEntry] = {}
     for operation, source_key in operations:
+        if (
+            operation.operation_type is BalanceOperationType.DEBIT
+            and product_debits.get(operation.idempotency_key) == -operation.amount_cents
+        ):
+            continue
         linked_session = _metered_session(operation, source_key)
         item_kind = HistoryKind.MINUTES if linked_session else HistoryKind(operation.operation_type)
         if kind is not None and kind != item_kind:
@@ -96,6 +109,39 @@ def build_balance_history(
 
     entries.extend(minutes.values())
     return entries
+
+
+def describe_product_sales(
+    sales: list[ProductSale],
+) -> tuple[list[HistoryEntry], dict[str, int]]:
+    entries: list[HistoryEntry] = []
+    debits: dict[str, int] = {}
+    for sale in sales:
+        if sale.completed_at is None:
+            continue
+        parts = sale.payment_parts
+        if not parts and sale.total_price_cents > 0:
+            parts = (PaymentPart(sale.payment_method.value, sale.total_price_cents),)
+        for index, part in enumerate(parts):
+            if part.method == "balance":
+                # The Sales settlement uses this key for the matching wallet debit.
+                debits[f"product-sale-balance:{sale.idempotency_key}:{index}"] = part.amount_cents
+        entries.append(
+            HistoryEntry(
+                id=sale.id,
+                occurred_at=sale.completed_at,
+                kind=HistoryKind.PRODUCT_SALE,
+                amount_cents=-sale.total_price_cents,
+                session_id=sale.bonus_session_id,
+                operation_count=1,
+                reason=None,
+                actor_id=sale.sold_by,
+                payment_parts=parts,
+                product_name=sale.product_name,
+                quantity=sale.quantity,
+            )
+        )
+    return entries, debits
 
 
 def describe_session(session: Session, start_at: datetime.datetime) -> HistoryEntry:

@@ -17,6 +17,7 @@ from gameclub_backend.modules.clients.application.history import (
     HistoryEntry,
     HistoryKind,
     HistoryPosition,
+    ProductSaleHistory,
     SessionHistory,
 )
 from gameclub_backend.modules.clients.application.service import ClientService
@@ -258,6 +259,8 @@ class HistoryEntryResponse(BaseModel):
     session_status: str | None
     workstation_id: uuid.UUID | None
     tariff_id: uuid.UUID | None
+    product_name: str | None
+    quantity: int | None
 
     @classmethod
     def from_domain(cls, entry: HistoryEntry) -> "HistoryEntryResponse":
@@ -276,6 +279,8 @@ class HistoryEntryResponse(BaseModel):
             session_status=entry.session_status,
             workstation_id=entry.workstation_id,
             tariff_id=entry.tariff_id,
+            product_name=entry.product_name,
+            quantity=entry.quantity,
         )
 
 
@@ -289,6 +294,7 @@ def create_router(
     v2_deposit_credits: V2DepositCreditService | None = None,
     *,
     read_sessions: SessionHistory | None = None,
+    read_product_sales: ProductSaleHistory | None = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/api/v1/clients", tags=["clients"])
 
@@ -378,7 +384,16 @@ def create_router(
             else None
         )
         entries, cursor = await service.read_history(
-            principal, client_id, start_at, end_at, kind, session_id, before, limit, read_sessions
+            principal,
+            client_id,
+            start_at,
+            end_at,
+            kind,
+            session_id,
+            before,
+            limit,
+            read_sessions=read_sessions,
+            read_product_sales=read_product_sales,
         )
         return ClientHistoryResponse(
             items=[HistoryEntryResponse.from_domain(entry) for entry in entries],
