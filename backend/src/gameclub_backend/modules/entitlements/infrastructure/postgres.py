@@ -276,6 +276,20 @@ class PostgresEntitlementRepository:
             )
             return [model.to_domain() for model in result]
 
+    async def read_settled_client_purchases(
+        self, client_id: uuid.UUID, start_at: datetime.datetime, end_at: datetime.datetime
+    ) -> list[Entitlement]:
+        async with open_session(self._engine_provider) as session:
+            rows = await session.scalars(
+                select(EntitlementModel).where(
+                    EntitlementModel.client_id == client_id,
+                    EntitlementModel.settlement_status == EntitlementSettlementStatus.SETTLED.value,
+                    EntitlementModel.purchased_at >= start_at,
+                    EntitlementModel.purchased_at < end_at,
+                )
+            )
+            return [row.to_domain() for row in rows]
+
     async def get_active_for_client(self, client_id: uuid.UUID) -> Entitlement | None:
         async with open_session(self._engine_provider) as session:
             model = await session.scalar(

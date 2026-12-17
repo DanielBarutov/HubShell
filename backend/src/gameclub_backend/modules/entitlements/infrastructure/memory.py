@@ -26,6 +26,17 @@ class InMemoryEntitlementRepository:
             key=lambda item: item.queue_position,
         )
 
+    async def read_settled_client_purchases(
+        self, client_id: uuid.UUID, start_at: datetime.datetime, end_at: datetime.datetime
+    ) -> list[Entitlement]:
+        return [
+            item
+            for item in self._items.values()
+            if item.client_id == client_id
+            and item.settlement_status is EntitlementSettlementStatus.SETTLED
+            and start_at <= item.purchased_at < end_at
+        ]
+
     async def get_active_for_client(self, client_id: uuid.UUID) -> Entitlement | None:
         return next(
             (
