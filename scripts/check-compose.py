@@ -75,6 +75,18 @@ def main() -> None:
         for key in ("command", "depends_on", "healthcheck", "restart"):
             local_value = service.get(key)
             deploy_value = deployed.get(key)
+            if (name, key) == ("postgres", "command"):
+                assert local_value == [
+                    "postgres",
+                    "-c",
+                    "shared_preload_libraries=pg_stat_statements",
+                ]
+                assert deploy_value is None
+                continue
+            if (name, key) == ("redis", "command"):
+                assert local_value == ["redis-server", "--appendonly", "yes"]
+                assert deploy_value == [*local_value, "--appendfsync", "always"]
+                continue
             if (name, key) == ("backend-http", "command"):
                 local_value, deploy_value = local_value.copy(), deploy_value.copy()
                 for stack, command in ((local, local_value), (config, deploy_value)):
