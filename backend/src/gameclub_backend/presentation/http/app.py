@@ -367,7 +367,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     application.include_router(create_v2_server_events_router())
     application.include_router(create_workstation_groups_router(services.workstation_groups))
-    application.include_router(create_clients_router(services.clients, services.v2_deposit_credits))
+    application.include_router(
+        create_clients_router(
+            services.clients,
+            services.v2_deposit_credits,
+            read_sessions=services.sessions.read_client_session_history,
+        )
+    )
     application.include_router(create_bonus_program_router(services.clients))
     application.include_router(create_client_groups_router(services.client_groups))
     application.include_router(create_notification_rules_router(services.notifications))

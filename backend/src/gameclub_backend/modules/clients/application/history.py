@@ -2,15 +2,22 @@ import dataclasses
 import datetime
 import enum
 import uuid
+from collections.abc import Awaitable, Callable
 
 from gameclub_backend.modules.clients.domain import BalanceOperation, BalanceOperationType
 from gameclub_backend.modules.payment_methods.domain import PaymentPart
+from gameclub_backend.modules.sessions.domain import Session, SessionStatus
+
+SessionHistory = Callable[
+    [uuid.UUID, datetime.datetime, datetime.datetime], Awaitable[list[Session]]
+]
 
 
 class HistoryKind(enum.StrEnum):
     TOP_UP = "top_up"
     DEBIT = "debit"
     MINUTES = "minutes"
+    SESSION = "session"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -24,12 +31,17 @@ class HistoryEntry:
     id: uuid.UUID
     occurred_at: datetime.datetime
     kind: HistoryKind
-    amount_cents: int
+    amount_cents: int | None
     session_id: uuid.UUID | None
     operation_count: int
     reason: str | None
     actor_id: str | None
     payment_parts: tuple[PaymentPart, ...] = ()
+    session_started_at: datetime.datetime | None = None
+    session_ended_at: datetime.datetime | None = None
+    session_status: SessionStatus | None = None
+    workstation_id: uuid.UUID | None = None
+    tariff_id: uuid.UUID | None = None
 
     @property
     def position(self) -> HistoryPosition:
@@ -40,9 +52,7 @@ def build_balance_history(
     operations: list[tuple[BalanceOperation, str | None]],
     kind: HistoryKind | None,
     session_id: uuid.UUID | None,
-    before: HistoryPosition | None,
-    limit: int,
-) -> tuple[list[HistoryEntry], HistoryPosition | None]:
+) -> list[HistoryEntry]:
     # shortcut: fold one client's bounded 31-day period in memory; move grouping to SQL
     # if measured ledger volume makes these reads slow.
     entries: list[HistoryEntry] = []
@@ -78,13 +88,37 @@ def build_balance_history(
         minutes[linked_session] = dataclasses.replace(
             first,
             operation_count=1 + (previous.operation_count if previous else 0),
-            amount_cents=operation.amount_cents + (previous.amount_cents if previous else 0),
+            amount_cents=operation.amount_cents + ((previous.amount_cents or 0) if previous else 0),
             reason=None,
             actor_id=None,
             payment_parts=(),
         )
 
     entries.extend(minutes.values())
+    return entries
+
+
+def describe_session(session: Session, start_at: datetime.datetime) -> HistoryEntry:
+    return HistoryEntry(
+        id=session.id,
+        occurred_at=max(start_at, session.started_at),
+        kind=HistoryKind.SESSION,
+        amount_cents=None,
+        session_id=session.id,
+        operation_count=0,
+        reason=None,
+        actor_id=session.created_by,
+        session_started_at=session.started_at,
+        session_ended_at=session.ended_at,
+        session_status=session.status,
+        workstation_id=session.workstation_id,
+        tariff_id=session.tariff_id,
+    )
+
+
+def page_history(
+    entries: list[HistoryEntry], before: HistoryPosition | None, limit: int
+) -> tuple[list[HistoryEntry], HistoryPosition | None]:
     if before is not None:
         entries = [
             item

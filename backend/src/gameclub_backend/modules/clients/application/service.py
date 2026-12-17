@@ -22,7 +22,10 @@ from gameclub_backend.modules.clients.application.history import (
     HistoryEntry,
     HistoryKind,
     HistoryPosition,
+    SessionHistory,
     build_balance_history,
+    describe_session,
+    page_history,
 )
 from gameclub_backend.modules.clients.application.ports import ClientRepository, Clock
 from gameclub_backend.modules.clients.bonus import (
@@ -389,6 +392,7 @@ class ClientService:
         session_id: uuid.UUID | None,
         before: HistoryPosition | None,
         limit: int,
+        read_sessions: SessionHistory | None = None,
     ) -> tuple[list[HistoryEntry], HistoryPosition | None]:
         if principal.subject_type != SubjectType.OPERATOR or not principal.can("clients.manage"):
             raise ApplicationError(
@@ -410,8 +414,16 @@ class ClientService:
         ):
             raise ApplicationError(ErrorCode.INVALID_ARGUMENT, "Invalid client history filters")
         await self.get(client_id)
-        operations = await self._repository.read_balance_history(client_id, start_at, end_at)
-        return build_balance_history(operations, kind, session_id, before, limit)
+        entries = []
+        if kind != HistoryKind.SESSION:
+            operations = await self._repository.read_balance_history(client_id, start_at, end_at)
+            entries = build_balance_history(operations, kind, session_id)
+        if read_sessions is not None and session_id is None and kind in (None, HistoryKind.SESSION):
+            entries.extend(
+                describe_session(session, start_at)
+                for session in await read_sessions(client_id, start_at, end_at)
+            )
+        return page_history(entries, before, limit)
 
     async def top_up(
         self,
