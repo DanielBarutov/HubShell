@@ -51,6 +51,11 @@ class SessionRepository(typing.Protocol):
     async def list_for_client(self, client_id: uuid.UUID, limit: int) -> builtins.list[Session]:
         """Return recent sessions belonging to one client."""
 
+    async def read_client_session_history(
+        self, client_id: uuid.UUID, start_at: datetime.datetime, end_at: datetime.datetime
+    ) -> builtins.list[Session]:
+        """Return non-cancelled sessions that overlap the requested period."""
+
     async def list_completed_visits(
         self, client_id: uuid.UUID, before: VisitPosition | None, limit: int
     ) -> builtins.list[CompletedVisit]:

@@ -37,6 +37,11 @@ class EntitlementRepository(typing.Protocol):
     async def list_for_client(self, client_id: uuid.UUID) -> list[Entitlement]:
         """Return the ordered entitlement queue for a client."""
 
+    async def read_settled_client_purchases(
+        self, client_id: uuid.UUID, start_at: datetime.datetime, end_at: datetime.datetime
+    ) -> list[Entitlement]:
+        """Return settled purchases by their recorded purchase time."""
+
     async def get_active_for_client(self, client_id: uuid.UUID) -> Entitlement | None:
         """Return the one active entitlement for a client, if any."""
 
