@@ -16,6 +16,9 @@ import type {
   BackendClient,
   BackendGuest,
   BackendBalanceOperation,
+  ClientHistoryCursor,
+  ClientHistoryKind,
+  ClientHistoryPage,
   BackendPaymentPart,
   BackendV2Deposit,
   BackendEntitlement,
@@ -482,6 +485,27 @@ export class GameClubApi {
   async listClientOperations(clientId: string, limit = 20): Promise<BackendBalanceOperation[]> {
     const params = new URLSearchParams({ limit: String(limit) });
     return this.request<BackendBalanceOperation[]>(`/clients/${clientId}/balance-operations?${params}`);
+  }
+
+  async listClientHistory(
+    clientId: string,
+    filters: {
+      startAt: string;
+      endAt: string;
+      kind?: ClientHistoryKind;
+      sessionId?: string;
+      before?: ClientHistoryCursor;
+    },
+    signal?: AbortSignal,
+  ): Promise<ClientHistoryPage> {
+    const query = new URLSearchParams({ start_at: filters.startAt, end_at: filters.endAt });
+    if (filters.kind) query.set("kind", filters.kind);
+    if (filters.sessionId) query.set("session_id", filters.sessionId);
+    if (filters.before) {
+      query.set("before_at", filters.before.occurred_at);
+      query.set("before_id", filters.before.id);
+    }
+    return this.request<ClientHistoryPage>(`/clients/${encodeURIComponent(clientId)}/history?${query}`, { signal });
   }
 
   async listAuditEvents(limit = 8): Promise<BackendAuditEvent[]> {
