@@ -127,7 +127,7 @@ services:
 
   redis:
     image: redis:7-alpine
-    command: ["redis-server", "--appendonly", "yes"]
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "always"]
     volumes:
       - gameclub-redis-data:/data
     healthcheck:
@@ -304,6 +304,12 @@ services:
         ipv4_address: 172.30.251.3
     environment:
       <<: *backend-environment
+      GAMECLUB_BOT_OCCUPANCY_TOKENS:
+      GAMECLUB_BOT_AUTH_TOKENS:
+      GAMECLUB_BOT_AUTH_JWT_SECRET:
+      GAMECLUB_BOT_MAX_STAFF_TOKEN:
+      GAMECLUB_BOT_MAX_STAFF_CHAT_ID:
+      GAMECLUB_BOT_MAX_STAFF_USER_IDS:
       GAMECLUB_CLIENT_RELEASE_ROOT: /var/lib/hubshell/client-releases
       GAMECLUB_CLIENT_RELEASE_PUBLIC_KEY: /var/lib/hubshell/client-releases/trusted-public-key.pem
       GAMECLUB_V2_SNAPSHOT_SIGNING_KEY_ID: ${GAMECLUB_V2_SNAPSHOT_SIGNING_KEY_ID:?Set GAMECLUB_V2_SNAPSHOT_SIGNING_KEY_ID}

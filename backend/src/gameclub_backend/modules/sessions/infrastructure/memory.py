@@ -4,6 +4,7 @@ import asyncio
 import builtins
 import uuid
 
+from gameclub_backend.modules.sessions.application.ports import CompletedVisit, VisitPosition
 from gameclub_backend.modules.sessions.domain import Session, SessionStatus
 
 
@@ -64,6 +65,22 @@ class InMemorySessionRepository:
         return sorted(
             (item for item in self._items.values() if item.client_id == client_id),
             key=lambda item: item.started_at,
+            reverse=True,
+        )[:limit]
+
+    async def list_completed_visits(
+        self, client_id: uuid.UUID, before: VisitPosition | None, limit: int
+    ) -> builtins.list[CompletedVisit]:
+        return sorted(
+            (
+                CompletedVisit(item.id, item.started_at, item.ended_at)
+                for item in self._items.values()
+                if item.client_id == client_id
+                and item.status is SessionStatus.COMPLETED
+                and item.ended_at is not None
+                and (before is None or (item.started_at, item.id) < before)
+            ),
+            key=lambda item: (item.started_at, item.id),
             reverse=True,
         )[:limit]
 

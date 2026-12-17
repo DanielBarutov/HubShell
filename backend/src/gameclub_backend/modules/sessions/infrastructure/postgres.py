@@ -6,7 +6,7 @@ import datetime
 import typing
 import uuid
 
-from sqlalchemy import JSON, Boolean, DateTime, Integer, String, delete, func, select, text
+from sqlalchemy import JSON, Boolean, DateTime, Integer, String, delete, func, select, text, tuple_
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -18,7 +18,11 @@ from gameclub_backend.infrastructure.database import (
     begin_session,
     open_session,
 )
-from gameclub_backend.modules.sessions.application.ports import ClientReleaseAdmission
+from gameclub_backend.modules.sessions.application.ports import (
+    ClientReleaseAdmission,
+    CompletedVisit,
+    VisitPosition,
+)
 from gameclub_backend.modules.sessions.application.service import SessionService
 from gameclub_backend.modules.sessions.application.v2_transfer import (
     V2TransferCheckpoint,
@@ -274,6 +278,22 @@ class PostgresSessionRepository:
                 .limit(max(1, min(limit, 100)))
             )
             return [model.to_domain() for model in result]
+
+    async def list_completed_visits(
+        self, client_id: uuid.UUID, before: VisitPosition | None, limit: int
+    ) -> builtins.list[CompletedVisit]:
+        query = select(SessionModel.id, SessionModel.started_at, SessionModel.ended_at).where(
+            SessionModel.client_id == client_id,
+            SessionModel.status == SessionStatus.COMPLETED.value,
+            SessionModel.ended_at.is_not(None),
+        )
+        if before is not None:
+            query = query.where(tuple_(SessionModel.started_at, SessionModel.id) < before)
+        async with open_session(self._engine_provider) as session:
+            result = await session.execute(
+                query.order_by(SessionModel.started_at.desc(), SessionModel.id.desc()).limit(limit)
+            )
+            return [CompletedVisit(visit_id, start, end) for visit_id, start, end in result]
 
     async def save(self, session: Session) -> Session:
         async with open_session(self._engine_provider) as db_session:

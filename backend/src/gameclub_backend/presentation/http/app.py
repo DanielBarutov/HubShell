@@ -16,6 +16,7 @@ from gameclub_backend.application.errors import ApplicationError, ErrorCode
 from gameclub_backend.application.health import check_readiness
 from gameclub_backend.bootstrap import ApplicationServices, build_application_services
 from gameclub_backend.config import Settings, get_settings
+from gameclub_backend.infrastructure.rate_limit import FixedWindowRateLimit
 from gameclub_backend.infrastructure.resources import InfrastructureResources, create_resources
 from gameclub_backend.jobs.reports import generate_analytics_report
 from gameclub_backend.logging_setup import configure_logging
@@ -31,8 +32,9 @@ from gameclub_backend.modules.analytics.presentation.read_v2_http import (
 from gameclub_backend.modules.analytics.presentation.reports_http import (
     create_reports_router,
 )
+from gameclub_backend.modules.auth.infrastructure.bot_jwt import BotAccessTokens
+from gameclub_backend.modules.auth.infrastructure.bot_refresh_redis import BotRefreshTokens
 from gameclub_backend.modules.auth.infrastructure.jwt import JwtTokenService
-from gameclub_backend.modules.auth.infrastructure.login_rate_limit import LoginRateLimit
 from gameclub_backend.modules.auth.infrastructure.refresh_memory import (
     InMemoryRefreshTokenRepository,
 )
@@ -40,6 +42,14 @@ from gameclub_backend.modules.auth.infrastructure.refresh_redis import RedisRefr
 from gameclub_backend.modules.billing.presentation.http import (
     create_router as create_billing_router,
 )
+from gameclub_backend.modules.bot_api.account import AccountReader
+from gameclub_backend.modules.bot_api.account_http import create_account_router
+from gameclub_backend.modules.bot_api.auth_http import BotCredentials
+from gameclub_backend.modules.bot_api.auth_http import create_auth_router as create_bot_auth_router
+from gameclub_backend.modules.bot_api.booking_http import create_booking_router
+from gameclub_backend.modules.bot_api.http import create_router as create_bot_router
+from gameclub_backend.modules.bot_api.night_staff_http import create_staff_router
+from gameclub_backend.modules.bot_api.occupancy import OccupancyReader
 from gameclub_backend.modules.cash_shifts.presentation.http import (
     create_router as create_cash_shifts_router,
 )
@@ -246,9 +256,93 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.state.session_transfers = services.session_transfers
     application.state.audit_repository = services.audit_repository
     application.state.refresh_tokens = refresh_tokens
-    application.state.login_rate_limit = LoginRateLimit(resources.redis)
+    application.state.login_rate_limit = FixedWindowRateLimit(
+        resources.redis, prefix="gameclub:auth:operator-login", limit=10, window_seconds=900
+    )
 
+    application.include_router(
+        create_bot_router(
+            OccupancyReader(
+                services.workstations.list_occupancy_places,
+                services.sessions.list_occupied_workstations,
+                services.reservations.list_protected_workstations,
+                services.xbox.pending_relay_workstations,
+                services.transfer_reservations.list_reserved_targets
+                if services.transfer_reservations is not None
+                else None,
+            ),
+            current_settings,
+            FixedWindowRateLimit(
+                resources.redis, prefix="gameclub:bot:occupancy", limit=60, window_seconds=60
+            )
+            if resources.redis is not None or current_settings.environment == "dev"
+            else None,
+        )
+    )
+    bot_access = BotAccessTokens(current_settings) if current_settings.bot_auth_tokens else None
+    bot_credentials = BotCredentials(current_settings)
+    bot_redis = (
+        resources.redis
+        if current_settings.environment == "dev" or current_settings.postgres_dsn
+        else None
+    )
+    application.include_router(
+        create_bot_auth_router(
+            bot_credentials,
+            resources.redis,
+            services.clients.verify_account_password,
+            services.clients.account_password_enabled,
+            bot_access.issue if bot_access else None,
+            BotRefreshTokens(bot_redis) if bot_redis is not None else None,
+        )
+    )
+    application.include_router(
+        create_account_router(
+            bot_credentials,
+            bot_access.validate if bot_access else None,
+            AccountReader(
+                services.clients.read_enabled_account_balance,
+                services.clients.account_password_enabled,
+                services.sessions.list_completed_visits,
+                services.billing.read_charge_amounts,
+            ),
+            FixedWindowRateLimit(
+                bot_redis, prefix="gameclub:bot:account", limit=60, window_seconds=60
+            )
+            if bot_redis is not None
+            else None,
+        )
+    )
     application.include_router(auth_router)
+    application.include_router(
+        create_booking_router(
+            bot_credentials,
+            bot_access.validate if bot_access else None,
+            services.bot_bookings if bot_redis is not None else None,
+            FixedWindowRateLimit(
+                bot_redis, prefix="gameclub:bot:booking:read", limit=60, window_seconds=60
+            ),
+            FixedWindowRateLimit(
+                bot_redis, prefix="gameclub:bot:booking:write", limit=20, window_seconds=60
+            ),
+            services.night_requests if bot_redis is not None else None,
+            guest_read_limit=FixedWindowRateLimit(
+                bot_redis, prefix="gameclub:bot:booking:guest:read", limit=30, window_seconds=60
+            ),
+            guest_write_limit=FixedWindowRateLimit(
+                bot_redis, prefix="gameclub:bot:booking:guest:write", limit=10, window_seconds=60
+            ),
+        )
+    )
+    application.include_router(
+        create_staff_router(
+            current_settings,
+            services.night_requests,
+            bot_redis,
+            bot_credentials,
+            services.bot_bookings,
+        )
+    )
     application.include_router(create_audit_router(services.audit_repository))
     application.include_router(
         create_workstations_router(

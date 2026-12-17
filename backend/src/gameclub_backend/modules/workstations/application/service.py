@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import dataclasses
 import datetime
 import typing
@@ -8,7 +10,9 @@ from gameclub_backend.application.errors import ApplicationError, ErrorCode
 from gameclub_backend.domain.equipment import EquipmentType
 from gameclub_backend.modules.auth.domain import Principal, SubjectType
 from gameclub_backend.modules.workstations.application.ports import (
+    BookingPc,
     Clock,
+    OccupancyPlace,
     RelayControl,
     WorkstationGroupRepository,
     WorkstationRepository,
@@ -20,6 +24,7 @@ from gameclub_backend.modules.workstations.domain import (
     Workstation,
     WorkstationSessionMode,
     WorkstationStatus,
+    effective_workstation_group_id,
     normalize_mac_address,
 )
 from gameclub_backend.modules.workstations.domain_relay import RelaySettings
@@ -337,6 +342,47 @@ class WorkstationService:
         if self._cache is not None:
             await self._cache.set(workstations, self._cache_ttl_seconds)
         return workstations
+
+    async def list_occupancy_places(self, now: datetime.datetime) -> list[OccupancyPlace]:
+        """Read current equipment and display names without using the operator snapshot cache."""
+        groups = (
+            {group.id: group.name for group in await self._groups.list()} if self._groups else {}
+        )
+        places = []
+        for workstation in await self._repository.list():
+            if workstation.archived_at is not None:
+                continue
+            group_id = effective_workstation_group_id(workstation.group_id)
+            status = workstation.status_at(now, self._stale_after, self._offline_after).status
+            places.append(
+                OccupancyPlace(
+                    id=workstation.id,
+                    name=workstation.name,
+                    zone=groups.get(group_id, "VIP-зона" if group_id == "vip" else "Обычный зал"),
+                    equipment_type=workstation.equipment_type,
+                    operational=status is WorkstationStatus.ONLINE,
+                )
+            )
+        return places
+
+    async def booking_pcs(
+        self, now: datetime.datetime, workstation_id: uuid.UUID | None = None
+    ) -> list[BookingPc]:
+        """Read current bookable PCs, bypassing the operator cache."""
+        rows = (
+            await self._repository.list()
+            if workstation_id is None
+            else [await self._repository.get(workstation_id)]
+        )
+        return [
+            BookingPc(row.id, row.name, effective_workstation_group_id(row.group_id))
+            for row in rows
+            if row is not None
+            and row.archived_at is None
+            and row.equipment_type is EquipmentType.PC
+            and row.status_at(now, self._stale_after, self._offline_after).status
+            is WorkstationStatus.ONLINE
+        ]
 
     async def _invalidate_cache(self) -> None:
         if self._cache is not None:
