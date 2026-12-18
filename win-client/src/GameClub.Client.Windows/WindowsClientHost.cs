@@ -129,7 +129,8 @@ public sealed class WindowsClientHost : IClientHost
             v2MinuteRunner: new V2MinuteLedgerRunner(v2Ledger),
             v2SignatureVerifier: v2Verifier,
             v2GuestSession: backend,
-            sessionStartBlocker: () => _restrictions.EntryBlock);
+            sessionStartBlocker: () => _restrictions.EntryBlock,
+            prepareMaintenanceDesktop: () => !ViewModel!.HasActiveGameSession && _restrictions.PrepareMaintenanceDesktop());
         _accessWasLocked = ViewModel.IsAccessLocked;
         ViewModel.PropertyChanged += OnAccessChanged;
         if (v2ServerEventsEndpoint is not null)

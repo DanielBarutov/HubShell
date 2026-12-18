@@ -159,6 +159,13 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
         });
     }
 
+    internal bool PrepareMaintenanceDesktop() => Run(() =>
+    {
+        _state ??= Load();
+        if (_desired?.CleanChromeProfile == true || _state.Target?.CleanChromeProfile == true)
+            SetProfile("maintenance");
+    }, clearErrors: false);
+
     internal bool SaveLayout()
     {
         try
@@ -306,14 +313,17 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
         _state = state;
     }
 
-    private bool Run(Action action)
+    private bool Run(Action action, bool clearErrors = true)
     {
         try
         {
             action();
-            _failed = null;
-            _failedLocally = false;
-            _lastError = null;
+            if (clearErrors)
+            {
+                _failed = null;
+                _failedLocally = false;
+                _lastError = null;
+            }
             return true;
         }
         catch (Exception error) when (IsWindowsError(error))
