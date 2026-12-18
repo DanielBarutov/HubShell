@@ -111,6 +111,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
     private string? _portalSessionIdempotencyKey;
     private CancellationTokenSource? _sessionNotificationLifetime;
     private readonly Func<string?>? _sessionStartBlocker;
+    private readonly Func<bool>? _prepareMaintenanceDesktop;
     private bool _sessionEntryInProgress;
     public bool IsSessionEntryInProgress => _sessionEntryInProgress;
     private bool _windowsLiftVisible;
@@ -135,10 +136,12 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         IV2GuestSessionGateway? v2GuestSession = null,
         IV2ClientPortalGateway? v2ClientPortal = null,
         IV2SessionTransferGateway? v2TransferGateway = null,
-        Func<string?>? sessionStartBlocker = null)
+        Func<string?>? sessionStartBlocker = null,
+        Func<bool>? prepareMaintenanceDesktop = null)
     {
         _session = session;
         _sessionStartBlocker = sessionStartBlocker;
+        _prepareMaintenanceDesktop = prepareMaintenanceDesktop;
         _accessCredentials = accessCredentials;
         _accessGate = new AccessGateCoordinator(_accessCredentials);
         _clientPortal = session.ClientPortal;
@@ -2004,7 +2007,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
     public bool TryEnterMaintenance()
     {
         if (_isV2TransferPending || _sessionEntryInProgress) return false;
-        var entered = _accessGate.TryEnterMaintenance(ManagerPassword);
+        var entered = _accessGate.TryEnterMaintenance(ManagerPassword, prepareDesktop: _prepareMaintenanceDesktop);
         if (entered)
         {
             ManagerPassword = string.Empty;
