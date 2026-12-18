@@ -24,14 +24,15 @@ internal sealed class StartupClientUpdate
     internal static async Task<string> RunWithStartupRetriesAsync(
         Func<CancellationToken, Task<string>> check,
         Func<TimeSpan, CancellationToken, Task> delay,
-        CancellationToken token)
+        CancellationToken token, bool manual = false)
     {
         // The console user can be ready before the network is ready after boot.
-        await delay(TimeSpan.FromSeconds(10), token);
+        if (!manual)
+            await delay(TimeSpan.FromSeconds(10), token);
         for (var attempt = 1; ; attempt++)
         {
             var result = await check(token);
-            if (result != "unavailable" || attempt == 3)
+            if (attempt == 3 || (result != UpdatePreflight.ServerUnavailable && (manual || result != "unavailable")))
                 return result;
 
             await delay(TimeSpan.FromSeconds(5), token);
@@ -71,7 +72,7 @@ internal sealed class StartupClientUpdate
                 (bytes, total) => progress?.Invoke("download", manifest.ReleaseId, bytes, total),
                 () => progress?.Invoke("verify", manifest.ReleaseId, 0, 0));
             progress?.Invoke("ready", manifest.ReleaseId, 0, 0);
-            if (!await canReplace(download.Token))
+            if (!await canReplace(token))
                 return "deferred";
         }
         catch (Exception error) when (!token.IsCancellationRequested &&

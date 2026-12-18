@@ -13,6 +13,10 @@ public sealed class ClientUpdatePackageTests
     [InlineData("updated", 2, "updated")]
     [InlineData("unavailable", 3, "unavailable")]
     [InlineData("deferred", 1, "deferred")]
+    [InlineData(UpdatePreflight.ServerUnavailable, 3, UpdatePreflight.ServerUnavailable)]
+    [InlineData(UpdatePreflight.LedgerUnreadable, 1, UpdatePreflight.LedgerUnreadable)]
+    [InlineData(UpdatePreflight.CheckpointUnconfirmed, 1, UpdatePreflight.CheckpointUnconfirmed)]
+    [InlineData(UpdatePreflight.ServerRejected, 1, UpdatePreflight.ServerRejected)]
     [InlineData("rolled_back", 1, "rolled_back")]
     [InlineData("current", 1, "current")]
     public async Task StartupWaitsForNetworkAndRetriesOnlyUnavailable(
@@ -38,6 +42,28 @@ public sealed class ClientUpdatePackageTests
         Assert.Equal(expectedAttempts, attempts);
         Assert.Equal(TimeSpan.FromSeconds(10), delays[0]);
         Assert.All(delays.Skip(1), delay => Assert.Equal(TimeSpan.FromSeconds(5), delay));
+    }
+
+    [Theory]
+    [InlineData(UpdatePreflight.ServerUnavailable, 1, "updated")]
+    [InlineData("unavailable", 0, "unavailable")]
+    [InlineData(UpdatePreflight.LedgerUnreadable, 0, UpdatePreflight.LedgerUnreadable)]
+    public async Task ManualUpdateRetriesOnlyTemporaryConfirmationFailure(
+        string firstResult, int expectedDelays, string expectedResult)
+    {
+        // Ручное обновление повторяет временный отказ сверки после восстановления связи.
+        var delays = new List<TimeSpan>();
+        var result = await StartupClientUpdate.RunWithStartupRetriesAsync(
+            _ => Task.FromResult(delays.Count == 0 ? firstResult : "updated"),
+            (delay, _) =>
+            {
+                delays.Add(delay);
+                return Task.CompletedTask;
+            }, CancellationToken.None, manual: true);
+
+        Assert.Equal(expectedResult, result);
+        Assert.Equal(expectedDelays, delays.Count);
+        Assert.All(delays, delay => Assert.Equal(TimeSpan.FromSeconds(5), delay));
     }
 
     [Theory]

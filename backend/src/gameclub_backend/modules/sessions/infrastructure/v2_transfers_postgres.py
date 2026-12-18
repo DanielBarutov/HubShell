@@ -50,6 +50,29 @@ class PostgresV2TransferReservations:
                 )
             )
 
+    async def latest_committed_source_checkpoint(
+        self, session_id: uuid.UUID, source_workstation_id: uuid.UUID
+    ) -> V2TransferCheckpoint | None:
+        # shortcut: add a partial history index if this fallback starts scanning a large table.
+        async with open_session(self._engine_provider) as db:
+            row = (
+                await db.execute(
+                    select(
+                        V2TransferReservationModel.source_sequence,
+                        V2TransferReservationModel.source_payload_hash,
+                    )
+                    .where(
+                        V2TransferReservationModel.session_id == session_id,
+                        V2TransferReservationModel.source_workstation_id == source_workstation_id,
+                        V2TransferReservationModel.status == V2TransferStatus.COMMITTED,
+                        V2TransferReservationModel.source_sequence.is_not(None),
+                    )
+                    .order_by(V2TransferReservationModel.source_sequence.desc())
+                    .limit(1)
+                )
+            ).one_or_none()
+            return V2TransferCheckpoint(*row) if row is not None else None
+
     async def expire_due(self) -> int:
         async with self._admission.policy_change(), open_session(self._engine_provider) as db:
             now = await db.scalar(select(func.clock_timestamp()))
