@@ -402,9 +402,8 @@ public sealed class WindowsClientHost : IClientHost
                 {
                     "current" => "Установлена актуальная версия.",
                     "updated" => "Обновление установлено.",
-                    "deferred" => "Установка отложена. Проверьте сессию и синхронизацию с сервером.",
                     "rolled_back" => "Восстановлена предыдущая версия.",
-                    _ => "Выпуск недоступен. Повторите проверку позже.",
+                    _ => UpdatePreflight.Message(request.Result) ?? "Выпуск недоступен. Повторите проверку позже.",
                 });
                 try { ViewModel.ApplyDeploymentBlock(!_releaseAllowed || _updateStateFault || _updateState.Read()?.Blocked == true); }
                 catch (Exception error) when (error is IOException or InvalidDataException or JsonException or UnauthorizedAccessException)
@@ -431,8 +430,11 @@ public sealed class WindowsClientHost : IClientHost
             ViewModel.ApplyDeploymentBlock(true);
         if (request.Command == "release" && matches && !journal!.Blocked && !_updateStateFault)
             ViewModel.ApplyDeploymentBlock(!_releaseAllowed);
+        var checkStartupReadiness = request.Command == "manual-ready"
+            || request.Command == "close" && journal?.Startup == true;
         bool active;
         int pending;
+        string? refusal = null;
         V2LocalLedgerStorageSnapshot? snapshot = null;
         try
         {
@@ -446,22 +448,26 @@ public sealed class WindowsClientHost : IClientHost
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {
+            refusal = UpdatePreflight.LedgerUnreadable;
+            if (checkStartupReadiness)
+                ClientLog.Warning("update.preflight", $"deferred reason=ledger_read error={error.GetType().Name}");
             active = true;
             pending = 1;
         }
         var ready = _updateRecoveryCompleted && !_updateStateFault && !active && pending == 0
             && !string.IsNullOrWhiteSpace(_enrollment.DeviceId) && _v2EventsHttpClient is not null;
-        if (request.Command == "manual-ready" || request.Command == "close" && journal?.Startup == true)
+        if (checkStartupReadiness)
         {
-            try
+            if (ready && _manualUpdateTaken && _manualUpdate is not null && ViewModel.IsMaintenanceMode)
             {
-                ready = ready && _manualUpdateTaken && _manualUpdate is not null && ViewModel.IsMaintenanceMode
-                    && await WindowsUpdatePreflight.FactsAreConfirmedAsync(snapshot, token)
-                    && _manualUpdate is not null && ViewModel.IsMaintenanceMode && !ViewModel.HasActiveGameSession;
+                refusal = await WindowsUpdatePreflight.CheckFactsAsync(snapshot, token);
+                ready = refusal is null && _manualUpdate is not null && ViewModel.IsMaintenanceMode
+                    && !ViewModel.HasActiveGameSession;
             }
-            catch (Exception error) when (error is HttpRequestException or JsonException or InvalidOperationException
-                || error is OperationCanceledException && !token.IsCancellationRequested)
+            else
             {
+                ClientLog.Warning("update.preflight",
+                    $"deferred reason=gui_not_ready active={active} pending={pending} ledger_status={snapshot?.Ledger.Status}");
                 ready = false;
             }
         }
@@ -470,7 +476,8 @@ public sealed class WindowsClientHost : IClientHost
         if (closing) ViewModel.AuthorizeUpdateShutdown();
         return new UpdateIpcStatus(_enrollment.DeviceId, _enrollment.InstallationId,
             UpdateIpcProtocol.ReleaseId(typeof(Program).Assembly), active, pending, ready,
-            ViewModel.IsDeploymentBlocked, closing, ready ? null : "gui_not_ready",
+            ViewModel.IsDeploymentBlocked, closing,
+            ready ? null : checkStartupReadiness ? refusal ?? UpdatePreflight.Deferred : "gui_not_ready",
             snapshot?.Ledger.SessionId, snapshot?.Ledger.NextSequence - 1 ?? 0,
             snapshot?.Ledger.PreviousPayloadHash);
     }
