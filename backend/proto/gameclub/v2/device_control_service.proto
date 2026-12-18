@@ -16,6 +16,8 @@ service DeviceControlService {
   rpc DownloadWallpaper(DeviceWallpaperRequest) returns (DeviceWallpaperResponse);
   rpc WatchCommands(DeviceCommandWatchRequest) returns (stream DeviceCommand);
   rpc AcknowledgeCommand(DeviceCommandAcknowledgementRequest) returns (DeviceCommand);
+  rpc RequestMaintenanceLift(DeviceMaintenanceLiftRequest) returns (DeviceMaintenanceLiftResponse);
+  rpc ReportMaintenanceRestore(DeviceMaintenanceRestoreRequest) returns (google.protobuf.Empty);
 }
 
 message DeviceHealthRequest {}
@@ -64,6 +66,8 @@ message DeviceHeartbeatResponse {
   string accent_color = 12;
   // Absent on legacy servers; absence must never release local restrictions.
   WindowsRestrictions windows_restrictions = 13;
+  // Dedicated zone right for the temporary maintenance lift; not part of the versioned settings.
+  bool maintenance_lift_enabled = 14;
 }
 
 message WindowsRestrictions {
@@ -74,6 +78,19 @@ message WindowsRestrictions {
   bool restore_shortcut_layout = 5;
   bool block_chrome_downloads = 6;
   bool clean_chrome_profile = 7;
+}
+
+message DeviceMaintenanceLiftRequest {
+  string device_id = 1;
+}
+
+message DeviceMaintenanceLiftResponse {
+  google.protobuf.Timestamp expires_at = 1;
+}
+
+message DeviceMaintenanceRestoreRequest {
+  string device_id = 1;
+  bool restored = 2;
 }
 
 message WindowsRestrictionsReport {

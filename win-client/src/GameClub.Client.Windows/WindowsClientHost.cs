@@ -30,6 +30,10 @@ public sealed class WindowsClientHost : IClientHost
     private readonly IWorkstationPowerController _powerController;
     private readonly WindowsClientWindowAdapter _windowAdapter;
     private readonly WorkstationWallpaper _wallpaper;
+    private readonly V2GrpcBackendClient _backend;
+    private readonly WindowsRestrictionsCoordinator _restrictions;
+    private bool _liftRequestInProgress;
+    private bool _restoreFailureReported;
     private bool _accessWasLocked;
     private bool _started;
     private bool _updateRecoveryCompleted;
@@ -81,7 +85,9 @@ public sealed class WindowsClientHost : IClientHost
         _enrollment = new V2DeviceEnrollmentTokenProvider(DeploymentSettings.GrpcAddress, environment);
         _powerController = new WindowsWorkstationPowerController();
         _windowAdapter = new WindowsClientWindowAdapter();
-        var backend = new V2GrpcBackendClient(DeploymentSettings.GrpcAddress, _enrollment);
+        var backend = _backend = new V2GrpcBackendClient(DeploymentSettings.GrpcAddress, _enrollment);
+        _restrictions = new WindowsRestrictionsCoordinator(Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HubShell"));
         _wallpaper = new WorkstationWallpaper(
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "HubShell", "wallpaper"),
@@ -122,7 +128,8 @@ public sealed class WindowsClientHost : IClientHost
             v2Ledger: v2Ledger,
             v2MinuteRunner: new V2MinuteLedgerRunner(v2Ledger),
             v2SignatureVerifier: v2Verifier,
-            v2GuestSession: backend);
+            v2GuestSession: backend,
+            sessionStartBlocker: () => _restrictions.EntryBlock);
         _accessWasLocked = ViewModel.IsAccessLocked;
         ViewModel.PropertyChanged += OnAccessChanged;
         if (v2ServerEventsEndpoint is not null)
@@ -150,6 +157,81 @@ public sealed class WindowsClientHost : IClientHost
     private bool _manualUpdateTaken;
 
     public bool CanCheckUpdates => DeploymentSettings.ServerAddress is not null;
+    public bool CanOpenMaintenanceDesktop => _restrictions.CanOpenMaintenanceDesktop;
+
+    public async Task<string> LiftWindowsRestrictionsAsync()
+    {
+        if (_liftRequestInProgress || !ViewModel.IsMaintenanceMode || ViewModel.HasActiveGameSession ||
+            !_restrictions.CanLift || ViewModel.DeviceId is not { Length: > 0 } deviceId)
+            return "Временное снятие ограничений недоступно.";
+        _liftRequestInProgress = true;
+        try
+        {
+            var until = await _backend.RequestMaintenanceLiftAsync(deviceId, ViewModel.LifetimeToken);
+            if (until is null || !ViewModel.IsMaintenanceMode || ViewModel.HasActiveGameSession)
+                return "Сервер не разрешил снять ограничения.";
+            if (!_restrictions.Lift(until.Value))
+                return "Не удалось снять ограничения Windows.";
+            PublishRestrictionsState();
+            return $"Ограничения временно сняты до {until.Value.ToLocalTime():HH:mm}.";
+        }
+        catch (OperationCanceledException) when (ViewModel.LifetimeToken.IsCancellationRequested)
+        {
+            return "Обслуживание завершено.";
+        }
+        catch (Exception error) when (error is DeviceAuthenticationRequiredException or
+            DeviceEnrollmentRejectedException or DeviceEnrollmentDisabledException or DeviceEnrollmentPendingException)
+        {
+            return "Подтвердите привязку ПК к серверу.";
+        }
+        finally { _liftRequestInProgress = false; }
+    }
+
+    public Task<string> SaveDesktopLayoutAsync() => Task.FromResult(
+        ViewModel.IsMaintenanceMode && !ViewModel.HasActiveGameSession && _restrictions.CanSaveLayout
+            ? _restrictions.SaveLayout() ? "Раскладка сохранена." : "Не удалось сохранить раскладку."
+            : "Сохранение раскладки недоступно.");
+
+    private void PublishRestrictionsState(string status = "") => ViewModel.ApplyWindowsRestrictionsState(
+        _restrictions.CanLift, _restrictions.LiftActive, _restrictions.CanSaveLayout, status);
+
+    private async Task RunRestrictionsLoopAsync(CancellationToken token)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+        do
+        {
+            if (!ViewModel.IsSessionEntryInProgress)
+            {
+                var ok = _restrictions.Reconcile(ViewModel.IsMaintenanceMode,
+                    ViewModel.AccessMode == AccessMode.User, ViewModel.HasActiveGameSession,
+                    _wallpaper.ConfirmedDesktopPath);
+                PublishRestrictionsState(ok
+                    ? _restrictions.LiftActive ? "Ограничения временно сняты." : ""
+                    : "Не удалось применить или восстановить ограничения Windows.");
+            }
+            if (ViewModel.DeviceId is { Length: > 0 } deviceId)
+            {
+                try
+                {
+                    if (_restrictions.NeedsRestoreReport &&
+                        await _backend.ReportMaintenanceRestoreAsync(deviceId, true, token))
+                    {
+                        _restrictions.ConfirmRestore();
+                        _restoreFailureReported = false;
+                    }
+                    else if (_restrictions.RestoreFailed && !_restoreFailureReported)
+                    {
+                        _restoreFailureReported = await _backend.ReportMaintenanceRestoreAsync(deviceId, false, token);
+                    }
+                }
+                catch (Exception error) when (error is DeviceAuthenticationRequiredException or
+                    DeviceEnrollmentRejectedException or DeviceEnrollmentDisabledException or DeviceEnrollmentPendingException)
+                {
+                    // Retry once the current device can authenticate.
+                }
+            }
+        } while (await timer.WaitForNextTickAsync(token));
+    }
 
     public async Task<string> CheckUpdatesAsync()
     {
@@ -192,6 +274,7 @@ public sealed class WindowsClientHost : IClientHost
                     lifetime.Shutdown();
             }));
         ViewModel.TrackBackgroundTask(updatePipe.RunAsync(ViewModel.LifetimeToken));
+        ViewModel.TrackBackgroundTask(RunRestrictionsLoopAsync(ViewModel.LifetimeToken));
         await ViewModel.RefreshConnectionAsync();
         ViewModel.TrackBackgroundTask(ViewModel.RunHeartbeatLoopAsync());
         ViewModel.TrackBackgroundTask(ViewModel.RunAccessLockLoopAsync());
@@ -211,6 +294,8 @@ public sealed class WindowsClientHost : IClientHost
 
     private void OnAccessChanged(object? sender, PropertyChangedEventArgs args)
     {
+        if (args.PropertyName == nameof(MainViewModel.AccessMode))
+            _restrictions.ObserveAccessMode(ViewModel.AccessMode);
         if (args.PropertyName != nameof(MainViewModel.IsAccessLocked))
             return;
         var locked = ViewModel.IsAccessLocked;
@@ -248,9 +333,6 @@ public sealed class WindowsClientHost : IClientHost
             _enrollment.DeviceId,
             _enrollment.WorkstationId,
             _enrollment.WorkstationName);
-        await ViewModel.RecoverV2SessionAsync(_v2Recovery, ViewModel.LifetimeToken);
-        ViewModel.TrackBackgroundTask(ViewModel.RunV2TransferLoopAsync());
-        _updateRecoveryCompleted = true;
         if (_v2EventsHttpClient is not null && DeploymentSettings.V2EventsHttpAddress is not null)
             ViewModel.TrackBackgroundTask(RunGuiUpdateLoopAsync(ViewModel.LifetimeToken));
         if (_v2OutboxWorker is not null)
@@ -283,13 +365,26 @@ public sealed class WindowsClientHost : IClientHost
                 () => ViewModel.LockClient("Место отключено администратором"),
                 readStartupUpdateResult: DeploymentSettings.ServerAddress is null ? null
                     : () => UpdateIpcProtocol.ReadStartupResult(AppContext.BaseDirectory),
-                onWallpaperReceived: assignment => DispatchWallpaper(() =>
-                    _wallpaper.Observe(deviceId, assignment, ViewModel.LifetimeToken))));
+                readWindowsRestrictionsReport: () => _restrictions.Report(_wallpaper.FailedRestrictionVersion),
+                onWindowsRestrictionsReceived: heartbeat => DispatchWallpaper(() =>
+                {
+                    var lockVersion = heartbeat.WindowsRestrictions is { LockWallpaper: true } windows &&
+                        heartbeat.Wallpaper is { IsUnassigned: false } ? windows.Version : (Guid?)null;
+                    if (lockVersion is null || !ViewModel.HasActiveGameSession && ViewModel.AccessMode != AccessMode.User)
+                        _wallpaper.Observe(deviceId, heartbeat.Wallpaper, ViewModel.LifetimeToken, lockVersion);
+                    _restrictions.Observe(heartbeat);
+                })));
         ViewModel.TrackBackgroundTask(
             ViewModel.RunCommandLoopAsync(
                 new V2WindowsCommandExecutor(
                     _powerController,
                     reason => ViewModel.LockClient(reason))));
+        using var recoveryTimer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+        while (_restrictions.EntryBlock is not null || ViewModel.IsMaintenanceMode || ViewModel.IsSessionEntryInProgress)
+            await recoveryTimer.WaitForNextTickAsync(ViewModel.LifetimeToken);
+        await ViewModel.RecoverV2SessionAsync(_v2Recovery, ViewModel.LifetimeToken);
+        ViewModel.TrackBackgroundTask(ViewModel.RunV2TransferLoopAsync());
+        _updateRecoveryCompleted = true;
     }
 
     private async Task<UpdateIpcStatus> HandleUpdateRequestAsync(UpdateIpcRequest request, CancellationToken token)

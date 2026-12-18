@@ -93,8 +93,15 @@ async def test_windows_restrictions_need_a_current_device_report(api_context) ->
     version = saved["windows_restrictions_version"]
     assert saved["windows_restrictions"] == options
     assert version != created["windows_restrictions_version"]
+    assert created["maintenance_lift_enabled"] is False
+    lift_url = f"{group}/maintenance-lift"
+    assert (
+        await client.put(
+            lift_url, json={"enabled": True}, headers={"Authorization": f"Bearer {token}"}
+        )
+    ).status_code == 403
 
-    mac = "00:11:22:33:44:55"
+    mac = "02:11:22:33:44:55"
     pc = (
         (
             await client.post(
@@ -139,9 +146,39 @@ async def test_windows_restrictions_need_a_current_device_report(api_context) ->
             assert desired == pb.WindowsRestrictions(version=version, **options)
             assert await versions() == (None, None)
 
+            lift = pb.DeviceMaintenanceLiftRequest(device_id="restricted-pc")
+            with pytest.raises(grpc.aio.AioRpcError) as denied:
+                await device.RequestMaintenanceLift(lift, metadata=auth)
+            assert denied.value.code() is grpc.StatusCode.PERMISSION_DENIED
+            enabled = (
+                (await client.put(lift_url, json={"enabled": True}, headers=headers))
+                .raise_for_status()
+                .json()
+            )
+            assert enabled["windows_restrictions_version"] == version
+            assert (await device.Heartbeat(heartbeat, metadata=auth)).maintenance_lift_enabled
+            grant = await device.RequestMaintenanceLift(lift, metadata=auth)
+            assert grant.expires_at.ToDatetime(datetime.UTC) > datetime.datetime.now(datetime.UTC)
+            session = await app.state.sessions.start(
+                uuid.UUID(pc["id"]), "operator", guest_name="Guest", source="guest_local_ledger"
+            )
+            with pytest.raises(grpc.aio.AioRpcError) as occupied:
+                await device.RequestMaintenanceLift(lift, metadata=auth)
+            assert occupied.value.code() is grpc.StatusCode.ALREADY_EXISTS
+            await app.state.sessions.stop(session.id)
+            await device.ReportMaintenanceRestore(
+                pb.DeviceMaintenanceRestoreRequest(device_id="restricted-pc", restored=True),
+                metadata=auth,
+            )
+
             heartbeat.windows_restrictions_report.applied_version = version
             await device.Heartbeat(heartbeat, metadata=auth)
             assert await versions() == (version, None)
+            heartbeat.windows_restrictions_report.Clear()
+            await device.Heartbeat(heartbeat, metadata=auth)
+            assert await versions() == (None, None)
+            heartbeat.windows_restrictions_report.applied_version = version
+            await device.Heartbeat(heartbeat, metadata=auth)
 
             (
                 await client.put(
@@ -436,8 +473,10 @@ async def test_zone_and_pc_edits_preserve_restrictions_and_device_report(
     await groups.save(WorkstationGroup(id="zone-a", name="Zone"))
     restrictions = WindowsRestrictions(clean_chrome_profile=True)
     await groups.set_windows_restrictions("zone-a", restrictions)
+    await groups.set_maintenance_lift("zone-a", True)
     zone = await groups.save(WorkstationGroup(id="zone-a", name="Renamed"))
     assert zone.windows_restrictions == restrictions
+    assert zone.maintenance_lift_enabled
 
     service = WorkstationService(repository, groups=groups)
     mac = "00:11:22:33:44:55"

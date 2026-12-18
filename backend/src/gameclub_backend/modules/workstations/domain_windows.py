@@ -2,6 +2,8 @@ import dataclasses
 import json
 import uuid
 
+MAINTENANCE_LIFT_MINUTES = 30
+
 
 @dataclasses.dataclass(frozen=True)
 class WindowsRestrictions:

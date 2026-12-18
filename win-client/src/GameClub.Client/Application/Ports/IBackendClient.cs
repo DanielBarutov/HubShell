@@ -11,7 +11,8 @@ public interface IBackendClient : IAsyncDisposable, IWorkstationSessionGateway, 
         string deviceId,
         string clientVersion,
         IReadOnlyCollection<string> capabilities,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        WindowsRestrictionsReportSnapshot? windowsRestrictionsReport = null);
 
     IAsyncEnumerable<WorkstationCommandSnapshot> WatchDeviceCommandsAsync(
         string deviceId,

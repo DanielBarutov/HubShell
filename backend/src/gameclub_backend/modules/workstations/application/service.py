@@ -4,7 +4,7 @@ import dataclasses
 import datetime
 import typing
 import uuid
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 
 from gameclub_backend.application.errors import ApplicationError, ErrorCode
 from gameclub_backend.domain.equipment import EquipmentType
@@ -29,6 +29,7 @@ from gameclub_backend.modules.workstations.domain import (
 )
 from gameclub_backend.modules.workstations.domain_relay import RelaySettings
 from gameclub_backend.modules.workstations.domain_windows import (
+    MAINTENANCE_LIFT_MINUTES,
     WindowsRestrictions,
     WindowsRestrictionsReport,
 )
@@ -52,6 +53,7 @@ class WorkstationService:
         cache: WorkstationSnapshotCache | None = None,
         cache_ttl_seconds: int = 20,
         relay: RelayControl | None = None,
+        has_active_session: Callable[[uuid.UUID], Awaitable[bool]] | None = None,
     ) -> None:
         self._repository = repository
         self._clock = clock or UtcClock()
@@ -61,6 +63,7 @@ class WorkstationService:
         self._cache = cache
         self._cache_ttl_seconds = cache_ttl_seconds
         self._relay = relay
+        self._has_active_session = has_active_session
 
     async def register(
         self,
@@ -165,6 +168,43 @@ class WorkstationService:
         if workstation is None or workstation.archived_at is not None:
             raise ApplicationError(ErrorCode.NOT_FOUND, "Workstation not found")
         return await self._with_group_theme(workstation)
+
+    async def maintenance_lift_enabled(self, workstation: Workstation) -> bool:
+        if self._groups is None or workstation.group_id is None:
+            return False
+        group = await self._groups.get(workstation.group_id)
+        return group is not None and group.maintenance_lift_enabled
+
+    async def request_maintenance_lift(
+        self, device_id: str, installation_id: str | None
+    ) -> datetime.datetime:
+        if not installation_id:
+            raise ApplicationError(ErrorCode.PERMISSION_DENIED, "Device enrollment is not active")
+        workstation = await self._repository.get_by_device_id(device_id.strip())
+        if (
+            workstation is None
+            or workstation.archived_at is not None
+            or workstation.installation_id != installation_id
+            or workstation.status is WorkstationStatus.DISABLED
+            or workstation.equipment_type is EquipmentType.XBOX
+        ):
+            raise ApplicationError(ErrorCode.PERMISSION_DENIED, "Temporary lift is not permitted")
+        if not await self.maintenance_lift_enabled(workstation):
+            raise ApplicationError(ErrorCode.PERMISSION_DENIED, "Temporary lift is not permitted")
+        if self._has_active_session is None or await self._has_active_session(workstation.id):
+            raise ApplicationError(ErrorCode.CONFLICT, "Workstation is not idle")
+        return self._clock.now() + datetime.timedelta(minutes=MAINTENANCE_LIFT_MINUTES)
+
+    async def verify_maintenance_restore(self, device_id: str, installation_id: str | None) -> None:
+        if not installation_id:
+            raise ApplicationError(ErrorCode.PERMISSION_DENIED, "Device enrollment is not active")
+        workstation = await self._repository.get_by_device_id(device_id.strip())
+        if (
+            workstation is None
+            or workstation.archived_at is not None
+            or workstation.installation_id != installation_id
+        ):
+            raise ApplicationError(ErrorCode.PERMISSION_DENIED, "Device enrollment is not active")
 
     async def download_wallpaper(
         self, principal: Principal, wallpaper_id: uuid.UUID

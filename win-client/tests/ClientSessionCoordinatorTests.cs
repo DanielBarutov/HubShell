@@ -77,7 +77,8 @@ public sealed class ClientSessionCoordinatorTests
             string deviceId,
             string clientVersion,
             IReadOnlyCollection<string> capabilities,
-            CancellationToken cancellationToken = default) =>
+            CancellationToken cancellationToken = default,
+            WindowsRestrictionsReportSnapshot? windowsRestrictionsReport = null) =>
             Task.FromResult(new WorkstationHeartbeatSnapshot(deviceId, string.Empty, string.Empty));
 
         public Task<EntryDecisionSnapshot> CheckEntryAsync(
