@@ -81,7 +81,8 @@ public sealed class AccessGateCoordinator
         _snapshot = new AccessGateSnapshot(AccessMode.User, timestamp, message);
     }
 
-    public bool TryEnterMaintenance(string password, DateTimeOffset? now = null)
+    public bool TryEnterMaintenance(string password, DateTimeOffset? now = null,
+        Func<bool>? prepareDesktop = null)
     {
         if (!IsLocked)
         {
@@ -104,6 +105,11 @@ public sealed class AccessGateCoordinator
         }
 
         ResetFailures();
+        if (prepareDesktop?.Invoke() == false)
+        {
+            _snapshot = _snapshot with { Message = "Не удалось подготовить рабочий стол для обслуживания" };
+            return false;
+        }
         _snapshot = new AccessGateSnapshot(
             AccessMode.Maintenance,
             timestamp,
