@@ -6,6 +6,11 @@
 
 Текущий итог: [STATUS.md](STATUS.md). Контракт протокола: [PROTOCOL.md](PROTOCOL.md).
 
+Диагностика отказов и откатов: [GitHub #38](https://github.com/DanielBarutov/HubShell/issues/38).
+Первый срез — итог Watchdog для стартового и ручного обновления и фильтр Alloy.
+Открыты связанная диагностика GUI, защищённый локальный режим подробных ошибок,
+приёмка на Windows и проверка Explore/экспорта.
+
 Дата: 2026-10-19. Статус: `in_progress` — CI и первый запуск NAS выполнены; Windows pilot ожидается 2026-10-20.
 Владельцы: backend, win-client, инфраструктура; frontend — только отображение состояния.
 Связи: [portable delivery](../27-portable-deployment/PLAN.md), [V2](../46-v2-offline-event-platform/PLAN.md).

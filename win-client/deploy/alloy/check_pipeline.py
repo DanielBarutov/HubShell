@@ -199,6 +199,41 @@ def test_files(alloy):
     )
 
 
+def test_update_results(alloy):
+    """Пропускает итог Watchdog, но отбрасывает неизвестную причину и лишние данные."""
+    event = {"source": "HubShell.Watchdog", "event_id": 3801, "level": 3, "eventRecordID": 1}
+    line = (
+        "update_result attempt_id=7b262c900b18409a91f4b39b6aa2baca watchdog=commit-116d8e1 "
+        "old=unknown target=commit-56ee8e5 source=startup stage=readiness result=rolled_back "
+        "reason=gui_exited elapsed_ms=1200 exit_code=-1"
+    )
+    rejected = [
+        f"<Data>{line} token=SECRET</Data>",
+        f"<Data>{line}</Data><Data>player</Data>",
+        f"<Data>{line.replace('gui_exited', 'OTHER')}</Data>",
+        f"<Data>{line.replace('commit-56ee8e5', 'SECRET')}</Data>",
+    ]
+    check(
+        alloy,
+        "pc9_events",
+        [
+            (
+                {"job": "windows-event", "channel": "Application", "host": "PC9"},
+                [
+                    *(json.dumps(dict(event, event_data=data)) for data in rejected),
+                    json.dumps(dict(event, event_data=f"<Data>{line}</Data>", source="Unknown")),
+                    json.dumps(
+                        dict(event, event_data=f"\n<Data>{line}</Data>\n",
+                             message=r"token=SECRET C:\Users\Player data=player")
+                    ),
+                ],
+            ),
+        ],
+        ["source=other event_id=3801 level=3 record_id=1", line],
+    )
+
+
 if __name__ == "__main__":
     test_events(sys.argv[1])
     test_files(sys.argv[1])
+    test_update_results(sys.argv[1])

@@ -229,10 +229,13 @@ public sealed class ClientUpdatePackageTests
 
         var source = new ClientReleaseSource(http, new Uri("http://club.local"), package.PublicKey);
         var update = new StartupClientUpdate(directory, source);
+        var diagnostics = new List<(string Stage, string Release)>();
         Assert.Equal("rolled_back", await update.RunAsync(
             _ => throw new InvalidOperationException("Recovery must run before checking readiness"),
             (_, _) => throw new InvalidOperationException("Recovery must run before launching the candidate"),
-            _ => Task.CompletedTask, CancellationToken.None));
+            _ => Task.CompletedTask, CancellationToken.None,
+            diagnosticStage: (stage, release) => diagnostics.Add((stage, release))));
+        Assert.Equal(("recovery", package.Manifest.ReleaseId), Assert.Single(diagnostics));
         Assert.Equal("old binary", await File.ReadAllTextAsync(installer.ExecutablePath));
         Assert.False(state.Read()!.Blocked);
     }
