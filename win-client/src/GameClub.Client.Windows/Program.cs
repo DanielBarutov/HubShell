@@ -4,6 +4,7 @@ using GameClub.Client.Application;
 using GameClub.Client.Avalonia;
 using GameClub.Client.Avalonia.Hosting;
 using GameClub.Client.Infrastructure;
+using GameClub.Client.Infrastructure.Updates;
 
 namespace GameClub.Client.Windows;
 
@@ -29,7 +30,9 @@ internal static class Program
         }
         if (args is ["--update-preflight"])
         {
-            Environment.ExitCode = WindowsUpdatePreflight.CanReplaceAsync().GetAwaiter().GetResult() ? 0 : 1;
+            ClientLog.Initialize("windows-update-preflight");
+            Environment.ExitCode = UpdatePreflight.ToExitCode(
+                WindowsUpdatePreflight.CheckAsync().GetAwaiter().GetResult());
             return;
         }
 

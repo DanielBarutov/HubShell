@@ -12,5 +12,6 @@
     <PackageReference Include="Avalonia.Desktop" Version="11.3.2" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.2" />
     <Compile Include="../GameClub.Client/Infrastructure/Updates/UpdateProgress.cs" Link="UpdateProgress.cs" />
+    <Compile Include="../GameClub.Client/Infrastructure/Updates/UpdatePreflight.cs" Link="UpdatePreflight.cs" />
   </ItemGroup>
 </Project>

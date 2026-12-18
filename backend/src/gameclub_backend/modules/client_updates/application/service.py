@@ -266,6 +266,7 @@ class ClientUpdateService:
                     report.session_id,
                     report.last_sequence,
                     report.last_payload_hash,
+                    workstation_id=value.targets.get(report.device_id),
                 )
             ):
                 return report.device_id
@@ -536,9 +537,13 @@ class ClientUpdateService:
         last_sequence: int,
         last_payload_hash: str | None,
     ) -> bool:
-        await self._require_gui_device(principal, require_installation=True)
+        workstation = await self._require_gui_device(principal, require_installation=True)
         return self._financial is not None and await self._financial.is_confirmed(
-            principal.subject_id, session_id, last_sequence, last_payload_hash
+            principal.subject_id,
+            session_id,
+            last_sequence,
+            last_payload_hash,
+            workstation_id=workstation.id,
         )
 
     async def retry(self, principal: Principal, deployment_id: uuid.UUID) -> Deployment:
