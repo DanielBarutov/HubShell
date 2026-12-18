@@ -184,7 +184,8 @@ public sealed partial class V2GrpcBackendClient :
         string deviceId,
         string clientVersion,
         IReadOnlyCollection<string> capabilities,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        WindowsRestrictionsReportSnapshot? windowsRestrictionsReport = null)
     {
         var request = new DevicesV2.DeviceHeartbeatRequest
         {
@@ -192,6 +193,14 @@ public sealed partial class V2GrpcBackendClient :
             ClientVersion = clientVersion,
         };
         request.Capabilities.AddRange(capabilities);
+        if (windowsRestrictionsReport is not null)
+        {
+            request.WindowsRestrictionsReport = new DevicesV2.WindowsRestrictionsReport
+            {
+                AppliedVersion = windowsRestrictionsReport.AppliedVersion ?? "",
+                FailedVersion = windowsRestrictionsReport.FailedVersion ?? "",
+            };
+        }
         DevicesV2.DeviceHeartbeatResponse response;
         try
         {
@@ -238,6 +247,7 @@ public sealed partial class V2GrpcBackendClient :
                 _ => null,
             },
             AccentColor: response.AccentColor,
+            MaintenanceLiftEnabled: response.MaintenanceLiftEnabled,
             WindowsRestrictions: response.WindowsRestrictions is { } restrictions
                 && Guid.TryParseExact(restrictions.Version, "D", out var version)
                 ? new WindowsRestrictionsSnapshot(
@@ -249,6 +259,48 @@ public sealed partial class V2GrpcBackendClient :
                     restrictions.BlockChromeDownloads,
                     restrictions.CleanChromeProfile)
                 : null);
+    }
+
+    public async Task<DateTimeOffset?> RequestMaintenanceLiftAsync(
+        string deviceId, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var response = await _deviceControlClient.RequestMaintenanceLiftAsync(
+                new DevicesV2.DeviceMaintenanceLiftRequest { DeviceId = deviceId },
+                headers: await CreateDeviceMetadataAsync(cancellationToken),
+                deadline: DateTime.UtcNow.AddSeconds(5),
+                cancellationToken: cancellationToken);
+            return response.ExpiresAt?.ToDateTimeOffset();
+        }
+        catch (RpcException error)
+        {
+            ClientLog.RpcFailure("maintenance-lift", error, "windows restrictions lift");
+            return null;
+        }
+    }
+
+    public async Task<bool> ReportMaintenanceRestoreAsync(
+        string deviceId, bool restored, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            await _deviceControlClient.ReportMaintenanceRestoreAsync(
+                new DevicesV2.DeviceMaintenanceRestoreRequest
+                {
+                    DeviceId = deviceId,
+                    Restored = restored,
+                },
+                headers: await CreateDeviceMetadataAsync(cancellationToken),
+                deadline: DateTime.UtcNow.AddSeconds(5),
+                cancellationToken: cancellationToken);
+            return true;
+        }
+        catch (RpcException error)
+        {
+            ClientLog.RpcFailure("maintenance-restore", error, "windows restrictions restore");
+            return !restored && error.StatusCode == StatusCode.FailedPrecondition;
+        }
     }
 
     public async Task<(string MediaType, ReadOnlyMemory<byte> Content)> DownloadWallpaperAsync(

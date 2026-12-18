@@ -3,7 +3,18 @@ import datetime
 import json
 import uuid
 
-from sqlalchemy import JSON, BigInteger, DateTime, LargeBinary, String, Text, Uuid, select, update
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    Boolean,
+    DateTime,
+    LargeBinary,
+    String,
+    Text,
+    Uuid,
+    select,
+    update,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from gameclub_backend.domain.equipment import EquipmentType
@@ -110,6 +121,7 @@ class WorkstationGroupModel(WorkstationGroupBase):
     wallpaper_media_type: Mapped[str | None] = mapped_column(String(10))
     wallpaper_content: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
     windows_restrictions: Mapped[dict[str, bool] | None] = mapped_column(JSON(none_as_null=True))
+    maintenance_lift_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
 
     def to_domain(self) -> WorkstationGroup:
         return WorkstationGroup(
@@ -122,6 +134,7 @@ class WorkstationGroupModel(WorkstationGroupBase):
             manager_password_verifier=self.manager_password_verifier,
             lockdown_policy=policy_from_json(self.lockdown_policy_json),
             windows_restrictions=WindowsRestrictions(**(self.windows_restrictions or {})),
+            maintenance_lift_enabled=bool(self.maintenance_lift_enabled),
             wallpaper=(
                 Wallpaper(self.wallpaper_id, self.wallpaper_sha256, self.wallpaper_media_type)
                 if self.wallpaper_id and self.wallpaper_sha256 and self.wallpaper_media_type
@@ -140,6 +153,7 @@ class WorkstationGroupModel(WorkstationGroupBase):
             updated_at=group.updated_at or datetime.datetime.now(datetime.UTC),
             manager_password_verifier=group.manager_password_verifier,
             lockdown_policy_json=policy_to_json(group.lockdown_policy),
+            maintenance_lift_enabled=group.maintenance_lift_enabled,
         )
 
 
@@ -194,6 +208,20 @@ class PostgresWorkstationGroupRepository:
                 update(WorkstationGroupModel)
                 .where(WorkstationGroupModel.id == group_id)
                 .values(windows_restrictions=dataclasses.asdict(restrictions))
+                .returning(WorkstationGroupModel)
+            )
+            result = model.to_domain() if model else None
+            await session.commit()
+            return result
+
+    async def set_maintenance_lift(
+        self, group_id: str, enabled: bool
+    ) -> WorkstationGroup | None:
+        async with open_session(self._engine_provider) as session:
+            model = await session.scalar(
+                update(WorkstationGroupModel)
+                .where(WorkstationGroupModel.id == group_id)
+                .values(maintenance_lift_enabled=enabled)
                 .returning(WorkstationGroupModel)
             )
             result = model.to_domain() if model else None

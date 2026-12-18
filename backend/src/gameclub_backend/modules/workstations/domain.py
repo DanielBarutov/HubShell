@@ -108,6 +108,7 @@ class WorkstationGroup:
     windows_restrictions: WindowsRestrictions = dataclasses.field(
         default_factory=WindowsRestrictions
     )
+    maintenance_lift_enabled: bool = False
 
     def __post_init__(self) -> None:
         if not self.id.strip() or not self.name.strip():

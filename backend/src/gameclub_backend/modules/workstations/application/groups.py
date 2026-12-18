@@ -173,6 +173,18 @@ class WorkstationGroupService:
             raise ApplicationError(ErrorCode.NOT_FOUND, "Workstation group not found")
         return group
 
+    async def set_maintenance_lift(
+        self, principal: Principal, group_id: str, enabled: bool
+    ) -> WorkstationGroup:
+        if principal.subject_type is not SubjectType.OPERATOR or not principal.can(
+            "workstations.manage"
+        ):
+            raise ApplicationError(ErrorCode.PERMISSION_DENIED, "Cannot grant maintenance lift")
+        group = await self._repository.set_maintenance_lift(group_id.strip().lower(), enabled)
+        if group is None:
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Workstation group not found")
+        return group
+
     async def set_manager_password(self, group_id: str, password: str) -> WorkstationGroup:
         normalized_id = group_id.strip().lower()
         if not password.strip() or len(password) < 8 or len(password) > 128:
