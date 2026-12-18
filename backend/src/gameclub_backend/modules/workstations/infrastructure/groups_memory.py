@@ -24,6 +24,7 @@ class InMemoryWorkstationGroupRepository:
             group,
             wallpaper=current.wallpaper if current else None,
             windows_restrictions=current.windows_restrictions if current else WindowsRestrictions(),
+            maintenance_lift_enabled=current.maintenance_lift_enabled if current else False,
         )
         if current is not None and not update_accent_color:
             group = dataclasses.replace(group, accent_color=current.accent_color)
@@ -37,6 +38,16 @@ class InMemoryWorkstationGroupRepository:
         if group is None:
             return None
         group = dataclasses.replace(group, windows_restrictions=restrictions)
+        self._items[group_id] = group
+        return group
+
+    async def set_maintenance_lift(
+        self, group_id: str, enabled: bool
+    ) -> WorkstationGroup | None:
+        group = self._items.get(group_id)
+        if group is None:
+            return None
+        group = dataclasses.replace(group, maintenance_lift_enabled=enabled)
         self._items[group_id] = group
         return group
 

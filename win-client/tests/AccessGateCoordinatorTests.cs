@@ -38,6 +38,20 @@ public sealed class AccessGateCoordinatorTests
     }
 
     [Fact]
+    public void MaintenanceRequiresASeparatePreparedDesktopAfterManagerAuthentication()
+    {
+        // Chrome-профиль обслуживания готовится после проверки пароля; при сбое экран закрыт.
+        var credentials = new StubCredentials(userCode: "4826", managerPassword: "manager-secret");
+        var gate = new AccessGateCoordinator(credentials);
+
+        Assert.False(gate.TryEnterMaintenance("wrong", prepareDesktop: () => throw new InvalidOperationException()));
+        Assert.False(gate.TryEnterMaintenance("manager-secret", prepareDesktop: () => false));
+        Assert.True(gate.IsLocked);
+        Assert.True(gate.TryEnterMaintenance("manager-secret", prepareDesktop: () => true));
+        Assert.True(gate.IsMaintenance);
+    }
+
+    [Fact]
     public void ReauthenticationFlowCanStartOnlyAfterTheGateIsLocked()
     {
         var credentials = new StubCredentials(userCode: "4826", managerPassword: "manager-secret");

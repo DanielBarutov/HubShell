@@ -13,7 +13,8 @@ public sealed record WorkstationHeartbeatSnapshot(
     IReadOnlyList<TimeNotificationSnapshot>? TimeNotificationRules = null,
     WorkstationWallpaperSnapshot? Wallpaper = null,
     string AccentColor = "",
-    WindowsRestrictionsSnapshot? WindowsRestrictions = null);
+    WindowsRestrictionsSnapshot? WindowsRestrictions = null,
+    bool MaintenanceLiftEnabled = false);
 
 public sealed record WindowsRestrictionsSnapshot(
     Guid Version,
@@ -23,6 +24,10 @@ public sealed record WindowsRestrictionsSnapshot(
     bool RestoreShortcutLayout,
     bool BlockChromeDownloads,
     bool CleanChromeProfile);
+
+public sealed record WindowsRestrictionsReportSnapshot(
+    string? AppliedVersion = null,
+    string? FailedVersion = null);
 
 public sealed record WorkstationWallpaperSnapshot(string Id, string Sha256, bool IsUnassigned = false)
 {

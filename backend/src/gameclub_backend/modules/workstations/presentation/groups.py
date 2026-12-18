@@ -45,6 +45,12 @@ class WindowsRestrictionsRequest(BaseModel):
     clean_chrome_profile: StrictBool
 
 
+class MaintenanceLiftRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: StrictBool
+
+
 class LockdownPolicyRequest(BaseModel):
     deployment_mode: str = Field(default="app_gate", max_length=32)
     shell_enabled: bool = True
@@ -129,6 +135,7 @@ class WorkstationGroupResponse(BaseModel):
     wallpaper: WallpaperResponse | None
     windows_restrictions: WindowsRestrictions
     windows_restrictions_version: str
+    maintenance_lift_enabled: bool
 
     @classmethod
     def from_domain(cls, group: WorkstationGroup) -> "WorkstationGroupResponse":
@@ -145,6 +152,7 @@ class WorkstationGroupResponse(BaseModel):
             windows_restrictions_version=group.windows_restrictions.version(
                 group.id, group.wallpaper.id if group.wallpaper else None
             ),
+            maintenance_lift_enabled=group.maintenance_lift_enabled,
         )
 
 
@@ -240,6 +248,14 @@ def create_router(service: WorkstationGroupService) -> APIRouter:
             await service.set_windows_restrictions(
                 principal, group_id, WindowsRestrictions(**body.model_dump())
             )
+        )
+
+    @router.put("/{group_id}/maintenance-lift", response_model=WorkstationGroupResponse)
+    async def set_maintenance_lift(
+        group_id: str, body: MaintenanceLiftRequest, principal: Operator
+    ) -> WorkstationGroupResponse:
+        return WorkstationGroupResponse.from_domain(
+            await service.set_maintenance_lift(principal, group_id, body.enabled)
         )
 
     @router.put("/{group_id}/manager-password", status_code=status.HTTP_204_NO_CONTENT)
