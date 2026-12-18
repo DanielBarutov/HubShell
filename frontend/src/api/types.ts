@@ -73,6 +73,7 @@ export type BackendWorkstationGroup = {
   wallpaper?: BackendZoneWallpaper | null;
   windows_restrictions?: WindowsRestrictions;
   windows_restrictions_version?: string;
+  maintenance_lift_enabled?: boolean;
 };
 
 export type WorkstationGroupPayload = Pick<

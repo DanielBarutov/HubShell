@@ -64,11 +64,14 @@ public sealed partial class MainViewModel
                 {
                     await AdvanceSourceTransferAsync(deviceId, local.Ledger, request);
                 }
-                else if (!_deploymentBlocked && IsAccessLocked && !IsMaintenanceMode
+                else if (!_deploymentBlocked && !_sessionEntryInProgress && IsAccessLocked
                     && (!_isV2TransferPending || _awaitedTargetTransfer is not null)
-                    && local?.Ledger.Status is not (V2LocalSessionStatus.Active or V2LocalSessionStatus.NeedsReview))
+                    && local?.Ledger.Status is not (V2LocalSessionStatus.Active or V2LocalSessionStatus.NeedsReview)
+                    && CanOpenGameAccess(showMessage: false))
                 {
-                    await AdvanceTargetTransferAsync(deviceId);
+                    _sessionEntryInProgress = true;
+                    try { await AdvanceTargetTransferAsync(deviceId); }
+                    finally { _sessionEntryInProgress = false; }
                 }
                 _transferFailure = null;
             }

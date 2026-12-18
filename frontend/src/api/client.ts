@@ -280,6 +280,13 @@ export class GameClubApi {
     });
   }
 
+  async setMaintenanceLift(groupId: string, enabled: boolean): Promise<BackendWorkstationGroup> {
+    return this.request(`/workstation-groups/${encodeURIComponent(groupId)}/maintenance-lift`, {
+      method: "PUT",
+      body: JSON.stringify({ enabled }),
+    });
+  }
+
   async createTransferOffer(
     sessionId: string,
     targetWorkstationId: string,

@@ -783,6 +783,40 @@ class DeviceControlGrpcService(device_control_service_pb2_grpc.DeviceControlServ
             expires_in=expires_in,
         )
 
+    async def RequestMaintenanceLift(
+        self,
+        request: device_control_service_pb2.DeviceMaintenanceLiftRequest,
+        context: grpc.aio.ServicerContext,
+    ) -> device_control_service_pb2.DeviceMaintenanceLiftResponse:
+        principal = await require_device(context, self._token_service, request.device_id)
+        try:
+            expires_at = await self._service.request_maintenance_lift(
+                request.device_id, principal.installation_id
+            )
+        except ApplicationError as error:
+            await abort_application_error(context, error)
+        return device_control_service_pb2.DeviceMaintenanceLiftResponse(
+            expires_at=to_timestamp(expires_at)
+        )
+
+    async def ReportMaintenanceRestore(
+        self,
+        request: device_control_service_pb2.DeviceMaintenanceRestoreRequest,
+        context: grpc.aio.ServicerContext,
+    ) -> empty_pb2.Empty:
+        principal = await require_device(context, self._token_service, request.device_id)
+        try:
+            await self._service.verify_maintenance_restore(
+                request.device_id, principal.installation_id
+            )
+        except ApplicationError as error:
+            await abort_application_error(context, error)
+        if not request.restored:
+            await context.abort(
+                grpc.StatusCode.FAILED_PRECONDITION, "Restrictions were not restored"
+            )
+        return empty_pb2.Empty()
+
     async def Heartbeat(
         self,
         request: device_control_service_pb2.DeviceHeartbeatRequest,
@@ -862,6 +896,7 @@ class DeviceControlGrpcService(device_control_service_pb2_grpc.DeviceControlServ
             group_id=workstation.group_id or "",
             theme=workstation.theme,
             accent_color=workstation.accent_color or "",
+            maintenance_lift_enabled=await self._service.maintenance_lift_enabled(workstation),
             manager_password_verifier=workstation.manager_password_verifier or "",
             reservation_starts_at=to_timestamp(reservation.starts_at) if reservation else None,
             reservation_ends_at=to_timestamp(reservation.ends_at) if reservation else None,

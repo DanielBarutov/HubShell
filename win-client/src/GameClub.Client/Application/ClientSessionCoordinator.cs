@@ -169,7 +169,9 @@ public sealed class ClientSessionCoordinator
         Action<DateTimeOffset?, DateTimeOffset?>? onReservationReceived = null,
         Action<IReadOnlyList<TimeNotificationSnapshot>>? onTimeNotificationRulesReceived = null,
         Func<string?>? readStartupUpdateResult = null,
-        Action<WorkstationWallpaperSnapshot?>? onWallpaperReceived = null)
+        Action<WorkstationWallpaperSnapshot?>? onWallpaperReceived = null,
+        Func<WindowsRestrictionsReportSnapshot?>? readWindowsRestrictionsReport = null,
+        Action<WorkstationHeartbeatSnapshot>? onWindowsRestrictionsReceived = null)
     {
         ClientConnectionState? lastLoggedHeartbeatState = null;
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(10));
@@ -185,7 +187,8 @@ public sealed class ClientSessionCoordinator
                     deviceId,
                     clientVersion,
                     reportedCapabilities,
-                    cancellationToken);
+                    cancellationToken,
+                    readWindowsRestrictionsReport?.Invoke());
                 if (lastLoggedHeartbeatState != ClientConnectionState.Online)
                 {
                     ClientLog.Info("heartbeat", $"device_id={deviceId} status=online");
@@ -193,6 +196,7 @@ public sealed class ClientSessionCoordinator
                 }
                 onConnectionStateChanged?.Invoke(ClientConnectionState.Online);
                 onWallpaperReceived?.Invoke(heartbeat.Wallpaper);
+                onWindowsRestrictionsReceived?.Invoke(heartbeat);
                 onReservationReceived?.Invoke(heartbeat.ReservationStartsAt, heartbeat.ReservationEndsAt);
                 onThemeReceived?.Invoke(heartbeat.Theme, heartbeat.AccentColor);
                 if (!string.IsNullOrWhiteSpace(heartbeat.WorkstationName))

@@ -1,0 +1,333 @@
+using System.ComponentModel;
+using System.Runtime.Versioning;
+using System.Security.Cryptography;
+using System.Text.Json;
+using GameClub.Client.Application;
+using GameClub.Client.Domain;
+using Microsoft.Win32;
+using static GameClub.Client.Windows.WindowsRestrictionsPlatform;
+
+namespace GameClub.Client.Windows;
+
+[SupportedOSPlatform("windows8.0")]
+internal sealed class WindowsRestrictionsCoordinator(string directory)
+{
+    private sealed record State(
+        WindowsRestrictionsSnapshot? Target = null,
+        Guid? Applied = null,
+        Policy[]? Policies = null,
+        DesktopAcl[]? Desktops = null,
+        Dictionary<string, Value>? Layout = null,
+        DateTimeOffset? LiftUntil = null,
+        bool RestoreReportPending = false,
+        string? Profile = null,
+        bool RestoreLayoutPending = false,
+        string? WallpaperPath = null);
+
+    private readonly string _path = Path.Combine(directory, "windows-restrictions.dat");
+    private readonly string _profiles = Path.Combine(directory, "chrome-profiles");
+    private State? _state;
+    private WindowsRestrictionsSnapshot? _desired;
+    private bool _right;
+    private bool _liftInThisProcess;
+    private Guid? _failed;
+    private bool _failedLocally;
+    private bool _initialized;
+    private bool _desktopExposed;
+    private bool _maintenanceWasOpen;
+    private bool _desktopClosed;
+    private string? _lastError;
+
+    internal bool LiftActive => _state?.LiftUntil is not null;
+    internal bool NeedsRestoreReport => _state?.RestoreReportPending == true && !LiftActive && !_failedLocally;
+    internal bool RestoreFailed => _failedLocally && LiftActive && !_liftInThisProcess;
+    internal bool CanLift => _right && !LiftActive && !_failedLocally && !NeedsRestoreReport &&
+        (_state?.Policies?.Length > 0 || _state?.Desktops?.Length > 0 || CanSaveLayout);
+    internal bool CanSaveLayout => _state?.Target?.RestoreShortcutLayout == true;
+    internal bool CanOpenMaintenanceDesktop => _state is not null &&
+        (_state?.Target?.CleanChromeProfile == true || _desired?.CleanChromeProfile == true
+            ? _state?.Profile == "maintenance"
+            : _state?.Profile is null);
+    internal string? EntryBlock =>
+        !_initialized || _failedLocally || LiftActive || NeedsRestoreReport ||
+        _desired is not null && _desired.Version != _state?.Applied ||
+        _state?.Profile == "maintenance" ||
+        _desktopClosed && (_state?.Profile is not null || _state?.RestoreLayoutPending == true)
+            ? "Ожидаем применения ограничений Windows и завершения очистки." : null;
+    internal WindowsRestrictionsReportSnapshot Report(Guid? wallpaperFailure) =>
+        new(LiftActive || NeedsRestoreReport || _failedLocally ? null : _state?.Applied?.ToString("D"),
+            (_failed ?? (wallpaperFailure == _desired?.Version && wallpaperFailure != _state?.Applied
+                ? wallpaperFailure : null))?.ToString("D"));
+
+    internal void Observe(WorkstationHeartbeatSnapshot heartbeat)
+    {
+        if (heartbeat.WindowsRestrictions is not { } target)
+            return;
+        // The server explicitly distinguishes an unassigned wallpaper from an old response.
+        if (target.LockWallpaper && heartbeat.Wallpaper is null)
+            return;
+        _desired = target with { LockWallpaper = target.LockWallpaper && heartbeat.Wallpaper?.IsUnassigned == false };
+        _right = heartbeat.MaintenanceLiftEnabled;
+    }
+
+    internal void ObserveAccessMode(AccessMode mode)
+    {
+        _desktopExposed |= mode == AccessMode.User;
+        _maintenanceWasOpen |= mode == AccessMode.Maintenance;
+        _desktopClosed = mode is AccessMode.Locked or AccessMode.SessionLocked &&
+            (_desktopExposed || _maintenanceWasOpen);
+    }
+
+    internal bool Reconcile(bool maintenance, bool desktopExposed, bool sessionActive,
+        Func<Guid, string?> confirmedWallpaper)
+    {
+        return Run(() =>
+        {
+            _state ??= Load();
+            var state = _state;
+            var inLift = _liftInThisProcess && maintenance && !sessionActive &&
+                _right && state.LiftUntil > DateTimeOffset.UtcNow;
+            var returning = state.LiftUntil is not null && !inLift;
+            if (returning)
+                _liftInThisProcess = false;
+
+            var idle = !desktopExposed && !sessionActive;
+            var target = _desired ?? state.Target;
+            var wallpaper = target?.LockWallpaper == true
+                ? (target == state.Target ? state.WallpaperPath : null) ?? confirmedWallpaper(target.Version)
+                : null;
+            if (target?.LockWallpaper == true && wallpaper is null)
+            {
+                target = state.Target;
+                wallpaper = state.WallpaperPath;
+            }
+            var appliedInThisPass = false;
+            if (idle && target is not null && (state.Applied != target.Version || !_initialized && state.Target is not null))
+            {
+                if (state.Target != target || state.Applied is not null)
+                    Save(state with { Target = target, Applied = null, WallpaperPath = wallpaper });
+                if (returning)
+                    RestoreWallpaper(target);
+                Apply(target, lifted: inLift, maintenance);
+                appliedInThisPass = true;
+                Save(_state! with { Applied = target.Version });
+            }
+            else if (returning && state.Target is { } applied)
+            {
+                RestoreWallpaper(applied);
+                Apply(applied, lifted: false, maintenance);
+                appliedInThisPass = true;
+            }
+
+            if (idle && _state!.Target is { } current)
+            {
+                var profile = current.CleanChromeProfile ? maintenance ? "maintenance" : "game" : null;
+                if (!appliedInThisPass &&
+                    (_state.Profile != profile || !_initialized || _desktopExposed && !maintenance))
+                    SetProfile(profile);
+                if (_state.RestoreLayoutPending && !inLift && !maintenance &&
+                    (returning || _desktopExposed || _maintenanceWasOpen || !_initialized || _failedLocally))
+                {
+                    if (current.RestoreShortcutLayout && _state.Layout is { } layout)
+                        RestoreLayout(layout);
+                    Save(_state with { RestoreLayoutPending = false });
+                }
+                if (current.RestoreShortcutLayout && !_state.RestoreLayoutPending)
+                    Save(_state with { RestoreLayoutPending = true });
+            }
+            if (returning)
+                Save(_state! with { LiftUntil = null, RestoreReportPending = true });
+            if (idle || desktopExposed)
+            {
+                _desktopExposed = desktopExposed;
+                _maintenanceWasOpen = maintenance;
+                _desktopClosed = false;
+            }
+            _initialized = true;
+        });
+    }
+
+    internal bool Lift(DateTimeOffset until)
+    {
+        if (!CanLift || _state?.Target is not { } target || until <= DateTimeOffset.UtcNow)
+            return false;
+        return Run(() =>
+        {
+            Save(_state with { LiftUntil = until, RestoreReportPending = true });
+            Apply(target, lifted: true, maintenance: true);
+            _liftInThisProcess = true;
+        });
+    }
+
+    internal bool SaveLayout()
+    {
+        try
+        {
+            Save(_state! with { Layout = CaptureLayout() });
+            return true;
+        }
+        catch (Exception error) when (IsWindowsError(error))
+        {
+            ClientLog.Exception("windows-restrictions", error, "save desktop layout");
+            return false;
+        }
+    }
+
+    internal void ConfirmRestore() => Run(() => Save(_state! with { RestoreReportPending = false }));
+
+    private void RestoreWallpaper(WindowsRestrictionsSnapshot target)
+    {
+        if (target.LockWallpaper && (_state!.WallpaperPath is not { } path ||
+            !new WindowsDesktopWallpaper().TryApply(path, static () => { })))
+            throw new InvalidOperationException("The assigned wallpaper could not be restored");
+    }
+
+    private void Apply(WindowsRestrictionsSnapshot target, bool lifted, bool maintenance)
+    {
+        var desktops = new[] { Environment.SpecialFolder.CommonDesktopDirectory, Environment.SpecialFolder.DesktopDirectory }
+            .Select(folder => Environment.GetFolderPath(folder)).Distinct(StringComparer.OrdinalIgnoreCase);
+        if (target.ReadOnlyDesktop && !lifted && _state!.Desktops is null)
+            Save(_state with { Desktops = desktops.Where(path => !DesktopIsReadOnly(path)).Select(CaptureDesktopAcl).ToArray() });
+        foreach (var desktop in _state!.Desktops ?? [])
+            SetDesktopAcl(desktop, target.ReadOnlyDesktop && !lifted);
+        if (target.ReadOnlyDesktop && !lifted && desktops.Any(path => !DesktopIsReadOnly(path)))
+            throw new InvalidOperationException("The desktop still permits changes");
+        if (!target.ReadOnlyDesktop && _state.Desktops is not null)
+            Save(_state with { Desktops = null });
+
+        if (target.RestoreShortcutLayout && _state.Layout is null)
+            Save(_state with { Layout = CaptureLayout(), RestoreLayoutPending = true });
+        if (target.CleanChromeProfile || _state.Profile is not null)
+            SetProfile(target.CleanChromeProfile ? maintenance ? "maintenance" : "game" : null);
+        else if (target.BlockChromeDownloads || _state.Policies?.Any(policy => policy.Key == Chrome) == true)
+            CloseProcesses("chrome");
+
+        const string wallpaper = @"Software\Microsoft\Windows\CurrentVersion\Policies\ActiveDesktop";
+        const string display = @"Software\Microsoft\Windows\CurrentVersion\Policies\System";
+        const string explorer = @"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer";
+        ReconcilePolicy(wallpaper, "NoChangingWallPaper", !lifted && target.LockWallpaper ? 1 : null);
+        ReconcilePolicy(display, "NoDispBackgroundPage", !lifted && target.LockWallpaper ? 1 : null);
+        ReconcilePolicy(explorer, "NoThemesTab", !lifted && target.LockTheme ? 1 : null);
+        ReconcilePolicy(display, "NoDispAppearancePage", !lifted && target.LockTheme ? 1 : null);
+        ReconcilePolicy(Chrome, "DownloadRestrictions", !lifted && target.BlockChromeDownloads ? 3 : null);
+
+        RefreshPolicies();
+    }
+
+    private void SetProfile(string? profile)
+    {
+        if (_state!.Profile is null && profile is null &&
+            _state.Policies?.Any(policy => policy.Key == Chrome && policy.Name == "UserDataDir") != true)
+            return;
+        CloseProcesses("chrome");
+        if (_state.Profile is { } previous)
+            DeleteProfile(previous);
+        if (profile is not null && profile != _state.Profile)
+            DeleteProfile(profile);
+        ReconcilePolicy(Chrome, "BrowserSignin", profile is null ? null : 0);
+        ReconcilePolicy(Chrome, "SyncDisabled", profile is null ? null : 1);
+        ReconcilePolicy(Chrome, "UserDataDir", profile is null ? null : Path.Combine(_profiles, profile));
+        Save(_state with { Profile = profile });
+    }
+
+    private void DeleteProfile(string profile)
+    {
+        if (profile is not ("game" or "maintenance"))
+            throw new InvalidDataException("Unknown Chrome profile");
+        try
+        {
+            if ((File.GetAttributes(_profiles) & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("Chrome profile root is redirected");
+            var path = Path.Combine(_profiles, profile);
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("Chrome profile directory is redirected");
+            // Directory.Delete does not recurse into nested directory junctions on Windows.
+            Directory.Delete(path, recursive: true);
+        }
+        catch (FileNotFoundException) { }
+        catch (DirectoryNotFoundException) { }
+    }
+
+    private void ReconcilePolicy(string key, string name, object? desired)
+    {
+        var policies = _state!.Policies ?? [];
+        var policy = policies.SingleOrDefault(item => item.Key == key && item.Name == name);
+        if (desired is null)
+        {
+            if (policy is null)
+                return;
+            SetPolicy(policy, apply: false);
+            Save(_state with { Policies = policies.Where(item => item != policy).ToArray() });
+            return;
+        }
+
+        var value = new Value(desired is int ? RegistryValueKind.DWord : RegistryValueKind.String,
+            JsonSerializer.SerializeToElement(desired));
+        if (policy is not null && !Matches(policy.Desired, value))
+        {
+            SetPolicy(policy, apply: false);
+            Save(_state with { Policies = policies.Where(item => item != policy).ToArray() });
+            policy = null;
+        }
+        if (policy is null)
+        {
+            using var registry = Registry.CurrentUser.OpenSubKey(key);
+            var original = ReadValue(registry, name);
+            if (original is not null && !Matches(original, value))
+                throw new InvalidOperationException($"Conflicting user policy: {name}");
+            policy = new Policy(key, name, original, value);
+            Save(_state with { Policies = [.. _state.Policies ?? [], policy] });
+        }
+        SetPolicy(policy, apply: true);
+    }
+
+    private State Load()
+    {
+        try
+        {
+            var bytes = ProtectedData.Unprotect(File.ReadAllBytes(_path), null, DataProtectionScope.CurrentUser);
+            return JsonSerializer.Deserialize<State>(bytes) ?? throw new InvalidDataException("Missing restrictions state");
+        }
+        catch (FileNotFoundException) { return new State(); }
+        catch (DirectoryNotFoundException) { return new State(); }
+    }
+
+    private void Save(State state)
+    {
+        Directory.CreateDirectory(directory);
+        var temporary = _path + ".tmp";
+        var bytes = ProtectedData.Protect(JsonSerializer.SerializeToUtf8Bytes(state), null, DataProtectionScope.CurrentUser);
+        using (var stream = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None))
+        {
+            stream.Write(bytes);
+            stream.Flush(flushToDisk: true);
+        }
+        File.Move(temporary, _path, overwrite: true);
+        _state = state;
+    }
+
+    private bool Run(Action action)
+    {
+        try
+        {
+            action();
+            _failed = null;
+            _failedLocally = false;
+            _lastError = null;
+            return true;
+        }
+        catch (Exception error) when (IsWindowsError(error))
+        {
+            _failed = (_desired ?? _state?.Target)?.Version;
+            _failedLocally = true;
+            if (_lastError != error.Message)
+                ClientLog.Exception("windows-restrictions", error, "local policy reconciliation");
+            _lastError = error.Message;
+            return false;
+        }
+    }
+
+    private static bool IsWindowsError(Exception error) => error is IOException or UnauthorizedAccessException or
+        System.Security.SecurityException or Win32Exception or InvalidOperationException or
+        CryptographicException or JsonException or ArgumentException;
+}

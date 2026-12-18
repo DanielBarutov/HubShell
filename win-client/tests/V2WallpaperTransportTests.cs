@@ -130,10 +130,12 @@ public sealed class V2WallpaperTransportTests
     {
         // Явное отключение всех флагов имеет версию; отсутствие поля у старого сервера не имеет.
         var version = Guid.NewGuid();
+        var reports = new List<WindowsRestrictionsReport?>();
         await using var app = CreateLoopbackServer();
         app.MapPost($"{Service}/Heartbeat", async (HttpContext context) =>
         {
             var request = await ReadGrpcRequestAsync(context, DeviceHeartbeatRequest.Parser);
+            reports.Add(request.WindowsRestrictionsReport);
             var response = new DeviceHeartbeatResponse { DeviceId = request.DeviceId };
             if (request.ClientVersion != "legacy")
                 response.WindowsRestrictions = new WindowsRestrictions
@@ -152,11 +154,14 @@ public sealed class V2WallpaperTransportTests
         Assert.True(enabled.LockWallpaper);
         Assert.True(enabled.CleanChromeProfile);
         Assert.Null((await client.SendHeartbeatAsync(Device, "legacy", [])).WindowsRestrictions);
-        var off = (await client.SendHeartbeatAsync(Device, "off", [])).WindowsRestrictions;
+        var off = (await client.SendHeartbeatAsync(Device, "off", [],
+            windowsRestrictionsReport: new())).WindowsRestrictions;
         Assert.NotNull(off);
         Assert.Equal(version, off.Version);
         Assert.False(off.LockWallpaper);
         Assert.False(off.CleanChromeProfile);
+        Assert.Null(reports[1]);
+        Assert.Equal(new WindowsRestrictionsReport(), reports[2]);
     }
 
     private static WebApplication CreateLoopbackServer()

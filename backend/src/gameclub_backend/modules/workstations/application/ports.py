@@ -62,6 +62,11 @@ class WorkstationGroupRepository(typing.Protocol):
     ) -> WorkstationGroup | None:
         """Replace only the Windows restrictions for an existing zone."""
 
+    async def set_maintenance_lift(
+        self, group_id: str, enabled: bool
+    ) -> WorkstationGroup | None:
+        """Grant or revoke the temporary maintenance lift for an existing zone."""
+
     async def set_wallpaper(
         self, group_id: str, wallpaper: Wallpaper | None, content: bytes | None
     ) -> bool:

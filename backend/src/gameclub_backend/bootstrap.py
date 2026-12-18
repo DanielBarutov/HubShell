@@ -443,6 +443,9 @@ def build_application_services(
     )
     from gameclub_backend.modules.workstations.infrastructure.relay_http import DiyHttpRelayControl
 
+    async def has_active_session(workstation_id: uuid.UUID) -> bool:
+        return await session_repository.get_active_for_workstation(workstation_id) is not None
+
     workstations = WorkstationService(
         workstation_repository,
         stale_after_seconds=settings.workstation_stale_after_seconds,
@@ -451,6 +454,7 @@ def build_application_services(
         cache=workstation_cache,
         cache_ttl_seconds=20,
         relay=DiyHttpRelayControl(),
+        has_active_session=has_active_session,
     )
     client_groups = ClientGroupService(client_group_repository, audit=audit_repository)
     notifications = NotificationRuleService(notification_repository)

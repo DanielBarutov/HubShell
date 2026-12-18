@@ -25,6 +25,10 @@ internal sealed class WorkstationWallpaper(
     private WorkstationWallpaperSnapshot? _observed;
     private WorkstationWallpaperSnapshot? _shown;
     private CancellationTokenSource? _work;
+    private Guid? _forceVersion;
+    private Guid? _confirmedVersion;
+    private string? _confirmedPath;
+    internal Guid? FailedRestrictionVersion { get; private set; }
     private readonly HashSet<string> _reported = [];
 
     internal void Cancel()
@@ -35,7 +39,10 @@ internal sealed class WorkstationWallpaper(
         _observed = null;
     }
 
-    internal void Observe(string deviceId, WorkstationWallpaperSnapshot? assignment, CancellationToken lifetime)
+    internal string? ConfirmedDesktopPath(Guid version) => _confirmedVersion == version ? _confirmedPath : null;
+
+    internal void Observe(string deviceId, WorkstationWallpaperSnapshot? assignment, CancellationToken lifetime,
+        Guid? forceVersion = null)
     {
         Dispatcher.UIThread.VerifyAccess();
         if (lifetime.IsCancellationRequested)
@@ -44,7 +51,7 @@ internal sealed class WorkstationWallpaper(
             (!Guid.TryParse(assignment.Id, out _) || assignment.Sha256.Length != 64 ||
                 !assignment.Sha256.All(char.IsAsciiHexDigit)))
             assignment = null;
-        if (assignment is null || assignment == _observed && _work is not null)
+        if (assignment is null || assignment == _observed && _forceVersion == forceVersion && _work is not null)
             return;
         if (assignment != _observed)
         {
@@ -54,12 +61,13 @@ internal sealed class WorkstationWallpaper(
         Cancel();
 
         _observed = assignment;
+        _forceVersion = forceVersion;
         _work = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
-        _ = ReconcileAsync(deviceId, assignment, _work);
+        _ = ReconcileAsync(deviceId, assignment, _work, forceVersion);
     }
 
     private async Task ReconcileAsync(
-        string deviceId, WorkstationWallpaperSnapshot assignment, CancellationTokenSource work)
+        string deviceId, WorkstationWallpaperSnapshot assignment, CancellationTokenSource work, Guid? forceVersion)
     {
         var token = work.Token;
         var stage = "access_gate";
@@ -93,7 +101,7 @@ internal sealed class WorkstationWallpaper(
                 var previous = state?.Pending is { } pending
                     ? pending.Target?.Assignment
                     : state?.Skipped ?? state?.LastApplied?.Assignment;
-                if (previous != assignment)
+                if (previous != assignment || forceVersion is not null && _confirmedVersion != forceVersion)
                 {
                     if (state is not null)
                     {
@@ -123,10 +131,24 @@ internal sealed class WorkstationWallpaper(
             {
                 if (token.IsCancellationRequested || !ReferenceEquals(_work, work))
                     return;
-                if (_shown != assignment && showAccessGateBackground(path))
-                    _shown = assignment;
-                if (applyDesktop)
-                    ApplyDesktop(assignment, path);
+                try
+                {
+                    if (_shown != assignment && showAccessGateBackground(path))
+                        _shown = assignment;
+                    if (applyDesktop && ApplyDesktop(assignment, path))
+                    {
+                        _confirmedVersion = forceVersion;
+                        _confirmedPath = path;
+                        FailedRestrictionVersion = null;
+                    }
+                    else if (applyDesktop)
+                        FailedRestrictionVersion = forceVersion;
+                }
+                finally
+                {
+                    if (ReferenceEquals(_work, work))
+                        _work = null;
+                }
             });
         }
         catch (Exception) when (token.IsCancellationRequested)
@@ -137,12 +159,15 @@ internal sealed class WorkstationWallpaper(
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
                 if (ReferenceEquals(_work, work) && !token.IsCancellationRequested)
+                {
+                    FailedRestrictionVersion = forceVersion;
                     Report(error switch
                     {
                         WallpaperHashMismatchException => "hash_mismatch",
                         InvalidDataException => "validation_failed",
                         _ => "reconcile_failed",
                     }, stage, error);
+                }
             });
         }
         finally
@@ -192,7 +217,7 @@ internal sealed class WorkstationWallpaper(
     private static bool IsReconcileError(Exception error) => error is IOException or UnauthorizedAccessException or
         JsonException or COMException or InvalidOperationException or ArgumentException or AggregateException;
 
-    private void ApplyDesktop(WorkstationWallpaperSnapshot assignment, string path)
+    private bool ApplyDesktop(WorkstationWallpaperSnapshot assignment, string path)
     {
         var stage = "desktop_apply";
         try
@@ -210,6 +235,7 @@ internal sealed class WorkstationWallpaper(
                 stage = "state_commit";
                 Save(new State(LastApplied: target));
                 Report("applied");
+                return true;
             }
             else
                 Report("desktop_unavailable", stage);
@@ -218,6 +244,7 @@ internal sealed class WorkstationWallpaper(
         {
             Report("desktop_failed", stage, error);
         }
+        return false;
     }
 
     private State? ReadState()
