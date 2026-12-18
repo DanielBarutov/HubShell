@@ -59,7 +59,7 @@ loki.source.windowsevent "application" {
   eventlog_name          = "Application"
   xpath_query            = "*[System[(Level=1 or Level=2 or Level=3 or Provider[@Name='HubShell.Watchdog'])]]"
   use_incoming_timestamp = true
-  exclude_event_data     = true
+  exclude_event_data     = false
   exclude_event_message  = true
   exclude_user_data      = true
   labels                 = {host = "PC9", job = "windows-event"}
@@ -102,6 +102,15 @@ loki.process "pc9_events" {
     drop_malformed = true
   }
 
+  stage.match {
+    selector = `{job="windows-event", channel="Application"}`
+
+    stage.regex {
+      source     = "event_data"
+      expression = `^\s*<Data>(?P<update_result>update_result attempt_id=[0-9a-f]{32} watchdog=(?:commit-[0-9a-f]{7,40}|development|unknown) old=(?:commit-[0-9a-f]{7,40}|v?[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}(?:-(?:alpha|beta|rc)\.?[0-9]{0,6})?|development|unknown) target=(?:commit-[0-9a-f]{7,40}|v?[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}(?:-(?:alpha|beta|rc)\.?[0-9]{0,6})?|development|unknown) source=(?:manual|startup|recovery) stage=(?:discover|download|preflight|replace|launch|readiness|readiness_timeout|recovery) result=(?:deferred|unavailable|rolled_back|failed) reason=(?:release_unavailable|deferred|preflight_unavailable|preflight_rejected|checkpoint_unconfirmed|ledger_unreadable|probe_timeout|close_failed|replace_failed|process_start_failed|pipe_unavailable|gui_not_ready|version_mismatch|gui_exited|confirmation_failed|interrupted_update|restore_failed) elapsed_ms=[0-9]{1,16}(?: exit_code=-?[0-9]{1,10})?)</Data>\s*$`
+    }
+  }
+
   // shortcut: known SCM display names only; check local Event Viewer for other names/locales.
   stage.match {
     selector = `{job="windows-event", channel="System"}`
@@ -129,7 +138,7 @@ loki.process "pc9_events" {
   // Only these fields cross the plain-HTTP boundary, never the original JSON or XML.
   stage.template {
     source   = "summary"
-    template = `source={{ if or (eq .provider "Service Control Manager") (eq .provider "Microsoft-Windows-GroupPolicy") (eq .provider "HubShell.Watchdog") (eq .provider "Application Error") (eq .provider ".NET Runtime") (eq .provider "Windows Error Reporting") }}{{ .provider }}{{ else }}other{{ end }} event_id={{ .event_id }} level={{ if .level }}{{ .level }}{{ else }}0{{ end }} record_id={{ .record_id }}{{ if and (eq .provider "Service Control Manager") (eq .event_id "7023") }}{{ with .service }} service="{{ . }}"{{ end }}{{ with .scm_code }} win32_code={{ . }}{{ end }}{{ else if eq .provider "Microsoft-Windows-GroupPolicy" }}{{ with .gp_code }} error_code={{ . }}{{ end }}{{ end }}`
+    template = `{{ if and (eq .provider "HubShell.Watchdog") (eq .event_id "3801") }}{{ .update_result }}{{ else }}source={{ if or (eq .provider "Service Control Manager") (eq .provider "Microsoft-Windows-GroupPolicy") (eq .provider "HubShell.Watchdog") (eq .provider "Application Error") (eq .provider ".NET Runtime") (eq .provider "Windows Error Reporting") }}{{ .provider }}{{ else }}other{{ end }} event_id={{ .event_id }} level={{ if .level }}{{ .level }}{{ else }}0{{ end }} record_id={{ .record_id }}{{ if and (eq .provider "Service Control Manager") (eq .event_id "7023") }}{{ with .service }} service="{{ . }}"{{ end }}{{ with .scm_code }} win32_code={{ . }}{{ end }}{{ else if eq .provider "Microsoft-Windows-GroupPolicy" }}{{ with .gp_code }} error_code={{ . }}{{ end }}{{ end }}{{ end }}`
   }
 
   stage.output {
@@ -137,7 +146,7 @@ loki.process "pc9_events" {
   }
 
   stage.match {
-    selector            = `{job="windows-event"} !~ "^source=(Service Control Manager|Microsoft-Windows-GroupPolicy|HubShell\\.Watchdog|Application Error|\\.NET Runtime|Windows Error Reporting|other) event_id=[0-9]{1,5} level=[0-5] record_id=[0-9]{1,20}( service=\"(HubShell\\.Watchdog|Grafana Alloy|Alloy|Windows Update|Background Intelligent Transfer Service|Group Policy Client|Print Spooler|Windows Event Log)\")?( win32_code=[0-9]{1,10}| error_code=(0x[0-9a-fA-F]{1,8}|[0-9]{1,10}))?$"`
+    selector            = `{job="windows-event"} !~ "^(update_result attempt_id=[0-9a-f]{32} .+|source=(Service Control Manager|Microsoft-Windows-GroupPolicy|HubShell\\.Watchdog|Application Error|\\.NET Runtime|Windows Error Reporting|other) event_id=[0-9]{1,5} level=[0-5] record_id=[0-9]{1,20}( service=\"(HubShell\\.Watchdog|Grafana Alloy|Alloy|Windows Update|Background Intelligent Transfer Service|Group Policy Client|Print Spooler|Windows Event Log)\")?( win32_code=[0-9]{1,10}| error_code=(0x[0-9a-fA-F]{1,8}|[0-9]{1,10}))?)$"`
     action              = "drop"
     drop_counter_reason = "pc9_event_not_allowlisted"
   }

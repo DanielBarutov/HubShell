@@ -9,6 +9,9 @@
     <NuGetAudit>false</NuGetAudit>
   </PropertyGroup>
   <ItemGroup>
+    <AssemblyMetadata Include="HubShellReleaseId" Value="$(HubShellReleaseId)" />
+  </ItemGroup>
+  <ItemGroup>
     <EmbeddedResource Include="$(HubShellUpdaterFile)" LogicalName="HubShell.Updater.exe"
                       Condition="'$(HubShellUpdaterFile)' != ''" />
     <EmbeddedResource Include="$(HubShellReleasePublicKeyFile)" LogicalName="HubShell.ReleasePublicKey.pem"

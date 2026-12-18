@@ -43,13 +43,15 @@ internal sealed class StartupClientUpdate
         Func<ClientReleaseManifest, CancellationToken, Task<bool>> startAndCheck,
         Func<CancellationToken, Task> stopCandidate, CancellationToken token,
         Func<ClientUpdateJournal, CancellationToken, Task<bool>>? beforeInstall = null,
-        Action<string, string, long, long>? progress = null)
+        Action<string, string, long, long>? progress = null,
+        Action<string, string>? diagnosticStage = null)
     {
         var previous = _state.Read();
         if (previous is { Startup: false, Blocked: true })
             return "legacy_update_pending";
         if (previous is { Startup: true, Blocked: true })
         {
+            diagnosticStage?.Invoke("recovery", previous.ReleaseId);
             await stopCandidate(token);
             RestorePrevious(previous);
             return "rolled_back";
@@ -72,6 +74,7 @@ internal sealed class StartupClientUpdate
                 (bytes, total) => progress?.Invoke("download", manifest.ReleaseId, bytes, total),
                 () => progress?.Invoke("verify", manifest.ReleaseId, 0, 0));
             progress?.Invoke("ready", manifest.ReleaseId, 0, 0);
+            diagnosticStage?.Invoke("preflight", manifest.ReleaseId);
             if (!await canReplace(token))
                 return "deferred";
         }
@@ -83,6 +86,7 @@ internal sealed class StartupClientUpdate
         }
 
         var operation = Guid.NewGuid();
+        diagnosticStage?.Invoke("replace", manifest.ReleaseId);
         var journal = new ClientUpdateJournal(operation, operation, manifest.ReleaseId,
             manifest.ExecutableSha256, "closing", true, ClientExecutableInstaller.Hash(_installer.ExecutablePath),
             Startup: true);

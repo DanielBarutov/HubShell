@@ -15,6 +15,12 @@ HTTP-коллектор не отправляются.
 - Обои (`job="hubshell-client"`): фильтр `|= "category=wallpaper"`;
   `stage`, `exception` и `hresult` помогают отличить ошибку Windows API от
   проблем с локальным состоянием или изображением.
+- Итог отказа или отката новой службы: `{job="windows-event",channel="Application"} |= "update_result attempt_id="`.
+  Для проверки скачайте JSON из Explore: в нём должна быть строка
+  `update_result`, без токенов, путей и данных игроков. `host` — метка агента,
+  `attempt_id` — поле строки. В старом входе `Application` Alloy исключал и
+  `message`, и `event_data`; причины старых откатов это изменение не восстановит.
+  Форму XML события 3801 нужно подтвердить на пилотном Windows-ПК.
 
 Формат проверен по [исходникам Alloy v1.23.0][format]: `event_data` —
 строка с внутренним XML `EventData`, а `eventRecordID` — число. Проверка
