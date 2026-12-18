@@ -656,7 +656,10 @@ def build_application_services(
             PostgresSessionAdmission(postgres_engine_provider),
             workstation_repository,
             PostgresWorkstationDeploymentFreeze(postgres_engine_provider),
-            V2ClientUpdateReadiness(PostgresV2SessionChainRepository(postgres_engine_provider)),
+            V2ClientUpdateReadiness(
+                PostgresV2SessionChainRepository(postgres_engine_provider),
+                PostgresV2TransferReservations(postgres_engine_provider),
+            ),
             LocalClientReleaseStore(
                 settings.client_release_root,
                 settings.client_release_public_key,

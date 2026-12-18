@@ -43,6 +43,7 @@
     <Compile Include="..\GameClub.Client\Infrastructure\DeploymentSettings.cs" Link="Infrastructure\DeploymentSettings.cs" />
     <Compile Include="..\GameClub.Client\Infrastructure\JsonlOfflineJournal.cs" Link="Infrastructure\JsonlOfflineJournal.cs" />
     <Compile Include="..\GameClub.Client\Infrastructure\ProtectedV2LocalLedgerStore.cs" Link="Infrastructure\ProtectedV2LocalLedgerStore.cs" />
+    <Compile Include="..\GameClub.Client\Infrastructure\V2LedgerFile.cs" Link="Infrastructure\V2LedgerFile.cs" />
     <Compile Include="..\GameClub.Client\Infrastructure\NativeTrayIcon.cs" Link="Infrastructure\NativeTrayIcon.cs" />
     <Compile Include="..\GameClub.Client\Infrastructure\StartupDiagnostics.cs" Link="Infrastructure\StartupDiagnostics.cs" />
     <Compile Include="..\GameClub.Client\Infrastructure\WindowsWorkstationPowerController.cs" Link="Infrastructure\WindowsWorkstationPowerController.cs" />

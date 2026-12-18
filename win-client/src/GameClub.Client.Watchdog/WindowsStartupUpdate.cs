@@ -18,7 +18,9 @@ internal static class WindowsStartupUpdate
             var request = await pipe.RequestAsync(checked((int)session),
                 new("manual-request", Guid.Empty, Guid.Empty), token);
             if (!request.Ready) return;
-            var result = await RunAsync(origin, key, session, token, manual: true);
+            var result = await StartupClientUpdate.RunWithStartupRetriesAsync(
+                attemptToken => RunAsync(origin, key, session, attemptToken, manual: true),
+                Task.Delay, token, manual: true);
             await pipe.RequestAsync(checked((int)session), new("manual-result", Guid.Empty, Guid.Empty, result), token);
         }
         catch (Exception error) when (error is IOException or TimeoutException or Win32Exception or InvalidOperationException
@@ -59,6 +61,7 @@ internal static class WindowsStartupUpdate
             }
         }
         Process? candidate = null;
+        string? refusal = null;
         try
         {
             var outcome = await updater.RunAsync(async cancellation =>
@@ -67,13 +70,29 @@ internal static class WindowsStartupUpdate
                 {
                     var status = await pipe.RequestAsync(checked((int)session),
                         new("manual-ready", Guid.Empty, Guid.Empty), cancellation);
-                    return status.Ready && !status.ActiveSession && status.PendingFacts == 0;
+                    if (status.Ready && !status.ActiveSession && status.PendingFacts == 0) return true;
+                    refusal = UpdatePreflight.RefusalFromGui(status.ErrorCode);
+                    return false;
                 }
                 try
                 {
                     using var probe = ClientWatchdogService.StartUpdateProcess(session, "--update-preflight");
-                    await probe.WaitForExitAsync(cancellation);
-                    return probe.ExitCode == 0;
+                    using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+                    deadline.CancelAfter(TimeSpan.FromSeconds(20));
+                    try
+                    {
+                        await probe.WaitForExitAsync(deadline.Token);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        try { if (!probe.HasExited) probe.Kill(); }
+                        catch (Exception error) when (error is InvalidOperationException or Win32Exception)
+                        { Trace.TraceWarning("Could not stop the update probe: {0}", error.GetType().Name); }
+                        cancellation.ThrowIfCancellationRequested();
+                        return false;
+                    }
+                    refusal = UpdatePreflight.FromExitCode(probe.ExitCode);
+                    return refusal is null;
                 }
                 catch (Exception error) when (error is Win32Exception or ArgumentException or InvalidOperationException)
                 {
@@ -111,7 +130,11 @@ internal static class WindowsStartupUpdate
                 deadline.CancelAfter(TimeSpan.FromSeconds(15));
                 var request = new UpdateIpcRequest("close", journal.DeploymentId, journal.RoundId);
                 var status = await pipe.RequestAsync(checked((int)session), request, deadline.Token);
-                if (!status.Closing || !status.Ready) return false;
+                if (!status.Closing || !status.Ready)
+                {
+                    refusal = UpdatePreflight.RefusalFromGui(status.ErrorCode);
+                    return false;
+                }
                 foreach (var process in Process.GetProcessesByName("HubShell"))
                 {
                     using (process)
@@ -127,6 +150,9 @@ internal static class WindowsStartupUpdate
                 lastProgress = new UpdateProgress(operation, stage, release, bytes, total, CloseClient: manual);
                 SaveProgress(lastProgress);
             });
+            var reportedOutcome = outcome;
+            if (outcome == UpdatePreflight.Deferred)
+                outcome = refusal ?? outcome;
             if (lastProgress is not null)
                 SaveProgress(lastProgress with { Result = outcome });
             var resultPath = Path.Combine(directory, UpdateIpcProtocol.StartupResultFile);
@@ -135,7 +161,8 @@ internal static class WindowsStartupUpdate
                 var temporary = resultPath + ".new";
                 if (File.Exists(temporary) && (File.GetAttributes(temporary) & FileAttributes.ReparsePoint) != 0)
                     throw new InvalidDataException("Update result cannot be written through a link");
-                File.WriteAllText(temporary, outcome);
+                // Heartbeat still reports the existing coarse result; IPC and the local window carry the reason.
+                File.WriteAllText(temporary, reportedOutcome);
                 File.Move(temporary, resultPath, overwrite: true);
             }
             catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
