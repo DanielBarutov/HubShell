@@ -70,12 +70,12 @@ public sealed class V2DeviceEnrollmentTokenProvider : ITokenProvider, IDisposabl
             }
             catch (RpcException error) when (error.StatusCode == StatusCode.PermissionDenied)
             {
-                ClientLog.RpcFailure("enrollment", error, "device enrollment");
+                ClientLog.Warning("enrollment", $"device enrollment failed status={error.StatusCode}");
                 throw new DeviceEnrollmentRejectedException();
             }
             catch (RpcException error)
             {
-                ClientLog.RpcFailure("enrollment", error, "device enrollment");
+                ClientLog.Warning("enrollment", $"device enrollment failed status={error.StatusCode}");
                 throw;
             }
 

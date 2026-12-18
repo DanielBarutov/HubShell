@@ -17,8 +17,10 @@ from gameclub_backend.presentation.http.auth import get_current_principal
 
 
 async def test_fact_confirmation_requires_current_workstation_installation():
+    """Доступ к финансовой сверке есть только у текущей установки ПК."""
     workstations = InMemoryWorkstationRepository()
-    await workstations.save(Workstation(uuid.uuid4(), "pc", "PC", installation_id="current"))
+    workstation = Workstation(uuid.uuid4(), "pc", "PC", installation_id="current")
+    await workstations.save(workstation)
     financial = AsyncMock()
     financial.is_confirmed.return_value = True
     service = ClientUpdateService(None, None, workstations, None, financial)
@@ -39,7 +41,9 @@ async def test_fact_confirmation_requires_current_workstation_installation():
     financial.is_confirmed.assert_not_awaited()
 
     assert await service.facts_confirmed(device("current"), session_id, 3, payload_hash)
-    financial.is_confirmed.assert_awaited_once_with("pc", session_id, 3, payload_hash)
+    financial.is_confirmed.assert_awaited_once_with(
+        "pc", session_id, 3, payload_hash, workstation_id=workstation.id
+    )
     financial.is_confirmed.return_value = False
     assert not await service.facts_confirmed(device("current"), session_id, 4, payload_hash)
 

@@ -64,5 +64,7 @@ class ClientFactConfirmation(typing.Protocol):
         session_id: uuid.UUID,
         last_sequence: int,
         last_payload_hash: str | None,
+        *,
+        workstation_id: uuid.UUID | None = None,
     ) -> bool:
         """Match the exact local checkpoint to server-confirmed financial facts."""

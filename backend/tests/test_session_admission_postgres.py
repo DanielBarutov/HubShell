@@ -23,6 +23,7 @@ from gameclub_backend.infrastructure.database import application_transaction
 from gameclub_backend.modules.auth.domain import Principal, SubjectType
 from gameclub_backend.modules.auth.infrastructure.jwt import JwtTokenService
 from gameclub_backend.modules.catalog.domain import BillingMode, Tariff
+from gameclub_backend.modules.client_updates.application.service import ClientUpdateService
 from gameclub_backend.modules.clients.domain import Client
 from gameclub_backend.modules.clients.infrastructure.memory import InMemoryClientRepository
 from gameclub_backend.modules.direct_payments.domain import DirectPaymentStatus, GuestSessionPayment
@@ -1012,6 +1013,7 @@ async def test_transfer_grpc_requires_confirmed_source_chain_and_authenticated_d
 async def test_v2_transfer_commits_session_and_confirmed_chain_in_one_transaction(
     admission_context,
 ):
+    """После переноса исходный ПК обновляется только по точной контрольной точке."""
     provider, _, (source_id, target_id) = admission_context
     sessions = PostgresSessionRepository(provider)
     source = await sessions.save(new_session(source_id, client=True))
@@ -1130,6 +1132,45 @@ async def test_v2_transfer_commits_session_and_confirmed_chain_in_one_transactio
     assert await chains.get(source.id) == dataclasses.replace(
         advanced_chain, device_id="new", producer_id="workstation:new"
     )
+    readiness = V2ClientUpdateReadiness(chains, transfers)
+    workstations = InMemoryWorkstationRepository()
+    await workstations.save(Workstation(source_id, "old", "A", installation_id="install-a"))
+    await workstations.save(Workstation(target_id, "new", "B", installation_id="install-b"))
+    outsider_id = uuid.uuid4()
+    await workstations.save(Workstation(outsider_id, "other", "C", installation_id="install-c"))
+    updates = ClientUpdateService(None, None, workstations, None, readiness)
+
+    def device(device_id: str, installation_id: str) -> Principal:
+        return Principal(
+            device_id,
+            SubjectType.DEVICE,
+            frozenset(),
+            frozenset({"workstations.connect"}),
+            installation_id=installation_id,
+        )
+
+    old = device("old", "install-a")
+    new = device("new", "install-b")
+    other = device("other", "install-c")
+    assert await updates.facts_confirmed(old, source.id, 2, "b" * 64)
+    assert not await updates.facts_confirmed(old, source.id, 2, "c" * 64)
+    assert not await updates.facts_confirmed(old, source.id, 1, "a" * 64)
+    assert not await updates.facts_confirmed(other, source.id, 2, "b" * 64)
+    assert not await readiness.is_confirmed("old", source.id, 2, "b" * 64)
+
+    # Новый владелец продвинул цепочку: источник всё ещё сверяется со своим переносом.
+    new_chain = dataclasses.replace(
+        advanced_chain,
+        device_id="new",
+        producer_id="workstation:new",
+        last_sequence=3,
+        last_payload_hash="c" * 64,
+    )
+    assert await chains.save_if_current(new_chain, 2)
+    assert await updates.facts_confirmed(old, source.id, 2, "b" * 64)
+    assert not await updates.facts_confirmed(old, source.id, 3, "c" * 64)
+    assert await updates.facts_confirmed(new, source.id, 3, "c" * 64)
+    assert not await updates.facts_confirmed(new, source.id, 2, "b" * 64)
     moved = await sessions.get(source.id)
     assert moved == dataclasses.replace(source, workstation_id=target_id)
     with pytest.raises(ApplicationError, match="workstation changed"):

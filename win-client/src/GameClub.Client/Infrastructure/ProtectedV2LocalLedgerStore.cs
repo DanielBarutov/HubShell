@@ -34,16 +34,7 @@ public sealed class ProtectedV2LocalLedgerStore : IV2LocalLedgerStore
         await _gate.WaitAsync(cancellationToken);
         try
         {
-            RecoverInterruptedWrite();
-            if (!File.Exists(_path))
-            {
-                return null;
-            }
-            var protectedContent = await File.ReadAllTextAsync(_path, cancellationToken);
-            return JsonSerializer.Deserialize<V2LocalLedgerStorageSnapshot>(
-                Unprotect(protectedContent),
-                _jsonOptions)
-                ?? throw new InvalidDataException("V2 local ledger is empty");
+            return await V2LedgerFile.ReadAsync(_path, Decode, cancellationToken);
         }
         finally
         {
@@ -66,7 +57,7 @@ public sealed class ProtectedV2LocalLedgerStore : IV2LocalLedgerStore
             var protectedContent = Protect(JsonSerializer.Serialize(snapshot, _jsonOptions));
             await using (var stream = new FileStream(
                 _temporaryPath,
-                FileMode.Create,
+                FileMode.CreateNew,
                 FileAccess.Write,
                 FileShare.None,
                 bufferSize: 4096,
@@ -86,12 +77,13 @@ public sealed class ProtectedV2LocalLedgerStore : IV2LocalLedgerStore
         }
     }
 
-    private void RecoverInterruptedWrite()
+    private V2LocalLedgerStorageSnapshot Decode(string content)
     {
-        if (!File.Exists(_path) && File.Exists(_temporaryPath))
-        {
-            File.Move(_temporaryPath, _path);
-        }
+        var snapshot = JsonSerializer.Deserialize<V2LocalLedgerStorageSnapshot>(Unprotect(content), _jsonOptions);
+        if (snapshot?.Ledger is not { NextSequence: > 0 } ledger || ledger.SessionId == Guid.Empty
+            || !Enum.IsDefined(ledger.Status) || snapshot.PendingOutbox is null || snapshot.ClientInbox is null)
+            throw new InvalidDataException("V2 local ledger is incomplete");
+        return snapshot;
     }
 
     private static string Protect(string value) =>

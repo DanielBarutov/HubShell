@@ -29,6 +29,7 @@
     <Compile Remove="UpdateAgentHost/**/*.cs" />
     <Compile Include="..\src\GameClub.Client\Infrastructure\Updates\*.cs" Link="Updates\%(Filename)%(Extension)" />
     <Compile Include="..\src\GameClub.Client\Infrastructure\DeploymentSettings.cs" Link="DeploymentSettings.cs" />
+    <Compile Include="..\src\GameClub.Client\Infrastructure\V2LedgerFile.cs" Link="V2LedgerFile.cs" />
     <Compile Include="..\src\GameClub.Client.Windows\AccessGateKeyboardGuard.cs" Link="AccessGateKeyboardGuard.cs" />
     <Compile Include="..\src\GameClub.Client.Windows\ClientProcessRecovery.cs" Link="ClientProcessRecovery.cs" />
     <Compile Include="..\src\GameClub.Client.Windows\V2WindowsCommandExecutor.cs" Link="V2WindowsCommandExecutor.cs" />
