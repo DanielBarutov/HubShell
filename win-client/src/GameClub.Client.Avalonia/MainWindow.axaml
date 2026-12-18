@@ -447,6 +447,25 @@
                                             Background="Transparent"
                                             Foreground="{DynamicResource SecondaryTextBrush}"
                                         />
+                  <Button
+                                            Name="LiftRestrictionsButton"
+                                            Click="LiftWindowsRestrictions"
+                                            IsVisible="{Binding IsWindowsLiftVisible}"
+                                            Content="Временно снять ограничения"
+                                        />
+                  <Button
+                                            Name="SaveDesktopLayoutButton"
+                                            Click="SaveDesktopLayout"
+                                            IsVisible="{Binding IsWindowsLayoutSaveVisible}"
+                                            Content="Сохранить раскладку ярлыков"
+                                        />
+                  <TextBlock
+                                            Name="RestrictionsStatusText"
+                                            Text="{Binding WindowsRestrictionsStatus}"
+                                            TextWrapping="Wrap"
+                                            IsVisible="{Binding IsMaintenanceVisible}"
+                                            Foreground="{DynamicResource MutedTextBrush}"
+                                        />
                 </StackPanel>
                 <Border
                                         Name="AccessFeedbackPanel"

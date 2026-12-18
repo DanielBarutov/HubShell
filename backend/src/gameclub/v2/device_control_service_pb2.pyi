@@ -61,7 +61,7 @@ class DeviceHeartbeatRequest(_message.Message):
     def __init__(self, device_id: _Optional[str] = ..., client_version: _Optional[str] = ..., capabilities: _Optional[_Iterable[str]] = ..., windows_restrictions_report: _Optional[_Union[WindowsRestrictionsReport, _Mapping]] = ...) -> None: ...
 
 class DeviceHeartbeatResponse(_message.Message):
-    __slots__ = ("device_id", "workstation_id", "workstation_name", "group_id", "theme", "manager_password_verifier", "lockdown_policy", "reservation_starts_at", "reservation_ends_at", "time_notification_rules", "wallpaper", "accent_color", "windows_restrictions")
+    __slots__ = ("device_id", "workstation_id", "workstation_name", "group_id", "theme", "manager_password_verifier", "lockdown_policy", "reservation_starts_at", "reservation_ends_at", "time_notification_rules", "wallpaper", "accent_color", "windows_restrictions", "maintenance_lift_enabled")
     DEVICE_ID_FIELD_NUMBER: _ClassVar[int]
     WORKSTATION_ID_FIELD_NUMBER: _ClassVar[int]
     WORKSTATION_NAME_FIELD_NUMBER: _ClassVar[int]
@@ -75,6 +75,7 @@ class DeviceHeartbeatResponse(_message.Message):
     WALLPAPER_FIELD_NUMBER: _ClassVar[int]
     ACCENT_COLOR_FIELD_NUMBER: _ClassVar[int]
     WINDOWS_RESTRICTIONS_FIELD_NUMBER: _ClassVar[int]
+    MAINTENANCE_LIFT_ENABLED_FIELD_NUMBER: _ClassVar[int]
     device_id: str
     workstation_id: str
     workstation_name: str
@@ -88,7 +89,8 @@ class DeviceHeartbeatResponse(_message.Message):
     wallpaper: DeviceWallpaperState
     accent_color: str
     windows_restrictions: WindowsRestrictions
-    def __init__(self, device_id: _Optional[str] = ..., workstation_id: _Optional[str] = ..., workstation_name: _Optional[str] = ..., group_id: _Optional[str] = ..., theme: _Optional[str] = ..., manager_password_verifier: _Optional[str] = ..., lockdown_policy: _Optional[_Union[WorkstationLockdownPolicy, _Mapping]] = ..., reservation_starts_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., reservation_ends_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., time_notification_rules: _Optional[_Iterable[_Union[TimeNotificationRule, _Mapping]]] = ..., wallpaper: _Optional[_Union[DeviceWallpaperState, _Mapping]] = ..., accent_color: _Optional[str] = ..., windows_restrictions: _Optional[_Union[WindowsRestrictions, _Mapping]] = ...) -> None: ...
+    maintenance_lift_enabled: bool
+    def __init__(self, device_id: _Optional[str] = ..., workstation_id: _Optional[str] = ..., workstation_name: _Optional[str] = ..., group_id: _Optional[str] = ..., theme: _Optional[str] = ..., manager_password_verifier: _Optional[str] = ..., lockdown_policy: _Optional[_Union[WorkstationLockdownPolicy, _Mapping]] = ..., reservation_starts_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., reservation_ends_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., time_notification_rules: _Optional[_Iterable[_Union[TimeNotificationRule, _Mapping]]] = ..., wallpaper: _Optional[_Union[DeviceWallpaperState, _Mapping]] = ..., accent_color: _Optional[str] = ..., windows_restrictions: _Optional[_Union[WindowsRestrictions, _Mapping]] = ..., maintenance_lift_enabled: _Optional[bool] = ...) -> None: ...
 
 class WindowsRestrictions(_message.Message):
     __slots__ = ("version", "lock_wallpaper", "lock_theme", "read_only_desktop", "restore_shortcut_layout", "block_chrome_downloads", "clean_chrome_profile")
@@ -107,6 +109,26 @@ class WindowsRestrictions(_message.Message):
     block_chrome_downloads: bool
     clean_chrome_profile: bool
     def __init__(self, version: _Optional[str] = ..., lock_wallpaper: _Optional[bool] = ..., lock_theme: _Optional[bool] = ..., read_only_desktop: _Optional[bool] = ..., restore_shortcut_layout: _Optional[bool] = ..., block_chrome_downloads: _Optional[bool] = ..., clean_chrome_profile: _Optional[bool] = ...) -> None: ...
+
+class DeviceMaintenanceLiftRequest(_message.Message):
+    __slots__ = ("device_id",)
+    DEVICE_ID_FIELD_NUMBER: _ClassVar[int]
+    device_id: str
+    def __init__(self, device_id: _Optional[str] = ...) -> None: ...
+
+class DeviceMaintenanceLiftResponse(_message.Message):
+    __slots__ = ("expires_at",)
+    EXPIRES_AT_FIELD_NUMBER: _ClassVar[int]
+    expires_at: _timestamp_pb2.Timestamp
+    def __init__(self, expires_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ...) -> None: ...
+
+class DeviceMaintenanceRestoreRequest(_message.Message):
+    __slots__ = ("device_id", "restored")
+    DEVICE_ID_FIELD_NUMBER: _ClassVar[int]
+    RESTORED_FIELD_NUMBER: _ClassVar[int]
+    device_id: str
+    restored: bool
+    def __init__(self, device_id: _Optional[str] = ..., restored: _Optional[bool] = ...) -> None: ...
 
 class WindowsRestrictionsReport(_message.Message):
     __slots__ = ("applied_version", "failed_version")

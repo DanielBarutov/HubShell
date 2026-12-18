@@ -46,6 +46,8 @@ _AUDITED_OPERATIONS = frozenset(
         "ReplayOfflineBatch",
         "CheckEntry",
         "Start",
+        "RequestMaintenanceLift",
+        "ReportMaintenanceRestore",
     }
 )
 

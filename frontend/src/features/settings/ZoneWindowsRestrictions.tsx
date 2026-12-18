@@ -21,6 +21,7 @@ export function ZoneWindowsRestrictions({ api, group, pcs, onSaved }: {
 }) {
   const [draft, setDraft] = useState<WindowsRestrictions>();
   const [saving, setSaving] = useState(false);
+  const [liftSaving, setLiftSaving] = useState(false);
   const [error, setError] = useState<string>();
   const version = group.windows_restrictions_version;
   const saved = group.windows_restrictions;
@@ -28,7 +29,7 @@ export function ZoneWindowsRestrictions({ api, group, pcs, onSaved }: {
 
   const save = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!draft || saving) return;
+    if (!draft || saving || liftSaving) return;
     setSaving(true);
     setError(undefined);
     try {
@@ -39,6 +40,20 @@ export function ZoneWindowsRestrictions({ api, group, pcs, onSaved }: {
       setError(requestError instanceof ApiError ? requestError.message : "Не удалось сохранить ограничения");
     } finally {
       setSaving(false);
+    }
+  };
+
+  const saveLift = async (enabled: boolean) => {
+    if (liftSaving || saving) return;
+    setLiftSaving(true);
+    setError(undefined);
+    try {
+      await api.setMaintenanceLift(group.id, enabled);
+      await onSaved();
+    } catch (requestError) {
+      setError(requestError instanceof ApiError ? requestError.message : "Не удалось сохранить право обслуживания");
+    } finally {
+      setLiftSaving(false);
     }
   };
 
@@ -59,9 +74,22 @@ export function ZoneWindowsRestrictions({ api, group, pcs, onSaved }: {
           </label>
         ))}
       </fieldset>
-      <button type="submit" className="btn btn-sm" disabled={!draft || saving}>
+      <button type="submit" className="btn btn-sm" disabled={!draft || saving || liftSaving}>
         {saving ? "Сохранение…" : "Сохранить ограничения"}
       </button>
+      <label className="flex cursor-pointer items-center gap-3 text-sm">
+        <input
+          type="checkbox"
+          className="toggle toggle-sm toggle-primary"
+          checked={group.maintenance_lift_enabled ?? false}
+          disabled={liftSaving || saving}
+          onChange={(event) => void saveLift(event.target.checked)}
+        />
+        Разрешить временное снятие ограничений в обслуживании
+      </label>
+      <p className="text-xs text-base-content/70">
+        Отдельное право зоны: без него клиент не снимает ограничения в обслуживании, даже с паролем менеджера.
+      </p>
       {error && <p role="alert" className="text-sm text-error">{error}</p>}
       <div className="text-xs text-base-content/70" title={version}>Сохранённая версия: {version.slice(0, 8)}</div>
       {zonePcs.length === 0 ? <p className="text-sm">В зоне нет назначенных ПК.</p> : (

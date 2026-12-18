@@ -150,7 +150,8 @@ public sealed class ClientSessionCoordinatorNetworkTests
             string deviceId,
             string clientVersion,
             IReadOnlyCollection<string> capabilities,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default,
+            WindowsRestrictionsReportSnapshot? windowsRestrictionsReport = null)
         {
             HeartbeatVersion = clientVersion;
             HeartbeatCapabilities = capabilities;

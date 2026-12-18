@@ -290,8 +290,40 @@ public partial class MainWindow : Window
         finally { button.IsEnabled = true; }
     }
 
-    private void OpenDesktop(object? sender, RoutedEventArgs args) =>
-        _clientHost.WindowAdapter?.HideToTray();
+    private void OpenDesktop(object? sender, RoutedEventArgs args)
+    {
+        if (_clientHost.CanOpenMaintenanceDesktop)
+            _clientHost.WindowAdapter?.HideToTray();
+        else
+            RestrictionsStatusText.SetCurrentValue(TextBlock.TextProperty,
+                "Рабочий стол будет доступен после восстановления ограничений.");
+    }
+
+    private async void LiftWindowsRestrictions(object? sender, RoutedEventArgs args)
+    {
+        if (!ViewModel.IsMaintenanceMode || sender is not Button button) return;
+        button.IsEnabled = false;
+        try
+        {
+            if (await ShowConfirmationAsync("Временно снять ограничения?",
+                "Ограничения вернутся при закрытии обслуживания или не позднее чем через 30 минут. Профиль Chrome останется временным.",
+                "Снять ограничения"))
+                RestrictionsStatusText.SetCurrentValue(TextBlock.TextProperty,
+                    await _clientHost.LiftWindowsRestrictionsAsync());
+        }
+        finally { button.IsEnabled = true; }
+    }
+
+    private async void SaveDesktopLayout(object? sender, RoutedEventArgs args)
+    {
+        if (!ViewModel.IsMaintenanceMode || sender is not Button button) return;
+        button.IsEnabled = false;
+        try
+        {
+            RestrictionsStatusText.SetCurrentValue(TextBlock.TextProperty, await _clientHost.SaveDesktopLayoutAsync());
+        }
+        finally { button.IsEnabled = true; }
+    }
 
     private async void LockClient(object? sender, RoutedEventArgs args) =>
         await ViewModel.LogoutAsync();
