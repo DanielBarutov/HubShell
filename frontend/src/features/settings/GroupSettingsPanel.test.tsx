@@ -122,4 +122,13 @@ it("сохраняет независимые ограничения и пока
   expect(url).toBe("/api/v1/workstation-groups/vip/windows-restrictions");
   expect(request.method).toBe("PUT");
   expect(JSON.parse(String(request.body))).toEqual({ ...options, block_chrome_downloads: true });
+
+  const lift = screen.getByLabelText("Разрешить временное снятие ограничений в обслуживании");
+  expect(lift).not.toBeChecked();
+  fireEvent.click(lift);
+  await waitFor(() => expect(refresh).toHaveBeenCalledTimes(2));
+  const [liftUrl, liftRequest] = fetcher.mock.calls[1];
+  expect(liftUrl).toBe("/api/v1/workstation-groups/vip/maintenance-lift");
+  expect(liftRequest.method).toBe("PUT");
+  expect(JSON.parse(String(liftRequest.body))).toEqual({ enabled: true });
 });

@@ -10,6 +10,29 @@ namespace GameClub.Client.Tests;
 public sealed class MainViewModelVisibilityTests
 {
     [Fact]
+    public async Task PendingWindowsRestrictionsKeepAllInteractiveEntryPointsLocked()
+    {
+        // Пока очистка не завершена, вход, регистрация и код доступа не открывают рабочий стол.
+        string? blocked = "Ожидаем очистку Chrome.";
+        await using var model = new MainViewModel(
+            new ClientSessionCoordinator(CreateBackend()),
+            new StubCredentials(),
+            deviceId: "device",
+            sessionStartBlocker: () => blocked);
+        model.UserAccessCode = "4826";
+
+        Assert.False(await model.LoginPortalAsync());
+        Assert.False(await model.RegisterPortalAsync());
+        Assert.False(model.TryUnlockUser());
+        Assert.True(model.IsAccessLocked);
+        Assert.Equal(blocked, model.AccessMessage);
+
+        blocked = null;
+        Assert.True(model.TryUnlockUser());
+        Assert.False(model.IsAccessLocked);
+    }
+
+    [Fact]
     public async Task AccessGateStateIsPortableBooleanState()
     {
         await using var viewModel = new MainViewModel(

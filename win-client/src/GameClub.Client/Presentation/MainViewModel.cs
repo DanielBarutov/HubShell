@@ -110,6 +110,14 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
     private int _v2ServerEventIssueCount;
     private string? _portalSessionIdempotencyKey;
     private CancellationTokenSource? _sessionNotificationLifetime;
+    private readonly Func<string?>? _sessionStartBlocker;
+    private readonly Func<bool>? _prepareMaintenanceDesktop;
+    private bool _sessionEntryInProgress;
+    public bool IsSessionEntryInProgress => _sessionEntryInProgress;
+    private bool _windowsLiftVisible;
+    private bool _windowsLiftActive;
+    private bool _windowsLayoutSaveVisible;
+    private string _windowsRestrictionsStatus = string.Empty;
 
     public MainViewModel(
         ClientSessionCoordinator session,
@@ -127,9 +135,13 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         IV2OfflineSessionGateway? v2OfflineSession = null,
         IV2GuestSessionGateway? v2GuestSession = null,
         IV2ClientPortalGateway? v2ClientPortal = null,
-        IV2SessionTransferGateway? v2TransferGateway = null)
+        IV2SessionTransferGateway? v2TransferGateway = null,
+        Func<string?>? sessionStartBlocker = null,
+        Func<bool>? prepareMaintenanceDesktop = null)
     {
         _session = session;
+        _sessionStartBlocker = sessionStartBlocker;
+        _prepareMaintenanceDesktop = prepareMaintenanceDesktop;
         _accessCredentials = accessCredentials;
         _accessGate = new AccessGateCoordinator(_accessCredentials);
         _clientPortal = session.ClientPortal;
@@ -202,6 +214,30 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
     public bool IsPortalRegistrationVisible => IsPortalAccessVisible && _isPortalRegistrationRequested;
     public bool IsManagerLoginVisible => IsAccessLocked && _isManagerLoginRequested;
     public bool IsMaintenanceVisible => IsMaintenanceMode;
+    public bool IsWindowsLiftVisible => _windowsLiftVisible;
+    public bool IsWindowsLiftActive => _windowsLiftActive;
+    public bool IsWindowsLayoutSaveVisible => _windowsLayoutSaveVisible;
+    public string WindowsRestrictionsStatus => _windowsRestrictionsStatus;
+
+    public void ApplyWindowsRestrictionsState(
+        bool liftAvailable, bool liftActive, bool layoutAvailable, string status)
+    {
+        if (_windowsLiftVisible == liftAvailable
+            && _windowsLiftActive == liftActive
+            && _windowsLayoutSaveVisible == layoutAvailable
+            && _windowsRestrictionsStatus == status)
+        {
+            return;
+        }
+        _windowsLiftVisible = liftAvailable;
+        _windowsLiftActive = liftActive;
+        _windowsLayoutSaveVisible = layoutAvailable;
+        _windowsRestrictionsStatus = status;
+        OnPropertyChanged(nameof(IsWindowsLiftVisible));
+        OnPropertyChanged(nameof(IsWindowsLiftActive));
+        OnPropertyChanged(nameof(IsWindowsLayoutSaveVisible));
+        OnPropertyChanged(nameof(WindowsRestrictionsStatus));
+    }
     public bool IsManagerEntryVisible => IsAccessLocked
         && !_isV2TransferPending
         && !IsWaitingForAssignment
@@ -804,11 +840,13 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         V2LocalLedgerRecoveryCoordinator recovery,
         CancellationToken cancellationToken = default)
     {
-        if (_v2Ledger is null || string.IsNullOrWhiteSpace(DeviceId))
+        if (_v2Ledger is null || string.IsNullOrWhiteSpace(DeviceId) ||
+            _sessionEntryInProgress || !CanOpenGameAccess())
         {
             return;
         }
 
+        _sessionEntryInProgress = true;
         try
         {
             var result = await recovery.RecoverAsync(DeviceId, cancellationToken);
@@ -896,6 +934,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
             PublishAccessState();
             OnPropertyChanged(nameof(AccessMessage));
         }
+        finally { _sessionEntryInProgress = false; }
     }
 
     public void ApplyWorkstationName(string workstationName)
@@ -938,6 +977,11 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         {
             return;
         }
+        var newGuest = _activeV2Ledger is null;
+        if (newGuest && (_sessionEntryInProgress || !CanOpenGameAccess(showMessage: false)))
+            return;
+        if (newGuest)
+            _sessionEntryInProgress = true;
         try
         {
             var activeGuest = _activeV2Ledger is null ? null
@@ -976,6 +1020,11 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         catch (Exception error)
         {
             ClientLog.Exception("v2.guest", error, "guest access poll");
+        }
+        finally
+        {
+            if (newGuest)
+                _sessionEntryInProgress = false;
         }
     }
 
@@ -1092,7 +1141,32 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         PublishAccessState();
     }
 
-    public async Task<bool> LoginPortalAsync()
+    public Task<bool> LoginPortalAsync() => OpenGameAccessAsync(LoginPortalCoreAsync);
+
+    private async Task<bool> OpenGameAccessAsync(Func<Task<bool>> open)
+    {
+        if (_sessionEntryInProgress || !CanOpenGameAccess())
+            return false;
+        _sessionEntryInProgress = true;
+        try { return await open(); }
+        finally { _sessionEntryInProgress = false; }
+    }
+
+    private bool CanOpenGameAccess(bool showMessage = true)
+    {
+        if (IsMaintenanceMode)
+            return false;
+        if (_sessionStartBlocker?.Invoke() is not { Length: > 0 } blocked)
+            return true;
+        if (showMessage)
+        {
+            _portalMessage = blocked;
+            OnPropertyChanged(nameof(AccessMessage));
+        }
+        return false;
+    }
+
+    private async Task<bool> LoginPortalCoreAsync()
     {
         if (_deploymentBlocked || _isV2TransferPending) return false;
         ClientLog.Info("auth", $"login requested mode={(_v2OfflineLogin is not null ? "v2" : "legacy")} identifierLength={PortalIdentifier.Length}");
@@ -1212,7 +1286,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
                 PortalPasswordSetupConfirmation = string.Empty;
                 PortalPassword = newPassword;
                 _portalMessage = string.Empty;
-                var loggedIn = await LoginV2Async();
+                var loggedIn = await OpenGameAccessAsync(LoginV2Async);
                 if (loggedIn)
                 {
                     ShowSessionNotification("Пароль обновлён. Сессия открыта.");
@@ -1257,7 +1331,9 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         }
     }
 
-    public async Task<bool> RegisterPortalAsync()
+    public Task<bool> RegisterPortalAsync() => OpenGameAccessAsync(RegisterPortalCoreAsync);
+
+    private async Task<bool> RegisterPortalCoreAsync()
     {
         if (_deploymentBlocked || _isV2TransferPending) return false;
         if (!IsOnline)
@@ -1917,6 +1993,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
     {
         if (_isV2TransferPending) return false;
         if (_deploymentBlocked) return false;
+        if (_sessionEntryInProgress || !CanOpenGameAccess())
+            return false;
         var unlocked = _accessGate.TryUnlockUser(UserAccessCode);
         if (unlocked)
         {
@@ -1928,8 +2006,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
 
     public bool TryEnterMaintenance()
     {
-        if (_isV2TransferPending) return false;
-        var entered = _accessGate.TryEnterMaintenance(ManagerPassword);
+        if (_isV2TransferPending || _sessionEntryInProgress) return false;
+        var entered = _accessGate.TryEnterMaintenance(ManagerPassword, prepareDesktop: _prepareMaintenanceDesktop);
         if (entered)
         {
             ManagerPassword = string.Empty;
@@ -2264,7 +2342,10 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         OnPropertyChanged(nameof(TransferToggleLabel));
     }
 
-    public async Task<bool> ConfirmTransferAsync(CancellationToken cancellationToken = default)
+    public Task<bool> ConfirmTransferAsync(CancellationToken cancellationToken = default) =>
+        OpenGameAccessAsync(() => ConfirmTransferCoreAsync(cancellationToken));
+
+    private async Task<bool> ConfirmTransferCoreAsync(CancellationToken cancellationToken)
     {
         var deviceId = DeviceId;
         var offerId = _incomingTransferOfferId.Trim();
@@ -2309,7 +2390,9 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         Action<ClientConnectionState>? onConnectionStateChanged = null,
         Action? onWorkstationDisabled = null,
         Func<string?>? readStartupUpdateResult = null,
-        Action<WorkstationWallpaperSnapshot?>? onWallpaperReceived = null) =>
+        Action<WorkstationWallpaperSnapshot?>? onWallpaperReceived = null,
+        Func<WindowsRestrictionsReportSnapshot?>? readWindowsRestrictionsReport = null,
+        Action<WorkstationHeartbeatSnapshot>? onWindowsRestrictionsReceived = null) =>
         string.IsNullOrWhiteSpace(DeviceId)
             ? Task.CompletedTask
             : _session.RunWorkstationHeartbeatLoopAsync(
@@ -2332,7 +2415,9 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
                     PublishV2TimeNotifications();
                 },
                 readStartupUpdateResult,
-                onWallpaperReceived);
+                onWallpaperReceived,
+                readWindowsRestrictionsReport,
+                onWindowsRestrictionsReceived);
 
     public void ApplyHeartbeatConnectionState(ClientConnectionState state)
     {
@@ -2387,13 +2472,17 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
             return;
         }
 
+        if (_activeSession is null && (IsAccessLocked || IsMaintenanceMode) &&
+            !CanOpenGameAccess(showMessage: false))
+            return;
+
         if (_activeSession is null
             || _activeSession.Id.Equals(snapshot.Id, StringComparison.Ordinal))
         {
             ApplyActiveSessionSnapshot(snapshot);
             if (snapshot.ClientId is not null
                 && _portalSnapshot is null
-                && !IsMaintenanceMode
+                && CanOpenGameAccess(showMessage: false)
                 && !string.IsNullOrWhiteSpace(DeviceId))
             {
                 _ = ResumePortalSessionQuietlyAsync(snapshot.Id);
@@ -2422,7 +2511,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
                 _lifetime.Token);
             if (authentication is null
                 || _activeSession?.Id != sessionId
-                || _portalSnapshot is not null)
+                || _portalSnapshot is not null
+                || !CanOpenGameAccess(showMessage: false))
             {
                 return;
             }
@@ -3055,7 +3145,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
             ShowSessionNotification(notification.Message);
         }
         if (IsAccessLocked
-            && !IsMaintenanceMode
+            && CanOpenGameAccess(showMessage: false)
             && snapshot.ClientId is null
             && !string.IsNullOrWhiteSpace(snapshot.GuestName))
         {

@@ -26,6 +26,12 @@ public interface IClientHost : IAsyncDisposable
     bool CanCheckUpdates => false;
 
     Task<string> CheckUpdatesAsync() => Task.FromResult("Проверка обновлений недоступна.");
+
+    Task<string> LiftWindowsRestrictionsAsync() => Task.FromResult("Временное снятие ограничений недоступно.");
+
+    Task<string> SaveDesktopLayoutAsync() => Task.FromResult("Сохранение раскладки недоступно.");
+
+    bool CanOpenMaintenanceDesktop => true;
 }
 
 /// <summary>
