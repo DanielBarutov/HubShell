@@ -116,9 +116,8 @@ internal sealed class ProgressWindow : Window
             {
                 "updated" => "Новая версия запущена.",
                 "rolled_back" => "Обновление не запустилось. Восстановили предыдущую версию.",
-                "deferred" => "Обновление отложено. Завершите игру и дождитесь синхронизации.",
                 "unavailable" => "Не удалось скачать или проверить пакет. HubShell продолжит работу.",
-                _ => "Служба не сообщила результат. Проверьте состояние HubShell.",
+                _ => UpdatePreflight.Message(snapshot.Result) ?? "Служба не сообщила результат. Проверьте состояние HubShell.",
             };
             bar.IsIndeterminate = false;
             if (snapshot.Result == "updated")

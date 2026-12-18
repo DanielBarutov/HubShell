@@ -35,6 +35,8 @@ GitHub Actions + публичные GHCR images.
 - HTTP/bootstrap, отдельный JWT subject updater, отзыв JWT при ротации,
   idempotent begin-install, финальный раунд всех PC, пробный PC и двойное подтверждение.
 - Точная сверка номера/хеша фактов последнего локального ledger с confirmed V2 chain.
+  Если владелец сменился после переноса, исходный ПК сверяется с последней
+  завершённой передачей этой сессии с него, только при точном совпадении.
 - Separate watchdog host, signed manifest/ZIP validation и CI packager.
 - GUI guard, durable blocked journal, Windows pipe server (SYSTEM peer), безопасное
   закрытие только idle GUI; service-side pipe клиент проверяет PID/path/session.
