@@ -1,4 +1,7 @@
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 using Grpc.Core;
 
 namespace GameClub.Client.Application;
@@ -51,16 +54,61 @@ public static class ClientLog
 
     public static void Error(string category, string message) => Write("ERROR", category, message);
 
-    public static void Exception(string category, Exception error, string message)
+    public static void Exception(string category, Exception error, string message,
+        [CallerMemberName] string caller = "")
     {
         var details = error is RpcException rpc
             ? $"type={error.GetType().Name} status={rpc.StatusCode} detail={Sanitize(rpc.Status.Detail)}"
             : $"type={error.GetType().Name} message={Sanitize(error.Message)}";
         Write("ERROR", category, $"{message} {details}");
+        if (category is "startup" or "unhandled" or "auth" or "bootstrap" or "connection" or "enrollment"
+            or "heartbeat" or "transport" or "v2.guest" or "v2.ledger" or "v2.minute" or "v2.outbox"
+            or "v2.portal" or "v2.recovery" or "v2.server-events" or "v2.session" or "v2.transfer"
+            or "windows-restrictions")
+            Write("ERROR", "client-diagnostic", Diagnostic(category, error, caller));
     }
 
-    public static void RpcFailure(string category, RpcException error, string operation) =>
-        Exception(category, error, $"operation={Sanitize(operation)}");
+    public static void RpcFailure(string category, RpcException error, string operation,
+        [CallerMemberName] string caller = "") =>
+        Exception(category, error, $"operation={Sanitize(operation)}", caller);
+
+    private static string Diagnostic(string category, Exception error, string caller)
+    {
+        static string Symbol(string value) =>
+            Regex.IsMatch(value, @"\A[A-Za-z_][A-Za-z0-9_.]{0,63}\z") ? value : "unknown";
+
+        // shortcut: bounded exception chain and frames; revisit only if they cannot identify a fault.
+        // No exception text, arguments, or source paths enter the transport record.
+        var chain = new List<string>(3);
+        for (Exception? current = error; current is not null && chain.Count < 3; current = current.InnerException)
+            chain.Add($"{Symbol(current.GetType().Name)}:0x{current.HResult:X8}");
+
+        var frames = new List<string>(3);
+        var trace = new StackTrace(error.GetBaseException(), fNeedFileInfo: false);
+        if (trace.FrameCount == 0)
+            trace = new StackTrace(error, fNeedFileInfo: false);
+        foreach (var frame in trace.GetFrames())
+        {
+            var method = frame.GetMethod();
+            var type = method?.DeclaringType;
+            if (method is null || type?.Namespace?.StartsWith("GameClub.Client", StringComparison.Ordinal) != true)
+                continue;
+            var name = type.Name;
+            var member = method.Name;
+            var end = name.IndexOf('>');
+            if (type.DeclaringType is { } outer && name.StartsWith('<') && end > 1)
+            {
+                member = name[1..end];
+                name = outer.Name;
+            }
+            frames.Add($"{Symbol(name)}.{Symbol(member)}");
+            if (frames.Count == 3) break;
+        }
+
+        var status = error is RpcException rpc ? FormattableString.Invariant($" rpc={(int)rpc.StatusCode}") : "";
+        var stack = frames.Count == 0 ? "" : $" frames={string.Join(',', frames)}";
+        return $"area={category} caller={Symbol(caller)} errors={string.Join(',', chain)}{status}{stack}";
+    }
 
     private static void Write(string level, string category, string message)
     {
