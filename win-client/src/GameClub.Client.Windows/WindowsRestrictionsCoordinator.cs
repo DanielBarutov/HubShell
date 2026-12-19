@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using GameClub.Client.Application;
 using GameClub.Client.Domain;
 using Microsoft.Win32;
@@ -37,6 +38,12 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
     private bool _maintenanceWasOpen;
     private bool _desktopClosed;
     private string? _lastError;
+    private string? _lastDiagnostic;
+    private Guid? _diagnosticVersion;
+    private string _stage = "state";
+    private string? _desktopPath;
+
+    private Guid? StoredVersion => _state?.Target?.Version ?? _state?.Applied;
 
     internal bool LiftActive => _state?.LiftUntil is not null;
     internal bool NeedsRestoreReport => _state?.RestoreReportPending == true && !LiftActive && !_failedLocally;
@@ -84,6 +91,7 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
         return Run(() =>
         {
             _state ??= Load();
+            _diagnosticVersion = StoredVersion;
             var state = _state;
             var inLift = _liftInThisProcess && maintenance && !sessionActive &&
                 _right && state.LiftUntil > DateTimeOffset.UtcNow;
@@ -104,12 +112,14 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
             var appliedInThisPass = false;
             if (idle && target is not null && (state.Applied != target.Version || !_initialized && state.Target is not null))
             {
+                _diagnosticVersion = target.Version;
                 if (state.Target != target || state.Applied is not null)
                     Save(state with { Target = target, Applied = null, WallpaperPath = wallpaper });
                 if (returning)
                     RestoreWallpaper(target);
                 Apply(target, lifted: inLift, maintenance);
                 appliedInThisPass = true;
+                _stage = "state";
                 Save(_state! with { Applied = target.Version });
             }
             else if (returning && state.Target is { } applied)
@@ -128,6 +138,7 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
                 if (_state.RestoreLayoutPending && !inLift && !maintenance &&
                     (returning || _desktopExposed || _maintenanceWasOpen || !_initialized || _failedLocally))
                 {
+                    _stage = "shortcut_layout";
                     if (current.RestoreShortcutLayout && _state.Layout is { } layout)
                         RestoreLayout(layout);
                     Save(_state with { RestoreLayoutPending = false });
@@ -144,7 +155,9 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
                 _desktopClosed = false;
             }
             _initialized = true;
-        });
+            if (appliedInThisPass)
+                WriteDiagnostic(returning ? "restored" : "applied", "reconcile", "complete", _diagnosticVersion);
+        }, "reconcile");
     }
 
     internal bool Lift(DateTimeOffset until)
@@ -156,18 +169,25 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
             Save(_state with { LiftUntil = until, RestoreReportPending = true });
             Apply(target, lifted: true, maintenance: true);
             _liftInThisProcess = true;
-        });
+            WriteDiagnostic("lifted", "lift", "complete", target.Version);
+        }, "lift");
     }
 
     internal bool PrepareMaintenanceDesktop() => Run(() =>
     {
         _state ??= Load();
-        if (_desired?.CleanChromeProfile == true || _state.Target?.CleanChromeProfile == true)
+        var target = _state.Target?.CleanChromeProfile == true ? _state.Target : _desired;
+        if (target?.CleanChromeProfile == true)
+        {
+            _diagnosticVersion = target.Version;
             SetProfile("maintenance");
-    }, clearErrors: false);
+        }
+    }, "prepare_maintenance", clearErrors: false);
 
     internal bool SaveLayout()
     {
+        var version = StoredVersion;
+        _stage = "shortcut_layout";
         try
         {
             Save(_state! with { Layout = CaptureLayout() });
@@ -176,14 +196,16 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
         catch (Exception error) when (IsWindowsError(error))
         {
             ClientLog.Exception("windows-restrictions", error, "save desktop layout");
+            WriteDiagnostic("failed", "save_layout", _stage, version, error);
             return false;
         }
     }
 
-    internal void ConfirmRestore() => Run(() => Save(_state! with { RestoreReportPending = false }));
+    internal void ConfirmRestore() => Run(() => Save(_state! with { RestoreReportPending = false }), "confirm_restore");
 
     private void RestoreWallpaper(WindowsRestrictionsSnapshot target)
     {
+        _stage = "wallpaper_restore";
         if (target.LockWallpaper && (_state!.WallpaperPath is not { } path ||
             !new WindowsDesktopWallpaper().TryApply(path, static () => { })))
             throw new InvalidOperationException("The assigned wallpaper could not be restored");
@@ -191,33 +213,50 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
 
     private void Apply(WindowsRestrictionsSnapshot target, bool lifted, bool maintenance)
     {
-        var desktops = new[] { Environment.SpecialFolder.CommonDesktopDirectory, Environment.SpecialFolder.DesktopDirectory }
-            .Select(folder => Environment.GetFolderPath(folder)).Distinct(StringComparer.OrdinalIgnoreCase);
+        _stage = "desktop_acl";
+        var commonDesktop = Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory);
+        var desktops = new[] { commonDesktop, Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory) }
+            .Distinct(StringComparer.OrdinalIgnoreCase);
         if (target.ReadOnlyDesktop && !lifted && _state!.Desktops is null)
             Save(_state with { Desktops = desktops.Where(path => !DesktopIsReadOnly(path)).Select(CaptureDesktopAcl).ToArray() });
         foreach (var desktop in _state!.Desktops ?? [])
+        {
+            var shared = string.Equals(desktop.Path, commonDesktop, StringComparison.OrdinalIgnoreCase);
+            _stage = shared ? "public_desktop_acl" : "user_desktop_acl";
+            _desktopPath = desktops.Contains(desktop.Path, StringComparer.OrdinalIgnoreCase) ? desktop.Path : null;
             SetDesktopAcl(desktop, target.ReadOnlyDesktop && !lifted);
+        }
+        _desktopPath = null;
+        _stage = "desktop_acl";
         if (target.ReadOnlyDesktop && !lifted && desktops.Any(path => !DesktopIsReadOnly(path)))
             throw new InvalidOperationException("The desktop still permits changes");
         if (!target.ReadOnlyDesktop && _state.Desktops is not null)
             Save(_state with { Desktops = null });
 
+        _stage = "shortcut_layout";
         if (target.RestoreShortcutLayout && _state.Layout is null)
             Save(_state with { Layout = CaptureLayout(), RestoreLayoutPending = true });
         if (target.CleanChromeProfile || _state.Profile is not null)
             SetProfile(target.CleanChromeProfile ? maintenance ? "maintenance" : "game" : null);
         else if (target.BlockChromeDownloads || _state.Policies?.Any(policy => policy.Key == Chrome) == true)
+        {
+            _stage = "chrome_process";
             CloseProcesses("chrome");
+        }
 
         const string wallpaper = @"Software\Microsoft\Windows\CurrentVersion\Policies\ActiveDesktop";
         const string display = @"Software\Microsoft\Windows\CurrentVersion\Policies\System";
         const string explorer = @"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer";
+        _stage = "wallpaper_policy";
         ReconcilePolicy(wallpaper, "NoChangingWallPaper", !lifted && target.LockWallpaper ? 1 : null);
         ReconcilePolicy(display, "NoDispBackgroundPage", !lifted && target.LockWallpaper ? 1 : null);
+        _stage = "theme_policy";
         ReconcilePolicy(explorer, "NoThemesTab", !lifted && target.LockTheme ? 1 : null);
         ReconcilePolicy(display, "NoDispAppearancePage", !lifted && target.LockTheme ? 1 : null);
+        _stage = "chrome_download_policy";
         ReconcilePolicy(Chrome, "DownloadRestrictions", !lifted && target.BlockChromeDownloads ? 3 : null);
 
+        _stage = "refresh_policies";
         RefreshPolicies();
     }
 
@@ -226,11 +265,14 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
         if (_state!.Profile is null && profile is null &&
             _state.Policies?.Any(policy => policy.Key == Chrome && policy.Name == "UserDataDir") != true)
             return;
+        _stage = "chrome_process";
         CloseProcesses("chrome");
+        _stage = "chrome_cleanup";
         if (_state.Profile is { } previous)
             DeleteProfile(previous);
         if (profile is not null && profile != _state.Profile)
             DeleteProfile(profile);
+        _stage = "chrome_profile_policy";
         ReconcilePolicy(Chrome, "BrowserSignin", profile is null ? null : 0);
         ReconcilePolicy(Chrome, "SyncDisabled", profile is null ? null : 1);
         ReconcilePolicy(Chrome, "UserDataDir", profile is null ? null : Path.Combine(_profiles, profile));
@@ -301,6 +343,8 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
 
     private void Save(State state)
     {
+        var previousStage = _stage;
+        _stage = "state";
         Directory.CreateDirectory(directory);
         var temporary = _path + ".tmp";
         var bytes = ProtectedData.Protect(JsonSerializer.SerializeToUtf8Bytes(state), null, DataProtectionScope.CurrentUser);
@@ -311,10 +355,14 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
         }
         File.Move(temporary, _path, overwrite: true);
         _state = state;
+        _stage = previousStage;
     }
 
-    private bool Run(Action action, bool clearErrors = true)
+    private bool Run(Action action, string operation, bool clearErrors = true)
     {
+        _diagnosticVersion = StoredVersion;
+        _stage = "state";
+        _desktopPath = null;
         try
         {
             action();
@@ -323,18 +371,56 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
                 _failed = null;
                 _failedLocally = false;
                 _lastError = null;
+                _lastDiagnostic = null;
             }
             return true;
         }
         catch (Exception error) when (IsWindowsError(error))
         {
+            // Heartbeat still reports against the requested version; the log describes the local operation.
             _failed = (_desired ?? _state?.Target)?.Version;
             _failedLocally = true;
             if (_lastError != error.Message)
                 ClientLog.Exception("windows-restrictions", error, "local policy reconciliation");
             _lastError = error.Message;
+            WriteDiagnostic("failed", operation, _stage, _diagnosticVersion, error);
             return false;
         }
+    }
+
+    private void WriteDiagnostic(string outcome, string operation, string stage, Guid? version, Exception? error = null)
+    {
+        var line = $"outcome={outcome} operation={operation} stage={stage} version={version?.ToString("D") ?? "unknown"}";
+        if (error is not null)
+        {
+            // Never copy exception messages to the transport record.
+            var reason = error switch
+            {
+                UnauthorizedAccessException or System.Security.SecurityException => "access_denied",
+                Win32Exception { NativeErrorCode: 5 } => "access_denied",
+                Win32Exception => "windows_error",
+                CryptographicException => "protected_state_error",
+                JsonException or InvalidDataException => "invalid_state",
+                InvalidOperationException when error.Message.StartsWith("Conflicting user policy: ", StringComparison.Ordinal) => "policy_conflict",
+                InvalidOperationException when error.Message == "Explorer has not saved the desktop layout" => "layout_missing",
+                InvalidOperationException when error.Message == "Desktop permissions were changed outside HubShell" => "acl_changed",
+                InvalidOperationException when error.Message == "The desktop still permits changes" => "desktop_writable",
+                IOException when error.Message.EndsWith(" is redirected", StringComparison.Ordinal) => "redirected_path",
+                IOException => "io_error",
+                _ => "operation_failed",
+            };
+            line += $" reason={reason} hresult=0x{error.HResult:X8}";
+            if (error is Win32Exception windowsError)
+                line += FormattableString.Invariant($" win32={windowsError.NativeErrorCode}");
+            // shortcut: export ordinary profile Desktop paths only; extend explicitly for other layouts.
+            if (stage is "public_desktop_acl" or "user_desktop_acl" && _desktopPath is { } desktop &&
+                Regex.IsMatch(desktop, @"\A[A-Za-z]:\\Users\\[\p{L}\p{N}_. -]{1,64}\\Desktop\z", RegexOptions.IgnoreCase))
+                line += $" path=\"{desktop.Replace('\\', '/')}\"";
+            if (_lastDiagnostic == line)
+                return;
+            _lastDiagnostic = line;
+        }
+        ClientLog.Info("windows-restrictions", line);
     }
 
     private static bool IsWindowsError(Exception error) => error is IOException or UnauthorizedAccessException or
