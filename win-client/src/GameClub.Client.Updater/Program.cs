@@ -47,7 +47,9 @@ internal sealed class ProgressWindow : Window
         ("verify", "Проверяем подпись и файлы"),
         ("ready", "Проверяем готовность ПК"),
         ("close", "Закрываем клиент"),
+        ("stop_service", "Останавливаем службу"),
         ("install", "Устанавливаем обновление"),
+        ("start_service", "Запускаем службу"),
         ("launch", "Проверяем запуск HubShell"),
     ];
 
@@ -102,7 +104,8 @@ internal sealed class ProgressWindow : Window
             var index = snapshot.Result == "updated" ? rows.Length : Array.FindIndex(Steps, step => step.Key == snapshot.Stage);
             for (var i = 0; i < rows.Length; i++)
             {
-                rows[i].IsVisible = Steps[i].Key != "close" || snapshot.CloseClient;
+                rows[i].IsVisible = (Steps[i].Key != "close" || snapshot.CloseClient)
+                    && (Steps[i].Key is not ("stop_service" or "start_service") || snapshot.ServiceUpdate);
                 rows[i].Foreground = i == index ? Accent : i < index ? Ink : Muted;
                 rows[i].Text = (i == index ? "●  " : i < index ? "✓  " : "○  ") + Steps[i].Label;
             }
@@ -110,13 +113,20 @@ internal sealed class ProgressWindow : Window
             if (snapshot.Stage == "download" && snapshot.Total > 0)
                 bar.Value = Math.Clamp(100d * snapshot.Downloaded / snapshot.Total, 0, 100);
             detail.Text = snapshot.Stage == "download" && snapshot.Total > 0 ? $"Загружено {bar.Value:0} %" :
-                snapshot.Stage == "rollback" ? "Восстанавливаем предыдущую версию…" : "";
+                snapshot.Stage switch
+                {
+                    "stop_service" => "Останавливаем службу…",
+                    "start_service" => "Запускаем службу…",
+                    "rollback" => "Восстанавливаем предыдущую версию…",
+                    _ => "",
+                };
             if (snapshot.Result is null && DateTime.UtcNow < idleDeadline) return;
             detail.Text = snapshot.Result switch
             {
                 "updated" => "Новая версия запущена.",
                 "rolled_back" => "Обновление не запустилось. Восстановили предыдущую версию.",
                 "unavailable" => "Не удалось скачать или проверить пакет. HubShell продолжит работу.",
+                "failed" => "Не удалось завершить обновление или откат. Обратитесь к администратору.",
                 _ => UpdatePreflight.Message(snapshot.Result) ?? "Служба не сообщила результат. Проверьте состояние HubShell.",
             };
             bar.IsIndeterminate = false;

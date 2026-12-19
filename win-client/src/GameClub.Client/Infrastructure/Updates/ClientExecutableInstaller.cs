@@ -27,13 +27,15 @@ public sealed class ClientExecutableInstaller
     public ClientUpdateJournal Install(string stagedExecutable, ClientReleaseManifest manifest,
         ClientUpdateJournal journal)
     {
+        var gui = manifest.RequireGui();
         var staged = Path.GetFullPath(stagedExecutable);
         if (!journal.Blocked || journal.ReleaseId != manifest.ReleaseId
-            || journal.ExecutableSha256 != manifest.ExecutableSha256
+            || journal.ExecutableSha256 != gui.Sha256
+            || gui.FileName != "HubShell.exe"
             || !staged.StartsWith(_directory + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
             || Path.GetFileName(staged) != "HubShell.exe.new"
-            || new FileInfo(staged).Length != manifest.ExecutableBytes
-            || Hash(staged) != manifest.ExecutableSha256)
+            || new FileInfo(staged).Length != gui.Bytes
+            || Hash(staged) != gui.Sha256)
             throw new InvalidDataException("Invalid staged executable or deployment journal");
         var oldHash = Hash(ExecutablePath);
         if (File.Exists(BackupPath) && (File.GetAttributes(BackupPath) & FileAttributes.ReparsePoint) != 0)
@@ -45,7 +47,7 @@ public sealed class ClientExecutableInstaller
         journal = journal with { Stage = "replace_pending" };
         _state.Write(journal);
         File.Move(staged, ExecutablePath, overwrite: true);
-        if (Hash(ExecutablePath) != manifest.ExecutableSha256)
+        if (Hash(ExecutablePath) != gui.Sha256)
             throw new InvalidDataException("Replaced executable failed verification");
         journal = journal with { Stage = "verifying" };
         _state.Write(journal);

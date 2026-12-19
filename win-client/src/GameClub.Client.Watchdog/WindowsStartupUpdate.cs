@@ -195,7 +195,7 @@ internal static class WindowsStartupUpdate
                     }
                 }
                 return true;
-            } : null, (progressStage, target, bytes, total) =>
+            } : null, serviceProgress: (progressStage, target, bytes, total, serviceUpdate) =>
             {
                 switch (progressStage)
                 {
@@ -209,30 +209,40 @@ internal static class WindowsStartupUpdate
                         rollback = true;
                         break;
                 }
-                lastProgress = new UpdateProgress(operation, progressStage, target, bytes, total, CloseClient: manual);
+                lastProgress = new UpdateProgress(operation, progressStage, target, bytes, total,
+                    CloseClient: manual, ServiceUpdate: serviceUpdate);
                 SaveProgress(lastProgress);
-            }, SetDiagnosticStage);
+            },
+            diagnosticStage: SetDiagnosticStage,
+            ensureWorkerReady: WindowsServiceUpdateBootstrap.EnsureReady,
+            oldWatchdogReleaseId: UpdateIpcProtocol.ReleaseId(typeof(WindowsStartupUpdate).Assembly),
+            manual: manual,
+            operationCallback: id => operation = id);
             result = outcome;
-            report = outcome is "deferred" or "unavailable"
-                || outcome == "rolled_back" && (rollback || stage == "recovery");
+            var workerOwned = updater.WorkerOwnedResult;
+            report = !workerOwned && (outcome is "deferred" or "unavailable"
+                || outcome == "rolled_back" && (rollback || stage == "recovery"));
             var reportedOutcome = outcome;
             if (outcome == UpdatePreflight.Deferred)
                 outcome = refusal ?? outcome;
-            if (lastProgress is not null)
+            if (!workerOwned && lastProgress is not null)
                 SaveProgress(lastProgress with { Result = outcome });
-            var resultPath = Path.Combine(directory, UpdateIpcProtocol.StartupResultFile);
-            try
+            if (!workerOwned)
             {
-                var temporary = resultPath + ".new";
-                if (File.Exists(temporary) && (File.GetAttributes(temporary) & FileAttributes.ReparsePoint) != 0)
-                    throw new InvalidDataException("Update result cannot be written through a link");
-                // Heartbeat still reports the existing coarse result; IPC and the local window carry the reason.
-                File.WriteAllText(temporary, reportedOutcome);
-                File.Move(temporary, resultPath, overwrite: true);
-            }
-            catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
-            {
-                Trace.TraceWarning("Could not save update result: {0}", error.GetType().Name);
+                var resultPath = Path.Combine(directory, UpdateIpcProtocol.StartupResultFile);
+                try
+                {
+                    var temporary = resultPath + ".new";
+                    if (File.Exists(temporary) && (File.GetAttributes(temporary) & FileAttributes.ReparsePoint) != 0)
+                        throw new InvalidDataException("Update result cannot be written through a link");
+                    // Heartbeat still reports the existing coarse result; IPC and the local window carry the reason.
+                    File.WriteAllText(temporary, reportedOutcome);
+                    File.Move(temporary, resultPath, overwrite: true);
+                }
+                catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
+                {
+                    Trace.TraceWarning("Could not save update result: {0}", error.GetType().Name);
+                }
             }
             return outcome;
         }
@@ -248,7 +258,7 @@ internal static class WindowsStartupUpdate
                 stage = "recovery";
                 reason = "restore_failed";
             }
-            if (lastProgress is not null)
+            if (!updater.WorkerOwnedResult && lastProgress is not null)
                 SaveProgress(lastProgress with { Result = "failed" });
             throw;
         }

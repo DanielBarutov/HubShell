@@ -28,7 +28,7 @@ internal sealed class ClientReleaseSource(HttpClient http, Uri backend, string p
         var release = ReleasePath(releaseId);
         var bytes = await DownloadAsync(release + "release.json", 16384, token);
         var signature = await DownloadAsync(release + "release.json.sig", 2048, token);
-        var manifest = ClientUpdatePackage.VerifyManifest(bytes, signature, publicKey, backendProtocol, 1);
+        var manifest = ClientUpdatePackage.VerifyManifest(bytes, signature, publicKey, backendProtocol, 2);
         if (manifest.ReleaseId != releaseId)
             throw new InvalidDataException("Signed package does not match the requested release");
         return manifest;
@@ -39,13 +39,35 @@ internal sealed class ClientReleaseSource(HttpClient http, Uri backend, string p
 
     internal async Task<string> StageAsync(ClientReleaseManifest manifest, string directory, CancellationToken token, Action<long, long>? onDownload = null, Action? onVerify = null)
     {
+        var gui = manifest.RequireGui();
+        var staged = await StageComponentsAsync(manifest, directory, token, onDownload, onVerify);
+        return staged[gui.Name];
+    }
+
+    internal async Task<IReadOnlyDictionary<string, string>> StageComponentsAsync(
+        ClientReleaseManifest manifest, string directory, CancellationToken token,
+        Action<long, long>? onDownload = null, Action? onVerify = null)
+    {
+        var components = manifest.Components
+            ?? throw new InvalidDataException("Release manifest has no components");
+        if (components.Length is < 1 or > 2)
+            throw new InvalidDataException("Release manifest has no components");
         Directory.CreateDirectory(directory);
         if ((File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0)
             throw new InvalidDataException("Update staging cannot be a link");
-        var staged = Path.Combine(directory, "HubShell.exe.new");
-        if (File.Exists(staged) && ClientExecutableInstaller.Hash(staged) == manifest.ExecutableSha256)
-            return staged;
-        if (File.Exists(staged)) File.Delete(staged);
+        var expected = new Dictionary<string, (ClientReleaseComponent Component, string Path)>(StringComparer.Ordinal);
+        foreach (var component in components)
+        {
+            var fileName = component is null ? null : ClientUpdatePackage.ExpectedFileName(component.Name);
+            if (component is null || fileName is null || component.FileName != fileName
+                || !expected.TryAdd(component.Name, (component, Path.Combine(directory, fileName + ".new"))))
+                throw new InvalidDataException("Invalid component in release manifest");
+        }
+        if (expected.Values.All(value => File.Exists(value.Path)
+                && ClientExecutableInstaller.Hash(value.Path) == value.Component.Sha256))
+            return expected.ToDictionary(pair => pair.Key, pair => pair.Value.Path, StringComparer.Ordinal);
+        foreach (var value in expected.Values)
+            if (File.Exists(value.Path)) File.Delete(value.Path);
         var archivePath = Path.Combine(directory, "HubShell.zip");
         using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(backend, ReleasePath(manifest.ReleaseId) + "HubShell.zip"));
         using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
@@ -73,7 +95,7 @@ internal sealed class ClientReleaseSource(HttpClient http, Uri backend, string p
             if (size != manifest.ArchiveBytes) throw new InvalidDataException("Incomplete archive");
         }
         onVerify?.Invoke();
-        return await ClientUpdatePackage.ExtractVerifiedExecutableAsync(manifest, archivePath, directory, token);
+        return await ClientUpdatePackage.ExtractVerifiedComponentsAsync(manifest, archivePath, directory, token);
     }
 
     private async Task<byte[]> DownloadAsync(string path, int limit, CancellationToken token)

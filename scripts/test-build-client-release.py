@@ -48,23 +48,57 @@ class ReleasePackagingTests(unittest.TestCase):
     def tearDown(self):
         self.directory.cleanup()
 
-    def build(self, release_id="v2.4.0"):
-        build_release(self.client, self.watchdog, self.output, release_id, "a" * 40, self.key)
+    def build(self, release_id="v2.4.0", components="both"):
+        build_release(
+            self.client, self.watchdog, self.output, release_id, "a" * 40, self.key, components
+        )
 
-    def test_signed_archive_contains_only_executable_and_manifest_matches_bytes(self):
+    def test_signed_archive_contains_selected_components_in_order_and_manifest_matches_bytes(self):
         self.build()
         with zipfile.ZipFile(self.output / "HubShell.zip") as archive:
-            self.assertEqual(archive.namelist(), ["HubShell.exe"])
+            self.assertEqual(
+                archive.namelist(), ["HubShell.exe", "HubShell.Watchdog.exe"]
+            )
             self.assertEqual(archive.read("HubShell.exe"), self.client.read_bytes())
+            self.assertEqual(
+                archive.read("HubShell.Watchdog.exe"), self.watchdog.read_bytes()
+            )
         manifest = json.loads((self.output / "release.json").read_bytes())
+        self.assertEqual(manifest["schemaVersion"], 2)
+        self.assertEqual(manifest["runtime"], "win-x64")
+        self.assertEqual(manifest["minUpdaterProtocol"], 2)
+        self.assertEqual(manifest["maxUpdaterProtocol"], 2)
+        self.assertEqual(manifest["minBackendProtocol"], 1)
+        self.assertEqual(manifest["maxBackendProtocol"], 1)
+        for old_field in ("executableName", "executableSha256", "executableBytes"):
+            self.assertNotIn(old_field, manifest)
         self.assertEqual(
-            manifest["executableSha256"], hashlib.sha256(self.client.read_bytes()).hexdigest()
+            manifest["components"],
+            [
+                {
+                    "name": "gui",
+                    "fileName": "HubShell.exe",
+                    "sha256": hashlib.sha256(self.client.read_bytes()).hexdigest(),
+                    "bytes": self.client.stat().st_size,
+                    "protocol": 1,
+                    "minPeerProtocol": 1,
+                    "maxPeerProtocol": 1,
+                },
+                {
+                    "name": "watchdog",
+                    "fileName": "HubShell.Watchdog.exe",
+                    "sha256": hashlib.sha256(self.watchdog.read_bytes()).hexdigest(),
+                    "bytes": self.watchdog.stat().st_size,
+                    "protocol": 1,
+                    "minPeerProtocol": 1,
+                    "maxPeerProtocol": 1,
+                },
+            ],
         )
         self.assertEqual(
             manifest["archiveSha256"],
             hashlib.sha256((self.output / "HubShell.zip").read_bytes()).hexdigest(),
         )
-        self.assertEqual(manifest["executableBytes"], self.client.stat().st_size)
         self.assertEqual(manifest["archiveBytes"], (self.output / "HubShell.zip").stat().st_size)
         self.assertFalse((self.output / "private.pem").exists())
         subprocess.run(
@@ -81,6 +115,41 @@ class ReleasePackagingTests(unittest.TestCase):
             check=True,
             capture_output=True,
         )
+
+    def test_component_subset_archives_contain_only_selected_files(self):
+        expected = {
+            "both": [
+                ("gui", "HubShell.exe", self.client),
+                ("watchdog", "HubShell.Watchdog.exe", self.watchdog),
+            ],
+            "gui": [("gui", "HubShell.exe", self.client)],
+            "watchdog": [("watchdog", "HubShell.Watchdog.exe", self.watchdog)],
+        }
+        for components, entries in expected.items():
+            with self.subTest(components=components):
+                self.output = self.root / f"release-{components}"
+                self.build(components=components)
+                with zipfile.ZipFile(self.output / "HubShell.zip") as archive:
+                    self.assertEqual(
+                        archive.namelist(), [name for _, name, _ in entries]
+                    )
+                    for _, name, source in entries:
+                        self.assertEqual(archive.read(name), source.read_bytes())
+                manifest = json.loads((self.output / "release.json").read_bytes())
+                self.assertEqual(
+                    [component["name"] for component in manifest["components"]],
+                    [name for name, _, _ in entries],
+                )
+                with zipfile.ZipFile(self.output / "HubShell.Setup.zip") as setup:
+                    self.assertEqual(
+                        set(setup.namelist()),
+                        {"HubShell.exe", "HubShell.Watchdog.exe", "server.ini"},
+                    )
+
+    def test_unknown_components_selection_is_rejected_before_writing_output(self):
+        with self.assertRaises(ValueError):
+            self.build(components="updater")
+        self.assertFalse(self.output.exists())
 
     def test_existing_release_and_non_x64_executable_are_rejected(self):
         self.build()

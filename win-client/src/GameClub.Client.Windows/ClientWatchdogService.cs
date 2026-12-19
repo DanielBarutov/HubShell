@@ -20,16 +20,18 @@ internal sealed class ClientWatchdogService : ServiceBase
     private volatile bool _paused;
     private readonly Func<uint, CancellationToken, Task>? _beforeFirstLaunch;
     private readonly Func<uint, CancellationToken, Task>? _whileRunning;
+    private readonly Action? _onStart;
     private uint? _checkedSession;
     private int _consoleLogon;
 
     public ClientWatchdogService(Func<ClientWatchdogService, CancellationToken, Task>? updateWorker = null, bool startPaused = false,
         Func<uint, CancellationToken, Task>? beforeFirstLaunch = null,
-        Func<uint, CancellationToken, Task>? whileRunning = null)
+        Func<uint, CancellationToken, Task>? whileRunning = null, Action? onStart = null)
     {
         _updateWorker = updateWorker;
         _beforeFirstLaunch = beforeFirstLaunch;
         _whileRunning = whileRunning;
+        _onStart = onStart;
         _paused = startPaused;
         _desktopAclService = new WindowsDesktopAclService(WriteRecoveryLog);
         ServiceName = "HubShell.Watchdog";
@@ -40,6 +42,14 @@ internal sealed class ClientWatchdogService : ServiceBase
 
     protected override void OnStart(string[] args)
     {
+        try
+        {
+            _onStart?.Invoke();
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            WriteRecoveryLog("Ошибка подготовки обновления службы: " + error.GetType().Name, EventLogEntryType.Warning);
+        }
         _checkedSession = null;
         _stop = new CancellationTokenSource();
         _loop = Task.Run(() => WatchAsync(_stop.Token));

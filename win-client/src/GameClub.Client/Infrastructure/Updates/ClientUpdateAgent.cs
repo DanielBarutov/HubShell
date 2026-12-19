@@ -68,7 +68,7 @@ public sealed class ClientUpdateAgent
                 var staging = Path.Combine(_directory, ".updates", item.Id.ToString("N"));
                 if (Directory.Exists(staging) && (File.GetAttributes(staging) & FileAttributes.ReparsePoint) == 0)
                 {
-                    foreach (var name in new[] { "HubShell.zip", "HubShell.exe.new" })
+                    foreach (var name in new[] { "HubShell.zip", "HubShell.exe.new", "HubShell.Watchdog.exe.new" })
                     {
                         var path = Path.Combine(staging, name);
                         if (File.Exists(path) && (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0) File.Delete(path);
@@ -280,7 +280,8 @@ public sealed class ClientUpdateAgent
         token = deadline.Token;
         var source = new ClientReleaseSource(_http, _backend, _publicKey);
         var manifest = await source.LoadManifestAsync(item.ReleaseId, backendProtocol, token);
-        if (manifest.ExecutableSha256 != item.ExecutableSha256)
+        var gui = manifest.RequireGui();
+        if (gui.Sha256 != item.ExecutableSha256)
             throw new InvalidDataException("Signed package does not match deployment");
         var directory = Path.Combine(_directory, ".updates", item.Id.ToString("N"));
         return (manifest, await source.StageAsync(manifest, directory, token));

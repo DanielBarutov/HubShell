@@ -1,11 +1,13 @@
 """Real signature/archive checks and atomic mirror publication without GitHub access."""
 
+import hashlib
 import io
 import json
 import runpy
 import subprocess
 import unittest
 import urllib.error
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -14,6 +16,7 @@ from client_release import (
     IMAGE_ROOT,
     LIMITS,
     download_release,
+    gui_component,
     parse_images,
     publish_mirror_key,
     verify_bundle,
@@ -70,6 +73,41 @@ class ClientReleaseTests(unittest.TestCase):
         response.url = request.full_url
         return response
 
+    def rewrite_client(self, mutate):
+        path = self.directory / "release.json"
+        manifest = json.loads(path.read_bytes())
+        mutate(manifest)
+        path.write_text(json.dumps(manifest))
+        self.resign("release.json")
+
+    def archive_entries(self):
+        with zipfile.ZipFile(self.directory / "HubShell.zip") as archive:
+            return [(name, archive.read(name)) for name in archive.namelist()]
+
+    def write_archive(self, entries):
+        archive_path = self.directory / "HubShell.zip"
+        with zipfile.ZipFile(archive_path, "w") as archive:
+            for name, contents in entries:
+                archive.writestr(name, contents)
+        manifest = json.loads((self.directory / "release.json").read_bytes())
+        manifest["archiveBytes"] = archive_path.stat().st_size
+        manifest["archiveSha256"] = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+        (self.directory / "release.json").write_text(json.dumps(manifest))
+        self.resign("release.json")
+
+    def assert_rejected(self, mutate):
+        original = {
+            name: (self.directory / name).read_bytes()
+            for name in ("release.json", "release.json.sig", "HubShell.zip")
+        }
+        try:
+            mutate()
+            with self.assertRaises(ValueError):
+                verify_bundle(self.directory, "v2.4.0", self.key)
+        finally:
+            for name, contents in original.items():
+                (self.directory / name).write_bytes(contents)
+
     def test_verified_mirror_becomes_visible_only_after_all_files_are_downloaded(self):
         def download(request, timeout):
             self.assertFalse((self.mirror / "v2.4.0").exists())
@@ -95,6 +133,107 @@ class ClientReleaseTests(unittest.TestCase):
             with self.assertRaises(urllib.error.URLError):
                 download_release("v2.4.0", self.mirror, self.key)
         self.assertEqual(list(self.mirror.iterdir()), [])
+
+    def test_client_manifest_schema2_and_component_subset_helper(self):
+        bundle = verify_bundle(self.directory, "v2.4.0", self.key)
+        self.assertEqual(bundle["client"]["schemaVersion"], 2)
+        self.assertEqual(
+            [component["name"] for component in bundle["client"]["components"]],
+            ["gui", "watchdog"],
+        )
+        self.assertEqual(gui_component(bundle["client"])["fileName"], "HubShell.exe")
+        with self.assertRaises(ValueError):
+            gui_component({"components": [{"name": "watchdog"}]})
+
+    def test_watchdog_only_bundle_is_verified_but_has_no_gui_component(self):
+        watchdog = [
+            entry for entry in self.archive_entries() if entry[0] == "HubShell.Watchdog.exe"
+        ]
+        self.write_archive(watchdog)
+        self.rewrite_client(
+            lambda manifest: manifest.update(
+                components=[
+                    component
+                    for component in manifest["components"]
+                    if component["name"] == "watchdog"
+                ]
+            )
+        )
+        bundle = verify_bundle(self.directory, "v2.4.0", self.key)
+        self.assertEqual(
+            [component["name"] for component in bundle["client"]["components"]], ["watchdog"]
+        )
+        with self.assertRaisesRegex(ValueError, "no gui"):
+            gui_component(bundle["client"])
+
+    def test_signed_but_invalid_component_and_protocol_metadata_is_rejected(self):
+        def duplicate_components(manifest):
+            manifest["components"].append(dict(manifest["components"][0]))
+
+        cases = {
+            "missing_components": lambda manifest: manifest.pop("components"),
+            "empty_components": lambda manifest: manifest.update(components=[]),
+            "duplicate_components": duplicate_components,
+            "unknown_component": lambda manifest: manifest["components"][0].update(
+                name="server"
+            ),
+            "wrong_file_name": lambda manifest: manifest["components"][0].update(
+                fileName="Other.exe"
+            ),
+            "wrong_component_hash": lambda manifest: manifest["components"][0].update(
+                sha256="0" * 64
+            ),
+            "wrong_component_bytes": lambda manifest: manifest["components"][0].update(
+                bytes=1
+            ),
+            "invalid_component_protocol": lambda manifest: manifest["components"][0].update(
+                protocol=0
+            ),
+            "invalid_component_peer_range": lambda manifest: manifest["components"][0].update(
+                minPeerProtocol=2, maxPeerProtocol=1
+            ),
+            "incompatible_gui_requirement": lambda manifest: manifest["components"][0].update(
+                minPeerProtocol=2, maxPeerProtocol=2
+            ),
+            "incompatible_watchdog_requirement": lambda manifest: manifest["components"][1].update(
+                minPeerProtocol=2, maxPeerProtocol=2
+            ),
+            "invalid_updater_protocol": lambda manifest: manifest.update(
+                minUpdaterProtocol=3, maxUpdaterProtocol=2
+            ),
+            "zero_backend_protocol": lambda manifest: manifest.update(
+                minBackendProtocol=0, maxBackendProtocol=1
+            ),
+            "schema_one": lambda manifest: manifest.update(schemaVersion=1),
+            "invalid_commit": lambda manifest: manifest.update(commit="bad"),
+        }
+        for label, mutate in cases.items():
+            with self.subTest(label=label):
+                self.assert_rejected(lambda mutate=mutate: self.rewrite_client(mutate))
+
+    def test_signed_invalid_archive_content_and_metadata_is_rejected(self):
+        entries = self.archive_entries()
+
+        def write(entries):
+            self.write_archive(entries)
+
+        cases = {
+            "extra_archive_entry": lambda: write([*entries, ("extra.txt", b"extra")]),
+            "missing_archive_entry": lambda: write(entries[:1]),
+            "reordered_archive_entries": lambda: write(list(reversed(entries))),
+            "changed_archive_entry": lambda: write(
+                [(name, b"changed" if name == "HubShell.exe" else contents) for name, contents in entries]
+            ),
+            "wrong_archive_hash": lambda: self.rewrite_client(
+                lambda manifest: manifest.update(archiveSha256="0" * 64)
+            ),
+            "wrong_archive_bytes": lambda: self.rewrite_client(
+                lambda manifest: manifest.update(archiveBytes=1)
+            ),
+        }
+        for label, mutate in cases.items():
+            with self.subTest(label=label):
+                self.assert_rejected(mutate)
 
     def test_corrupt_zip_and_untrusted_signature_are_rejected(self):
         archive = self.directory / "HubShell.zip"

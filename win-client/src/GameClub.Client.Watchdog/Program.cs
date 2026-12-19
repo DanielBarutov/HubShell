@@ -31,13 +31,16 @@ internal static class Program
         }
         var origin = DeploymentSettings.ServerAddress;
         var key = ClientReleaseSource.EmbeddedPublicKey();
+        Action onStart = WindowsServiceUpdateBootstrap.OnServiceStart;
         var service = origin is not null && key is not null
             ? new ClientWatchdogService(beforeFirstLaunch: (session, token) =>
                 StartupClientUpdate.RunWithStartupRetriesAsync(
                     attemptToken => WindowsStartupUpdate.RunAsync(origin, key, session, attemptToken),
                     Task.Delay, token),
-                whileRunning: (session, token) => WindowsStartupUpdate.CheckManualAsync(origin, key, session, token))
-            : new ClientWatchdogService(WindowsClientUpdateRuntime.RunAsync, WindowsClientUpdateRuntime.RequiresRecovery());
+                whileRunning: (session, token) => WindowsStartupUpdate.CheckManualAsync(origin, key, session, token),
+                onStart: onStart)
+            : new ClientWatchdogService(WindowsClientUpdateRuntime.RunAsync,
+                WindowsClientUpdateRuntime.RequiresRecovery(), onStart: onStart);
         ServiceBase.Run(service);
         return 0;
     }

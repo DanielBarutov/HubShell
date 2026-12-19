@@ -52,7 +52,10 @@ class ClientSyncTests(unittest.TestCase):
         self.root = Path(self.temporary.name)
         self.backend = Backend()
         self.bundle = {
-            "client": {"releaseId": "v-new", "executableSha256": "a" * 64},
+            "client": {
+                "releaseId": "v-new",
+                "components": [{"name": "gui", "fileName": "HubShell.exe", "sha256": "a" * 64}],
+            },
             "server": {
                 "images": {
                     f"HUBSHELL_{key}_IMAGE": f"{IMAGE_ROOT}/{name}@sha256:{'a' * 64}"
@@ -92,7 +95,7 @@ class ClientSyncTests(unittest.TestCase):
         mirror = self.root / "mirror"
         key = self.root / "trusted.pem"
         self.backend.lost = True
-        verified = {"client": {"executableSha256": "b" * 64}}
+        verified = {"client": {"components": [{"name": "gui", "sha256": "b" * 64}]}}
         with patch.dict(publish.__globals__, {"verify_bundle": unittest.mock.Mock(return_value=verified)}):
             with self.assertRaises(ConnectionResetError):
                 publish(self.backend, self.bundle, self.root, [], mirror=mirror, public_key=key)
@@ -103,7 +106,9 @@ class ClientSyncTests(unittest.TestCase):
     def test_previous_invalid_or_different_bundle_is_not_retained(self):
         for verification in (
             unittest.mock.Mock(side_effect=ValueError("incompatible protocol")),
-            unittest.mock.Mock(return_value={"client": {"executableSha256": "c" * 64}}),
+            unittest.mock.Mock(
+                return_value={"client": {"components": [{"name": "gui", "sha256": "c" * 64}]}}
+            ),
         ):
             with self.subTest(verification=verification):
                 self.backend.policy = {
@@ -117,6 +122,13 @@ class ClientSyncTests(unittest.TestCase):
                         mirror=self.root / "mirror", public_key=self.root / "trusted.pem",
                     )
                 self.assertEqual(result["accepted_release_ids"], ["v-new"])
+
+    def test_release_without_gui_component_is_rejected_before_assignment(self):
+        self.bundle["client"]["components"] = []
+        with self.assertRaisesRegex(ValueError, "no gui"):
+            publish(self.backend, self.bundle, self.root, [])
+        self.assertEqual(self.backend.posts, [])
+        self.assertFalse((self.root / "assignment.json").exists())
 
     def test_unhealthy_backend_never_publishes(self):
         """Неготовый backend не получает назначение и не создаёт journal успешной доставки."""

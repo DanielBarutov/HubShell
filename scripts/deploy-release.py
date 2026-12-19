@@ -17,7 +17,7 @@ import uuid
 from pathlib import Path
 
 from cd_http import JsonApi, persist_images
-from client_release import download_release, release_id
+from client_release import download_release, gui_component, release_id
 from client_update_cd import advance, save_report, write_json
 from server_deployment import ComposeServer, MaintenanceBlocked
 
@@ -56,19 +56,20 @@ def select_release(root: Path, requested: str | None) -> str:
 
 def run_delivery(api, server, dockhand, bundle: dict, job: Path, timeout: float) -> dict:
     target = bundle["client"]
+    target_sha256 = gui_component(target)["sha256"]
     state_path = job / "job.json"
     if state_path.exists():
         state = json.loads(state_path.read_bytes())
         if (state["release_id"], state["executable_sha256"]) != (
             target["releaseId"],
-            target["executableSha256"],
+            target_sha256,
         ):
             raise ValueError("Existing CD job belongs to different release content")
     else:
         state = {
             "operation_id": str(uuid.uuid4()),
             "release_id": target["releaseId"],
-            "executable_sha256": target["executableSha256"],
+            "executable_sha256": target_sha256,
             "deployment_id": None,
         }
         write_json(state_path, state)
@@ -186,6 +187,7 @@ def deploy_independent(args, root: Path) -> None:
     bundle = download_release(version, mirror_directory(), args.public_key)
     if version != f"commit-{bundle['server']['commit']}":
         raise ValueError("Signed release does not match the requested commit.")
+    gui_component(bundle["client"])
     repository = Path(__file__).resolve().parents[1]
     checkout_release(repository, bundle["server"]["commit"])
     images = bundle["server"]["images"]

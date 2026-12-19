@@ -64,6 +64,15 @@ public sealed class ClientExecutableInstallerTests
         Assert.Equal("old executable", File.ReadAllText(fixture.Installer.ExecutablePath));
     }
 
+    [Fact]
+    public void PackageWithoutGuiComponentCannotReplaceGui()
+    {
+        using var fixture = new Installation(includeGui: false);
+        Assert.Throws<InvalidDataException>(() =>
+            fixture.Installer.Install(fixture.Staged, fixture.Manifest, fixture.Journal));
+        Assert.Equal("old executable", File.ReadAllText(fixture.Installer.ExecutablePath));
+    }
+
     private sealed class Installation : IDisposable
     {
         private readonly string _root = Path.Combine(Path.GetTempPath(), "hubshell-installer-" + Guid.NewGuid().ToString("N"));
@@ -74,7 +83,7 @@ public sealed class ClientExecutableInstallerTests
         public ClientReleaseManifest Manifest { get; }
         public ClientUpdateJournal Journal { get; }
 
-        public Installation()
+        public Installation(bool includeGui = true)
         {
             Directory.CreateDirectory(_root);
             Directory.CreateDirectory(Path.Combine(_root, "staging"));
@@ -85,8 +94,13 @@ public sealed class ClientExecutableInstallerTests
             State = new ClientUpdateStateStore(_root);
             Installer = new ClientExecutableInstaller(_root, State);
             var hash = ClientExecutableInstaller.Hash(Staged);
-            Manifest = new ClientReleaseManifest(1, "v2.4.0", new string('a', 40), "win-x64",
-                "HubShell.exe", hash, new FileInfo(Staged).Length, new string('b', 64), 1, 1, 1, 1, 1);
+            var components = includeGui
+                ? new[] { new ClientReleaseComponent("gui", "HubShell.exe", hash,
+                    new FileInfo(Staged).Length, 1, 1, 1) }
+                : new[] { new ClientReleaseComponent("watchdog", "HubShell.Watchdog.exe",
+                    new string('c', 64), 1, 1, 1, 1) };
+            Manifest = new ClientReleaseManifest(2, "v2.4.0", new string('a', 40), "win-x64",
+                components, new string('b', 64), 1, 2, 2, 1, 1);
             Journal = new ClientUpdateJournal(Guid.NewGuid(), Guid.NewGuid(), "v2.4.0", hash, "prepared", true);
         }
 

@@ -145,7 +145,9 @@ public sealed class ClientUpdatePackageTests
             async (manifest, token) =>
             {
                 launched = true;
-                Assert.Equal(package.Manifest, manifest);
+                Assert.Equal(package.Manifest.ReleaseId, manifest.ReleaseId);
+                Assert.Equal(package.Manifest.Components, manifest.Components);
+                Assert.Equal(package.Manifest.ArchiveSha256, manifest.ArchiveSha256);
                 Assert.Equal(package.Executable, await File.ReadAllBytesAsync(executable, token));
                 Assert.True(new ClientUpdateStateStore(directory).Read()!.Blocked);
                 return healthy;
@@ -314,11 +316,11 @@ public sealed class ClientUpdatePackageTests
         var signature = package.Sign(bytes);
         bytes[^1] ^= 1;
         Assert.Throws<CryptographicException>(() => ClientUpdatePackage.VerifyManifest(
-            bytes, signature, package.PublicKey, 1, 1));
+            bytes, signature, package.PublicKey, 1, 2));
         using var otherKey = RSA.Create(2048);
         Assert.Throws<CryptographicException>(() => ClientUpdatePackage.VerifyManifest(
             package.ManifestBytes(), package.Sign(package.ManifestBytes()),
-            otherKey.ExportSubjectPublicKeyInfoPem(), 1, 1));
+            otherKey.ExportSubjectPublicKeyInfoPem(), 1, 2));
     }
 
     [Theory]
@@ -355,7 +357,9 @@ public sealed class ClientUpdatePackageTests
         await Assert.ThrowsAsync<InvalidDataException>(() =>
             ClientUpdatePackage.ExtractVerifiedExecutableAsync(valid, package.ArchivePath, package.Staging));
         using var wrongExe = new Package();
-        var manifest = wrongExe.Verify(wrongExe.Manifest with { ExecutableSha256 = new string('b', 64) });
+        var manifest = wrongExe.Verify(wrongExe.Manifest with {
+            Components = new[] { wrongExe.Manifest.Components[0] with { Sha256 = new string('b', 64) } }
+        });
         await Assert.ThrowsAsync<InvalidDataException>(() =>
             ClientUpdatePackage.ExtractVerifiedExecutableAsync(manifest, wrongExe.ArchivePath, wrongExe.Staging));
         Assert.False(File.Exists(Path.Combine(wrongExe.Staging, "HubShell.exe.new")));
@@ -377,10 +381,144 @@ public sealed class ClientUpdatePackageTests
     public void SignedButIncompatibleOrUnsafeMetadataIsRejected()
     {
         using var package = new Package();
-        Assert.Throws<InvalidDataException>(() => package.Verify(package.Manifest with { MinUpdaterProtocol = 2 }));
+        Assert.Throws<InvalidDataException>(() => package.Verify(package.Manifest with { MinUpdaterProtocol = 3 }));
+        Assert.Throws<InvalidDataException>(() => package.Verify(package.Manifest with {
+            MinUpdaterProtocol = 1, MaxUpdaterProtocol = 1 }));
         Assert.Throws<InvalidDataException>(() => package.Verify(package.Manifest with { MaxBackendProtocol = 0 }));
         Assert.Throws<InvalidDataException>(() => package.Verify(package.Manifest with { ReleaseId = "../release" }));
-        Assert.Throws<InvalidDataException>(() => package.Verify(package.Manifest with { ExecutableBytes = long.MaxValue }));
+        Assert.Throws<InvalidDataException>(() => package.Verify(package.Manifest with {
+            Components = new[] { package.Manifest.Components[0] with { Bytes = long.MaxValue } } }));
+        Assert.Throws<InvalidDataException>(() => ClientUpdatePackage.VerifyManifest(
+            package.ManifestBytes(), package.Sign(package.ManifestBytes()), package.PublicKey, 1, 1));
+        Assert.Throws<InvalidDataException>(() => ClientUpdatePackage.VerifyManifest(
+            package.ManifestBytes(), package.Sign(package.ManifestBytes()), package.PublicKey, 2, 2));
+    }
+
+    [Fact]
+    public void SchemaTwoManifestRejectsOldOrMalformedFields()
+    {
+        using var package = new Package();
+        var gui = package.Manifest.Components[0];
+        var watchdog = new ClientReleaseComponent("watchdog", "HubShell.Watchdog.exe",
+            package.Manifest.ArchiveSha256, 1, 1, 1, 1);
+        var invalid = new[]
+        {
+            package.Manifest with { SchemaVersion = 1 },
+            package.Manifest with { Components = Array.Empty<ClientReleaseComponent>() },
+            package.Manifest with { Components = new[] { gui, gui } },
+            package.Manifest with { Components = new[] { gui, watchdog, watchdog } },
+            package.Manifest with { Components = new[] { gui with { Name = "server" } } },
+            package.Manifest with { Components = new[] { gui with { FileName = "HubShell.Watchdog.exe" } } },
+            package.Manifest with { Components = new[] { gui with { Sha256 = new string('A', 64) } } },
+            package.Manifest with { Components = new[] { gui with { Bytes = 0 } } },
+            package.Manifest with { Components = new[] { gui with { Bytes = 536870913 } } },
+            package.Manifest with { Components = new[] { gui with { Protocol = 0 } } },
+            package.Manifest with { Components = new[] { gui with { MinPeerProtocol = 0 } } },
+            package.Manifest with { Components = new[] { gui with { MinPeerProtocol = 2, MaxPeerProtocol = 1 } } },
+            package.Manifest with { ArchiveBytes = 0 },
+            package.Manifest with { ArchiveBytes = 536870913 },
+            package.Manifest with { ArchiveSha256 = new string('z', 64) },
+            package.Manifest with { MinBackendProtocol = 2, MaxBackendProtocol = 1 },
+            package.Manifest with { Commit = new string('A', 40) },
+        };
+        foreach (var manifest in invalid)
+            Assert.Throws<InvalidDataException>(() => package.Verify(manifest));
+        var bytes = package.ManifestBytes();
+        var json = Encoding.UTF8.GetString(bytes);
+        var withUnknown = Encoding.UTF8.GetBytes(json.Insert(json.LastIndexOf('}'), ",\"unexpected\":1"));
+        Assert.Throws<JsonException>(() => ClientUpdatePackage.VerifyManifest(
+            withUnknown, package.Sign(withUnknown), package.PublicKey, 1, 2));
+        var component = JsonSerializer.Serialize(gui, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+        var badComponent = Encoding.UTF8.GetBytes(json.Replace(component,
+            component.Insert(component.LastIndexOf('}'), ",\"unexpected\":1")));
+        Assert.Throws<JsonException>(() => ClientUpdatePackage.VerifyManifest(
+            badComponent, package.Sign(badComponent), package.PublicKey, 1, 2));
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task SignedSubsetArchiveExtractsEveryManifestComponent(bool gui, bool watchdog)
+    {
+        using var package = new Package(gui: gui, watchdog: watchdog);
+        var manifest = package.Verify();
+        var staged = await ClientUpdatePackage.ExtractVerifiedComponentsAsync(
+            manifest, package.ArchivePath, package.Staging);
+        Assert.Equal((gui ? 1 : 0) + (watchdog ? 1 : 0), staged.Count);
+        if (gui)
+        {
+            Assert.Equal(package.Executable, await File.ReadAllBytesAsync(staged["gui"]));
+            Assert.Equal(Path.Combine(package.Staging, "HubShell.exe.new"), staged["gui"]);
+            Assert.Equal(package.Executable, await File.ReadAllBytesAsync(
+                await ClientUpdatePackage.ExtractVerifiedExecutableAsync(
+                    manifest, package.ArchivePath, Path.Combine(package.Staging, "gui-path"))));
+        }
+        else
+        {
+            Assert.Equal(package.Watchdog, await File.ReadAllBytesAsync(staged["watchdog"]));
+            Assert.Equal(Path.Combine(package.Staging, "HubShell.Watchdog.exe.new"), staged["watchdog"]);
+        }
+        Assert.Equal("existing configuration", await File.ReadAllTextAsync(package.ConfigurationPath));
+    }
+
+    [Fact]
+    public async Task ReleaseSourceStagesAllComponentsAndReturnsGuiPath()
+    {
+        using var package = new Package(gui: true, watchdog: true);
+        using var http = new HttpClient(new ReleaseMirror(package));
+        var source = new ClientReleaseSource(http, new Uri("http://club.local"), package.PublicKey);
+        var manifest = await source.LoadCurrentManifestAsync(CancellationToken.None);
+        var staged = await source.StageComponentsAsync(manifest, package.Staging, CancellationToken.None);
+        Assert.Equal(package.Executable, await File.ReadAllBytesAsync(staged["gui"]));
+        Assert.Equal(package.Watchdog, await File.ReadAllBytesAsync(staged["watchdog"]));
+        Assert.Equal(staged["gui"], await source.StageAsync(manifest, package.Staging, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task ArchiveMustMatchManifestOrderAndComponents()
+    {
+        using var reversed = new Package(gui: true, watchdog: true, reverseEntries: true);
+        await Assert.ThrowsAsync<InvalidDataException>(() => ClientUpdatePackage.ExtractVerifiedComponentsAsync(
+            reversed.Verify(), reversed.ArchivePath, reversed.Staging));
+        using var missing = new Package(watchdog: true, archiveWatchdog: false);
+        await Assert.ThrowsAsync<InvalidDataException>(() => ClientUpdatePackage.ExtractVerifiedComponentsAsync(
+            missing.Verify(), missing.ArchivePath, missing.Staging));
+        using var wrongHash = new Package(watchdog: true);
+        var manifest = wrongHash.Verify(wrongHash.Manifest with {
+            Components = new[] {
+                wrongHash.Manifest.Components[0],
+                wrongHash.Manifest.Components[1] with { Sha256 = new string('b', 64) }
+            }
+        });
+        await Assert.ThrowsAsync<InvalidDataException>(() => ClientUpdatePackage.ExtractVerifiedComponentsAsync(
+            manifest, wrongHash.ArchivePath, wrongHash.Staging));
+        Assert.False(File.Exists(Path.Combine(wrongHash.Staging, "HubShell.exe.new")));
+        Assert.False(File.Exists(Path.Combine(wrongHash.Staging, "HubShell.Watchdog.exe.new")));
+    }
+
+    [Fact]
+    public async Task WatchdogOnlyPackageCannotBeExtractedAsGuiExecutable()
+    {
+        using var package = new Package(gui: false, watchdog: true);
+        var manifest = package.Verify();
+        var staged = await ClientUpdatePackage.ExtractVerifiedComponentsAsync(
+            manifest, package.ArchivePath, package.Staging);
+        Assert.Equal(package.Watchdog, await File.ReadAllBytesAsync(staged["watchdog"]));
+        await Assert.ThrowsAsync<InvalidDataException>(() => ClientUpdatePackage.ExtractVerifiedExecutableAsync(
+            manifest, package.ArchivePath, Path.Combine(package.Staging, "second")));
+    }
+
+    [Fact]
+    public async Task FailedMultiComponentExtractionRemovesCreatedFilesOnly()
+    {
+        using var package = new Package(watchdog: true);
+        Directory.CreateDirectory(package.Staging);
+        var existing = Path.Combine(package.Staging, "HubShell.Watchdog.exe.new");
+        await File.WriteAllTextAsync(existing, "previous staged data");
+        await Assert.ThrowsAsync<IOException>(() => ClientUpdatePackage.ExtractVerifiedComponentsAsync(
+            package.Verify(), package.ArchivePath, package.Staging));
+        Assert.False(File.Exists(Path.Combine(package.Staging, "HubShell.exe.new")));
+        Assert.Equal("previous staged data", await File.ReadAllTextAsync(existing));
     }
 
     private sealed class Package : IDisposable
@@ -388,28 +526,48 @@ public sealed class ClientUpdatePackageTests
         private readonly RSA _key = RSA.Create(2048);
         private readonly string _root = Path.Combine(Path.GetTempPath(), "hubshell-update-" + Guid.NewGuid().ToString("N"));
         public byte[] Executable { get; } = Encoding.UTF8.GetBytes("MZ test executable content");
+        public byte[] Watchdog { get; } = Encoding.UTF8.GetBytes("MZ test watchdog content");
         public string ArchivePath => Path.Combine(_root, "HubShell.zip");
         public string Staging => Path.Combine(_root, "staging");
         public string ConfigurationPath => Path.Combine(_root, "server.ini");
         public string PublicKey => _key.ExportSubjectPublicKeyInfoPem();
         public ClientReleaseManifest Manifest { get; }
 
-        public Package(string entryName = "HubShell.exe", bool extraEntry = false, bool symlink = false)
+        public Package(string entryName = "HubShell.exe", bool extraEntry = false, bool symlink = false,
+            bool gui = true, bool watchdog = false, bool reverseEntries = false, bool archiveWatchdog = true)
         {
             Directory.CreateDirectory(_root);
             File.WriteAllText(ConfigurationPath, "existing configuration");
+            var components = new List<ClientReleaseComponent>();
+            if (gui)
+                components.Add(new("gui", "HubShell.exe", Hash(Executable), Executable.Length, 1, 1, 1));
+            if (watchdog)
+                components.Add(new("watchdog", "HubShell.Watchdog.exe", Hash(Watchdog), Watchdog.Length, 1, 1, 1));
             using (var archive = ZipFile.Open(ArchivePath, ZipArchiveMode.Create))
             {
-                var entry = archive.CreateEntry(entryName);
-                if (symlink) entry.ExternalAttributes = unchecked((int)0xA1FF0000);
-                using (var output = entry.Open()) output.Write(Executable);
+                var entries = new List<(string Name, byte[] Bytes)>();
+                if (entryName == "HubShell.exe")
+                {
+                    if (gui) entries.Add(("HubShell.exe", Executable));
+                    if (watchdog && archiveWatchdog) entries.Add(("HubShell.Watchdog.exe", Watchdog));
+                }
+                else entries.Add((entryName, Executable));
+                if (reverseEntries) entries.Reverse();
+                foreach (var (name, bytes) in entries)
+                {
+                    var entry = archive.CreateEntry(name);
+                    if (symlink) entry.ExternalAttributes = unchecked((int)0xA1FF0000);
+                    using (var output = entry.Open()) output.Write(bytes);
+                }
                 if (extraEntry) archive.CreateEntry("server.ini");
             }
-            Manifest = new ClientReleaseManifest(1, "v2.4.0", new string('a', 40), "win-x64", "HubShell.exe",
-                Convert.ToHexString(SHA256.HashData(Executable)).ToLowerInvariant(), Executable.Length,
-                Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(ArchivePath))).ToLowerInvariant(),
-                new FileInfo(ArchivePath).Length, 1, 1, 1, 1);
+            Manifest = new ClientReleaseManifest(2, "v2.4.0", new string('a', 40), "win-x64",
+                components.ToArray(),
+                Hash(File.ReadAllBytes(ArchivePath)), new FileInfo(ArchivePath).Length, 2, 2, 1, 1);
         }
+
+        private static string Hash(byte[] bytes) =>
+            Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
 
         public byte[] ManifestBytes(ClientReleaseManifest? manifest = null) => JsonSerializer.SerializeToUtf8Bytes(
             manifest ?? Manifest, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
@@ -417,7 +575,7 @@ public sealed class ClientUpdatePackageTests
         public ClientReleaseManifest Verify(ClientReleaseManifest? manifest = null)
         {
             var bytes = ManifestBytes(manifest);
-            return ClientUpdatePackage.VerifyManifest(bytes, Sign(bytes), PublicKey, 1, 1);
+            return ClientUpdatePackage.VerifyManifest(bytes, Sign(bytes), PublicKey, 1, 2);
         }
 
         public void Dispose()
