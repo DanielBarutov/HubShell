@@ -1,0 +1,7 @@
+<Project>
+  <!-- Transport.Tests lives in tests/ next to GameClub.Client.Tests; isolate its
+       obj/ directory so restore assets do not overwrite each other. -->
+  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'Transport.Tests'">
+    <BaseIntermediateOutputPath>obj\Transport.Tests\</BaseIntermediateOutputPath>
+  </PropertyGroup>
+</Project>
