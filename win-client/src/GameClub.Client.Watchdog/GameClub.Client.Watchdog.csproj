@@ -29,5 +29,6 @@
     <Compile Include="../GameClub.Client.Windows/WindowsDesktopAclProtocol.cs" Link="WindowsDesktopAclProtocol.cs" />
     <Compile Include="../GameClub.Client.Windows/WindowsDesktopAclPlatform.cs" Link="WindowsDesktopAclPlatform.cs" />
     <Compile Include="../GameClub.Client.Windows/WindowsDesktopAclService.cs" Link="WindowsDesktopAclService.cs" />
+    <Compile Include="../GameClub.Client.Windows/WindowsDesktopAclSddl.cs" Link="WindowsDesktopAclSddl.cs" />
   </ItemGroup>
 </Project>

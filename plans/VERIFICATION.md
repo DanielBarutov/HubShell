@@ -1,5 +1,9 @@
 # Verification matrix
 
+### 2026-12-19 — сборка Watchdog с SDDL ACL
+
+CI `6c5c7d9` падал на `dotnet publish` `GameClub.Client.Watchdog` с `CS0103: WindowsDesktopAclSddl does not exist`: новый файл `WindowsDesktopAclSddl.cs` не был подключён в `GameClub.Client.Watchdog.csproj`, который линкует файлы `GameClub.Client.Windows` явно. Файл добавлен в csproj; сборка `GameClub.Client.Watchdog` Release win-x64 x64 прошла без ошибок и предупреждений, `git diff --check` чист. Повторный CI-релиз и Windows-проверка ACL не выполнены.
+
 ### 2026-12-19 — CD: совместимость с schema 1 и сохранение accepted release_id
 
 На TrueNAS деплой `commit-39821ef` сначала не прошёл из-за старого checkout `e924073` (schema 1); после разового обновления checkout на `39821ef` сервер развёрнут и назначен выпуск `commit-39821ef...`. Новые `scripts/client_release.py` и `scripts/sync-client-release.py` теперь принимают зеркальный релиз schema 1 при проверке предыдущего выпуска и сохраняют уже принятые `accepted_release_ids` текущей policy при следующем назначении; при превышении лимита 32 — прежняя ошибка. Проверено на Linux: `test-build-client-release.py` — 7 OK, `test-client-release.py` — 15 OK, `test-sync-client-release.py` — 16 OK, `test-deploy-release.py` — 11 OK, `git diff --check` чист. Реальная повторная публикация policy и проверка подписанного schema-1 релиза `e924073` на TrueNAS не выполнялись.
