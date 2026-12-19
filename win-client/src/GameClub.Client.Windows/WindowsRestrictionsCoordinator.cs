@@ -17,7 +17,7 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
         WindowsRestrictionsSnapshot? Target = null,
         Guid? Applied = null,
         Policy[]? Policies = null,
-        DesktopAcl[]? Desktops = null,
+        bool DesktopAclActive = false,
         Dictionary<string, Value>? Layout = null,
         DateTimeOffset? LiftUntil = null,
         bool RestoreReportPending = false,
@@ -42,6 +42,9 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
     private Guid? _diagnosticVersion;
     private string _stage = "state";
     private string? _desktopPath;
+    private string? _reasonOverride;
+    private int? _hresultOverride;
+    private int? _win32Override;
 
     private Guid? StoredVersion => _state?.Target?.Version ?? _state?.Applied;
 
@@ -49,7 +52,7 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
     internal bool NeedsRestoreReport => _state?.RestoreReportPending == true && !LiftActive && !_failedLocally;
     internal bool RestoreFailed => _failedLocally && LiftActive && !_liftInThisProcess;
     internal bool CanLift => _right && !LiftActive && !_failedLocally && !NeedsRestoreReport &&
-        (_state?.Policies?.Length > 0 || _state?.Desktops?.Length > 0 || CanSaveLayout);
+        (_state?.Policies?.Length > 0 || _state?.DesktopAclActive == true || CanSaveLayout);
     internal bool CanSaveLayout => _state?.Target?.RestoreShortcutLayout == true;
     internal bool CanOpenMaintenanceDesktop => _state is not null &&
         (_state?.Target?.CleanChromeProfile == true || _desired?.CleanChromeProfile == true
@@ -85,10 +88,10 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
             (_desktopExposed || _maintenanceWasOpen);
     }
 
-    internal bool Reconcile(bool maintenance, bool desktopExposed, bool sessionActive,
-        Func<Guid, string?> confirmedWallpaper)
+    internal async Task<bool> ReconcileAsync(bool maintenance, bool desktopExposed, bool sessionActive,
+        Func<Guid, string?> confirmedWallpaper, CancellationToken token)
     {
-        return Run(() =>
+        return await RunAsync(async () =>
         {
             _state ??= Load();
             _diagnosticVersion = StoredVersion;
@@ -117,7 +120,7 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
                     Save(state with { Target = target, Applied = null, WallpaperPath = wallpaper });
                 if (returning)
                     RestoreWallpaper(target);
-                Apply(target, lifted: inLift, maintenance);
+                await ApplyAsync(target, lifted: inLift, maintenance, token);
                 appliedInThisPass = true;
                 _stage = "state";
                 Save(_state! with { Applied = target.Version });
@@ -125,7 +128,7 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
             else if (returning && state.Target is { } applied)
             {
                 RestoreWallpaper(applied);
-                Apply(applied, lifted: false, maintenance);
+                await ApplyAsync(applied, lifted: false, maintenance, token);
                 appliedInThisPass = true;
             }
 
@@ -160,14 +163,14 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
         }, "reconcile");
     }
 
-    internal bool Lift(DateTimeOffset until)
+    internal async Task<bool> LiftAsync(DateTimeOffset until, CancellationToken token)
     {
         if (!CanLift || _state?.Target is not { } target || until <= DateTimeOffset.UtcNow)
             return false;
-        return Run(() =>
+        return await RunAsync(async () =>
         {
             Save(_state with { LiftUntil = until, RestoreReportPending = true });
-            Apply(target, lifted: true, maintenance: true);
+            await ApplyAsync(target, lifted: true, maintenance: true, token);
             _liftInThisProcess = true;
             WriteDiagnostic("lifted", "lift", "complete", target.Version);
         }, "lift");
@@ -211,27 +214,25 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
             throw new InvalidOperationException("The assigned wallpaper could not be restored");
     }
 
-    private void Apply(WindowsRestrictionsSnapshot target, bool lifted, bool maintenance)
+    private async Task ApplyAsync(WindowsRestrictionsSnapshot target, bool lifted, bool maintenance,
+        CancellationToken token)
     {
         _stage = "desktop_acl";
-        var commonDesktop = Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory);
-        var desktops = new[] { commonDesktop, Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory) }
-            .Distinct(StringComparer.OrdinalIgnoreCase);
-        if (target.ReadOnlyDesktop && !lifted && _state!.Desktops is null)
-            Save(_state with { Desktops = desktops.Where(path => !DesktopIsReadOnly(path)).Select(CaptureDesktopAcl).ToArray() });
-        foreach (var desktop in _state!.Desktops ?? [])
+        var acl = await WindowsDesktopAclClient.SyncAsync(target.ReadOnlyDesktop, lifted,
+            lifted ? _state!.LiftUntil : null, token);
+        _stage = acl.Stage ?? "desktop_acl";
+        _desktopPath = acl.Path;
+        if (!acl.Ok)
         {
-            var shared = string.Equals(desktop.Path, commonDesktop, StringComparison.OrdinalIgnoreCase);
-            _stage = shared ? "public_desktop_acl" : "user_desktop_acl";
-            _desktopPath = desktops.Contains(desktop.Path, StringComparer.OrdinalIgnoreCase) ? desktop.Path : null;
-            SetDesktopAcl(desktop, target.ReadOnlyDesktop && !lifted);
+            _reasonOverride = acl.Reason ?? "operation_failed";
+            _hresultOverride = acl.HResult;
+            _win32Override = acl.Win32 == 0 ? null : acl.Win32;
+            throw DesktopAclError(acl.Reason);
         }
         _desktopPath = null;
         _stage = "desktop_acl";
-        if (target.ReadOnlyDesktop && !lifted && desktops.Any(path => !DesktopIsReadOnly(path)))
-            throw new InvalidOperationException("The desktop still permits changes");
-        if (!target.ReadOnlyDesktop && _state.Desktops is not null)
-            Save(_state with { Desktops = null });
+        if (_state!.DesktopAclActive != acl.Active)
+            Save(_state with { DesktopAclActive = acl.Active });
 
         _stage = "shortcut_layout";
         if (target.RestoreShortcutLayout && _state.Layout is null)
@@ -358,14 +359,24 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
         _stage = previousStage;
     }
 
-    private bool Run(Action action, string operation, bool clearErrors = true)
+    private bool Run(Action action, string operation, bool clearErrors = true) =>
+        RunAsync(() =>
+        {
+            action();
+            return Task.CompletedTask;
+        }, operation, clearErrors).GetAwaiter().GetResult();
+
+    private async Task<bool> RunAsync(Func<Task> action, string operation, bool clearErrors = true)
     {
         _diagnosticVersion = StoredVersion;
         _stage = "state";
         _desktopPath = null;
+        _reasonOverride = null;
+        _hresultOverride = null;
+        _win32Override = null;
         try
         {
-            action();
+            await action();
             if (clearErrors)
             {
                 _failed = null;
@@ -394,7 +405,7 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
         if (error is not null)
         {
             // Never copy exception messages to the transport record.
-            var reason = error switch
+            var reason = _reasonOverride ?? error switch
             {
                 UnauthorizedAccessException or System.Security.SecurityException => "access_denied",
                 Win32Exception { NativeErrorCode: 5 } => "access_denied",
@@ -409,9 +420,9 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
                 IOException => "io_error",
                 _ => "operation_failed",
             };
-            line += $" reason={reason} hresult=0x{error.HResult:X8}";
-            if (error is Win32Exception windowsError)
-                line += FormattableString.Invariant($" win32={windowsError.NativeErrorCode}");
+            line += $" reason={reason} hresult=0x{(_hresultOverride ?? error.HResult):X8}";
+            if ((_win32Override ?? (error as Win32Exception)?.NativeErrorCode) is { } win32)
+                line += FormattableString.Invariant($" win32={win32}");
             // shortcut: export ordinary profile Desktop paths only; extend explicitly for other layouts.
             if (stage is "public_desktop_acl" or "user_desktop_acl" && _desktopPath is { } desktop &&
                 Regex.IsMatch(desktop, @"\A[A-Za-z]:\\Users\\[\p{L}\p{N}_. -]{1,64}\\Desktop\z", RegexOptions.IgnoreCase))
@@ -425,5 +436,18 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
 
     private static bool IsWindowsError(Exception error) => error is IOException or UnauthorizedAccessException or
         System.Security.SecurityException or Win32Exception or InvalidOperationException or
-        CryptographicException or JsonException or ArgumentException;
+        CryptographicException or JsonException or InvalidDataException or ArgumentException;
+
+    private static Exception DesktopAclError(string? reason) => reason switch
+    {
+        "access_denied" => new UnauthorizedAccessException("Desktop ACL access was denied"),
+        "windows_error" => new Win32Exception(0),
+        "acl_changed" => new InvalidOperationException("Desktop permissions were changed outside HubShell"),
+        "desktop_writable" => new InvalidOperationException("The desktop still permits changes"),
+        "redirected_path" => new IOException("Windows desktop is redirected"),
+        "invalid_state" => new InvalidDataException("Desktop ACL state is invalid"),
+        "protected_state_error" => new CryptographicException("Desktop ACL state is not protected"),
+        "io_error" => new IOException("Desktop ACL operation failed"),
+        _ => new InvalidOperationException("Desktop ACL operation failed"),
+    };
 }

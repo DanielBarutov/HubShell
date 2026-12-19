@@ -89,6 +89,39 @@ public sealed class ClientUpdatePackageTests
         Assert.Equal(package.Executable, await File.ReadAllBytesAsync(staged));
     }
 
+    [Fact]
+    public async Task RolledBackSameReleaseIsRetriedOnNextCheck()
+    {
+        using var package = new Package();
+        using var http = new HttpClient(new ReleaseMirror(package));
+        var directory = Path.GetDirectoryName(package.ArchivePath)!;
+        var executable = Path.Combine(directory, "HubShell.exe");
+        var oldBytes = Encoding.UTF8.GetBytes("previous binary");
+        await File.WriteAllBytesAsync(executable, oldBytes);
+        var state = new ClientUpdateStateStore(directory);
+        var update = new StartupClientUpdate(directory,
+            new ClientReleaseSource(http, new Uri("http://club.local"), package.PublicKey));
+
+        Assert.Equal("rolled_back", await update.RunAsync(
+            _ => Task.FromResult(true), (_, _) => Task.FromResult(false),
+            _ => Task.CompletedTask, CancellationToken.None));
+        Assert.Equal(oldBytes, await File.ReadAllBytesAsync(executable));
+        var rolledBack = state.Read()!;
+        Assert.True(rolledBack.Startup);
+        Assert.Equal("rolled_back", rolledBack.Stage);
+        Assert.Equal(package.Manifest.ExecutableSha256, rolledBack.ExecutableSha256);
+        Assert.False(rolledBack.Blocked);
+
+        Assert.Equal("updated", await update.RunAsync(
+            _ => Task.FromResult(true), (_, _) => Task.FromResult(true),
+            _ => Task.CompletedTask, CancellationToken.None));
+        Assert.Equal(package.Executable, await File.ReadAllBytesAsync(executable));
+        var completed = state.Read()!;
+        Assert.Equal("completed", completed.Stage);
+        Assert.Equal(package.Manifest.ExecutableSha256, completed.ExecutableSha256);
+        Assert.False(completed.Blocked);
+    }
+
     [Theory]
     [InlineData(false, false, "deferred")]
     [InlineData(true, false, "rolled_back")]

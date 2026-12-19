@@ -66,9 +66,6 @@ internal sealed class StartupClientUpdate
             manifest = await _source.LoadCurrentManifestAsync(download.Token);
             if (ClientExecutableInstaller.Hash(_installer.ExecutablePath) == manifest.ExecutableSha256)
                 return "current";
-            if (previous is { Startup: true, Stage: "rolled_back" }
-                && previous.ExecutableSha256 == manifest.ExecutableSha256)
-                return "rolled_back";
             progress?.Invoke("download", manifest.ReleaseId, 0, manifest.ArchiveBytes);
             staged = await _source.StageAsync(manifest, Path.Combine(_directory, ".startup-update"), download.Token,
                 (bytes, total) => progress?.Invoke("download", manifest.ReleaseId, bytes, total),

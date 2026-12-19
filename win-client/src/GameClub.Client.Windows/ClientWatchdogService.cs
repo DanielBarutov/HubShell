@@ -13,6 +13,8 @@ internal sealed class ClientWatchdogService : ServiceBase
     private CancellationTokenSource? _stop;
     private Task? _loop;
     private Task? _updates;
+    private Task? _desktopAcl;
+    private readonly WindowsDesktopAclService _desktopAclService;
     private readonly Func<ClientWatchdogService, CancellationToken, Task>? _updateWorker;
     private readonly SemaphoreSlim _recoveryGate = new(1, 1);
     private volatile bool _paused;
@@ -29,6 +31,7 @@ internal sealed class ClientWatchdogService : ServiceBase
         _beforeFirstLaunch = beforeFirstLaunch;
         _whileRunning = whileRunning;
         _paused = startPaused;
+        _desktopAclService = new WindowsDesktopAclService(WriteRecoveryLog);
         ServiceName = "HubShell.Watchdog";
         CanShutdown = true;
         CanHandleSessionChangeEvent = beforeFirstLaunch is not null;
@@ -41,16 +44,19 @@ internal sealed class ClientWatchdogService : ServiceBase
         _stop = new CancellationTokenSource();
         _loop = Task.Run(() => WatchAsync(_stop.Token));
         _updates = _updateWorker is null ? Task.CompletedTask : Task.Run(() => _updateWorker(this, _stop.Token));
+        _desktopAcl = Task.Run(() => _desktopAclService.RunAsync(_stop.Token));
     }
 
     protected override void OnStop()
     {
         _stop?.Cancel();
-        Task.WhenAll(_loop ?? Task.CompletedTask, _updates ?? Task.CompletedTask).GetAwaiter().GetResult();
+        Task.WhenAll(_loop ?? Task.CompletedTask, _updates ?? Task.CompletedTask,
+            _desktopAcl ?? Task.CompletedTask).GetAwaiter().GetResult();
         _stop?.Dispose();
         _stop = null;
         _loop = null;
         _updates = null;
+        _desktopAcl = null;
     }
 
     protected override void OnShutdown() => OnStop();
@@ -169,7 +175,7 @@ internal sealed class ClientWatchdogService : ServiceBase
         }
     }
 
-    private static bool ClientIsRunning(string executable, uint sessionId)
+    internal static bool ClientIsRunning(string executable, uint sessionId)
     {
         foreach (var process in Process.GetProcessesByName("HubShell"))
         {
