@@ -124,8 +124,6 @@ internal sealed class WindowsDesktopAclService
                 await pipe.WaitForConnectionAsync(token);
                 try
                 {
-                    if (!TrustedClient(pipe))
-                        continue;
                     await HandleConnectionAsync(pipe, token);
                 }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException
@@ -186,6 +184,11 @@ internal sealed class WindowsDesktopAclService
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(10));
         var line = await WindowsDesktopAclProtocol.ReadLineAsync(pipe, timeout.Token);
+        if (string.IsNullOrEmpty(line))
+            return;
+        // ImpersonateNamedPipeClient needs data written by the client, so read before RunAsClient.
+        if (!TrustedClient(pipe))
+            return;
         if (!WindowsDesktopAclProtocol.TryParseRequest(line, out var request))
             return;
         DesktopAclResult result;
