@@ -16,6 +16,7 @@ namespace GameClub.Client.Windows;
 internal sealed class WindowsDesktopAclService
 {
     private const int MaxStateFileSize = 65536;
+    private const uint TokenQuery = 0x0008;
     private static readonly SecurityIdentifier SystemSid = new(WellKnownSidType.LocalSystemSid, null);
     private static readonly SecurityIdentifier AdminSid = new(WellKnownSidType.BuiltinAdministratorsSid, null);
     private static readonly SecurityIdentifier UsersSid = new(WellKnownSidType.AuthenticatedUserSid, null);
@@ -30,6 +31,8 @@ internal sealed class WindowsDesktopAclService
     private string _stage = "desktop_acl";
     private string? _desktopPath;
     private string? _lastFailure;
+    private string? _lastClientCheckFailure;
+    private string? _lastPipeDiagnostic;
 
     internal WindowsDesktopAclService(Action<string, EventLogEntryType> log)
         : this(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
@@ -114,9 +117,9 @@ internal sealed class WindowsDesktopAclService
         security.AddAccessRule(new PipeAccessRule(SystemSid, PipeAccessRights.FullControl, AccessControlType.Allow));
         security.AddAccessRule(new PipeAccessRule(AdminSid, PipeAccessRights.FullControl, AccessControlType.Allow));
         security.AddAccessRule(new PipeAccessRule(UsersSid, PipeAccessRights.ReadWrite, AccessControlType.Allow));
-        try
+        while (!token.IsCancellationRequested)
         {
-            while (!token.IsCancellationRequested)
+            try
             {
                 await using var pipe = NamedPipeServerStreamAcl.Create(WindowsDesktopAclProtocol.PipeName,
                     PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous,
@@ -126,48 +129,107 @@ internal sealed class WindowsDesktopAclService
                 {
                     await HandleConnectionAsync(pipe, token);
                 }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException
-                    or InvalidOperationException or OperationCanceledException)
+                catch (Exception error) when (!(error is OperationCanceledException && token.IsCancellationRequested))
                 {
-                    if (token.IsCancellationRequested)
-                        break;
+                    LogPipeFailure("connection", error);
+                }
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception error)
+            {
+                LogPipeFailure("create", error);
+                try
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(1), token);
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested)
+                {
+                    break;
                 }
             }
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     }
 
-    private static bool TrustedClient(NamedPipeServerStream pipe)
+    private bool TrustedClient(NamedPipeServerStream pipe)
     {
-        if (ClientWatchdogService.ConsoleSessionId is not { } session)
-            return false;
-        SecurityIdentifier? client = null;
         try
         {
-            pipe.RunAsClient(() =>
+            if (ClientWatchdogService.ConsoleSessionId is not { } session)
+                return ClientCheckFailed("no_console_session");
+            if (!GetNamedPipeClientProcessId(pipe.SafePipeHandle, out var processId) || processId == 0)
+                return ClientCheckFailed("client_pid_unavailable");
+            SecurityIdentifier? client;
+            using (var process = Process.GetProcessById(checked((int)processId)))
             {
-                using var identity = WindowsIdentity.GetCurrent();
+                if (process.SessionId != session)
+                    return ClientCheckFailed("session_mismatch");
+                if (!string.Equals(process.MainModule?.FileName,
+                        Path.Combine(AppContext.BaseDirectory, "HubShell.exe"), StringComparison.OrdinalIgnoreCase))
+                    return ClientCheckFailed("image_mismatch");
+                if (!OpenProcessToken(process.Handle, TokenQuery, out var raw))
+                    return ClientCheckFailed("process_user_unavailable");
+                using var token = new SafeAccessTokenHandle(raw);
+                using var identity = new WindowsIdentity(token.DangerousGetHandle());
                 client = identity.User;
-            });
+            }
+            if (client is null)
+                return ClientCheckFailed("process_user_unavailable");
+            if (ConsoleUserSid(session) is not { } expected)
+                return ClientCheckFailed("console_user_unavailable");
+            if (!Equals(client, expected))
+                return ClientCheckFailed("user_mismatch");
+            _lastClientCheckFailure = null;
+            return true;
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
+        catch (OperationCanceledException)
         {
-            return false;
+            throw;
         }
-        if (client is null || !GetNamedPipeClientProcessId(pipe.SafePipeHandle, out var processId))
-            return false;
-        try
+        catch (Exception error)
         {
-            using var process = Process.GetProcessById(checked((int)processId));
-            if (process.SessionId != session || !string.Equals(process.MainModule?.FileName,
-                    Path.Combine(AppContext.BaseDirectory, "HubShell.exe"), StringComparison.OrdinalIgnoreCase))
-                return false;
+            return ClientCheckFailed("process_error", error);
         }
-        catch (Exception error) when (error is ArgumentException or InvalidOperationException or Win32Exception)
+    }
+
+    private bool ClientCheckFailed(string reason, Exception? error = null)
+    {
+        var line = $"Desktop ACL: client check failed reason={reason}";
+        if (error is not null)
         {
-            return false;
+            line += $" type={error.GetType().Name}";
+            if (error is Win32Exception windows)
+                line += FormattableString.Invariant($" win32={windows.NativeErrorCode}");
         }
-        return ConsoleUserSid(session) is { } expected && Equals(client, expected);
+        if (line != _lastClientCheckFailure)
+        {
+            _lastClientCheckFailure = line;
+            _log(line, EventLogEntryType.Warning);
+        }
+        return false;
+    }
+
+    private void LogConnectionIssue(string reason)
+    {
+        var line = $"Desktop ACL: connection outcome=rejected reason={reason}";
+        if (line == _lastPipeDiagnostic)
+            return;
+        _lastPipeDiagnostic = line;
+        _log(line, EventLogEntryType.Warning);
+    }
+
+    private void LogPipeFailure(string stage, Exception error)
+    {
+        var reason = error is OperationCanceledException ? "timeout" : ReasonOf(error);
+        var line = $"Desktop ACL: pipe stage={stage} outcome=failed reason={reason} type={error.GetType().Name}";
+        if (error is Win32Exception windows)
+            line += FormattableString.Invariant($" win32={windows.NativeErrorCode}");
+        if (line == _lastPipeDiagnostic)
+            return;
+        _lastPipeDiagnostic = line;
+        _log(line, EventLogEntryType.Error);
     }
 
     private static SecurityIdentifier? ConsoleUserSid(uint session)
@@ -185,12 +247,17 @@ internal sealed class WindowsDesktopAclService
         timeout.CancelAfter(TimeSpan.FromSeconds(10));
         var line = await WindowsDesktopAclProtocol.ReadLineAsync(pipe, timeout.Token);
         if (string.IsNullOrEmpty(line))
+        {
+            LogConnectionIssue("empty_request");
             return;
-        // ImpersonateNamedPipeClient needs data written by the client, so read before RunAsClient.
+        }
         if (!TrustedClient(pipe))
             return;
         if (!WindowsDesktopAclProtocol.TryParseRequest(line, out var request))
+        {
+            LogConnectionIssue("invalid_request");
             return;
+        }
         DesktopAclResult result;
         await _gate.WaitAsync(timeout.Token);
         try { result = Handle(request); }
@@ -525,6 +592,10 @@ internal sealed class WindowsDesktopAclService
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetNamedPipeClientProcessId(SafePipeHandle pipe, out uint processId);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool OpenProcessToken(IntPtr processHandle, uint desiredAccess, out IntPtr tokenHandle);
 
     [DllImport("wtsapi32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
