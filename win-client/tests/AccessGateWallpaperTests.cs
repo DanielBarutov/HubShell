@@ -29,11 +29,8 @@ using Icon = Avalonia.Controls.Shapes.Path;
 
 namespace GameClub.Client.Tests;
 
-[CollectionDefinition(nameof(AccessGateWallpaperTests), DisableParallelization = true)]
-public sealed class AccessGateWallpaperCollection;
-
-[Collection(nameof(AccessGateWallpaperTests))]
-public sealed class AccessGateWallpaperTests
+[Collection(nameof(HeadlessUi))]
+public sealed class AccessGateWallpaperTests(HeadlessUi ui)
 {
     private const string Device = "device-01";
     private const string ManagerPassword = "test-manager-password";
@@ -49,9 +46,8 @@ public sealed class AccessGateWallpaperTests
         string theme, string accent, string outline)
     {
         // На входе и регистрации видны только BUNKER и оформление в акценте назначенной зоны.
-        using var session = HeadlessUnitTestSession.StartNew(typeof(SkiaTestApp));
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        await session.Dispatch(() =>
+        await ui.Run(() =>
         {
             var backend = DispatchProxy.Create<IOfflineTestBackend, NoNetwork>();
             var viewModel = new MainViewModel(new ClientSessionCoordinator(backend), new TestCredentials(),
@@ -80,7 +76,6 @@ public sealed class AccessGateWallpaperTests
                 Dispatcher.UIThread.RunJobs();
                 window.Close();
             }
-            return true;
         }, timeout.Token);
     }
 
@@ -168,9 +163,8 @@ public sealed class AccessGateWallpaperTests
     {
         // Heartbeat меняет вид входа и регистрации без перезапуска, сохраняя контраст кнопки.
         // Ответ старого сервера без акцента возвращает цвет темы даже в открытой регистрации.
-        using var session = HeadlessUnitTestSession.StartNew(typeof(SkiaTestApp));
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        await session.Dispatch(async () =>
+        await ui.Run(async () =>
         {
             var backend = DispatchProxy.Create<IOfflineTestBackend, NoNetwork>();
             var transport = (NoNetwork)backend;
@@ -203,8 +197,6 @@ public sealed class AccessGateWallpaperTests
                 Dispatcher.UIThread.RunJobs();
                 window.Close();
             }
-            return true;
-
             Task ReceiveHeartbeat(WorkstationHeartbeatSnapshot response) =>
                 DeliverHeartbeat(coordinator, transport, viewModel, response, timeout.Token);
 
@@ -232,12 +224,11 @@ public sealed class AccessGateWallpaperTests
         // Будущая бронь текущего ПК видна в аккаунте: рамка меняется, заголовок остаётся голубым.
         // Шапка содержит только знак BUNKER, статусы и недоступные действия сохраняют цвета.
         // У кнопки покупки текст читается и в середине перехода при нажатии.
-        using var session = HeadlessUnitTestSession.StartNew(typeof(SkiaTestApp));
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var directory = Directory.CreateTempSubdirectory("widget-accent-");
         try
         {
-            await session.Dispatch(async () =>
+            await ui.Run(async () =>
             {
                 var backend = DispatchProxy.Create<IOfflineTestBackend, NoNetwork>();
                 var transport = (NoNetwork)backend;
@@ -299,8 +290,6 @@ public sealed class AccessGateWallpaperTests
                     Dispatcher.UIThread.RunJobs();
                     window.Close();
                 }
-                return true;
-
                 async Task ReceiveAccent(string accent)
                 {
                     await DeliverHeartbeat(coordinator, transport, viewModel,
@@ -523,16 +512,11 @@ public sealed class AccessGateWallpaperTests
         // При сбое рабочего стола вход и регистрация показывают проверенную картинку зоны с затемнением 10%.
         // Обслуживание показывает только штатный фон; при выходе из него картинка зоны возвращается.
         // Старый heartbeat без поля сохраняет фон, виджет не наследует его, явный сброс возвращает штатный фон.
-        using var session = HeadlessUnitTestSession.StartNew(typeof(SkiaTestApp));
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var directory = Directory.CreateTempSubdirectory("access-wallpaper-");
         try
         {
-            await session.Dispatch(async () =>
-            {
-                await CheckWallpaperFlow(directory.FullName, desktopWriteFails, timeout.Token);
-                return true;
-            }, timeout.Token);
+            await ui.Run(() => CheckWallpaperFlow(directory.FullName, desktopWriteFails, timeout.Token), timeout.Token);
         }
         finally
         {
@@ -658,7 +642,7 @@ public sealed class AccessGateWallpaperTests
         Dispatcher.UIThread.RunJobs();
         window.UpdateLayout();
         var gate = (Panel)window.FindControl<Image>("AccessGateBackground")!.Parent!;
-        // Рисуем только слои фона: Skia не может рисовать заглушки глифов другого headless-теста.
+        // Исключаем форму, чтобы сравнить только цвет фона.
         var foreground = Assert.Single(gate.Children.OfType<Grid>());
         var opacity = foreground.Opacity;
         try
@@ -693,12 +677,6 @@ public sealed class AccessGateWallpaperTests
         encoded.Position = 0;
         using var decoded = SKBitmap.Decode(encoded);
         return decoded.GetPixel(10, 10);
-    }
-
-    public sealed class SkiaTestApp
-    {
-        public static AppBuilder BuildAvaloniaApp() => AppBuilder.Configure<App>().UseSkia()
-            .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false });
     }
 
     private sealed class UnavailableDesktop(bool writeFails) : IWallpaperDesktop

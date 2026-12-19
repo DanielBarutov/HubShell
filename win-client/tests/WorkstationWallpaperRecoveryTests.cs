@@ -1,7 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
-using Avalonia.Headless;
 using Avalonia.Threading;
 using GameClub.Client.Domain;
 using GameClub.Client.Windows;
@@ -11,11 +10,8 @@ using Xunit;
 
 namespace GameClub.Client.Tests;
 
-[CollectionDefinition(nameof(WorkstationWallpaperRecoveryTests), DisableParallelization = true)]
-public sealed class WorkstationWallpaperRecoveryCollection;
-
-[Collection(nameof(WorkstationWallpaperRecoveryTests))]
-public sealed class WorkstationWallpaperRecoveryTests : IDisposable
+[Collection(nameof(HeadlessUi))]
+public sealed class WorkstationWallpaperRecoveryTests(HeadlessUi ui) : IDisposable
 {
     private const string Device = "device-01";
     private static readonly byte[] Png = Convert.FromBase64String(
@@ -157,15 +153,10 @@ public sealed class WorkstationWallpaperRecoveryTests : IDisposable
         Assert.Empty(_desktop.Writes);
     });
 
-    private static async Task OnDispatcher(Func<CancellationToken, Task> scenario)
+    private async Task OnDispatcher(Func<CancellationToken, Task> scenario)
     {
-        using var session = HeadlessUnitTestSession.StartNew(typeof(global::Avalonia.Application));
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        await session.Dispatch(async () =>
-        {
-            await scenario(timeout.Token);
-            return true;
-        }, timeout.Token);
+        await ui.Run(() => scenario(timeout.Token), timeout.Token);
     }
 
     private WorkstationWallpaper CreateWallpaper(
