@@ -212,3 +212,19 @@ Setup ZIP 76 325 733 bytes, EXE-only ZIP 46 547 440 bytes, watchdog ZIP 29 769 4
 RSA/PE/ZIP/hash/embedded release проверены; источник dirty snapshot в SOURCE-INFO
 и BUILD-INFO, приватного ключа/секретов устройств в пакете нет. Старые кандидаты
 помечены superseded. Публикация/GitHub CI/реальный NAS/Windows не выполнялись.
+
+### Перезагрузка всех ПК из карточки обновлений — 2026-12-19
+
+В «Настройки → Обновления» рядом с ручным обновлением статуса добавлена
+кнопка «Перезагрузить все ПК». После подтверждения она через существующий
+operator HTTP endpoint `/api/workstations/{workstation_id}/device-commands`
+отправляет `system.restart` всем не-Xbox ПК в статусах online/busy/stale
+(offline и maintenance пропускаются), каждой цели — отдельный `Idempotency-Key`.
+Частичный отказ показывает число отправленных команд и список ПК с причиной;
+уже поставленные команды не отменяются. Кнопка недоступна без целей и во время
+отправки. Backend/API не менялись.
+
+Проверки на Linux: 17/17 `ClientUpdateStatus.test.tsx`, полный frontend
+набор 169/169, `npm --prefix ./frontend run typecheck`, production build
+(1647 модулей; предупреждение Vite о размере чанка), `git diff --check`.
+Браузер и перезагрузка реального Windows-ПК не проверялись.

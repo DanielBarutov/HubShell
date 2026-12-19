@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Download, RefreshCw } from "lucide-react";
+import { Download, Power, RefreshCw } from "lucide-react";
 import { GameClubApi } from "../../api";
 import type { BackendClientUpdateStatus, ClientUpdateDeviceStatus } from "../../api";
 import type { Workstation } from "../../types";
@@ -28,8 +28,12 @@ export function ClientUpdateStatus({ api, pcs }: { api: GameClubApi; pcs: Workst
   const [reload, setReload] = useState(0);
   const [retrying, setRetrying] = useState<string | null>(null);
   const [retryError, setRetryError] = useState<string | null>(null);
+  const [restartingAll, setRestartingAll] = useState(false);
+  const [restartSuccess, setRestartSuccess] = useState<string | null>(null);
+  const [restartError, setRestartError] = useState<string | null>(null);
   const retryOperations = useRef<Record<string, string>>({});
   const retryController = useRef<AbortController | null>(null);
+  const restartingRef = useRef(false);
 
   useEffect(() => {
     let active = true;
@@ -79,6 +83,47 @@ export function ClientUpdateStatus({ api, pcs }: { api: GameClubApi; pcs: Workst
     }
   }
 
+  const restartTargets = pcs.filter((pc) => {
+    if (pc.equipmentType === "xbox" || pc.status === "offline" || pc.status === "maintenance") {
+      return false;
+    }
+    return true;
+  });
+
+  async function restartAll() {
+    if (restartingRef.current || restartTargets.length === 0) {
+      return;
+    }
+    if (!window.confirm(`Перезагрузить ${restartTargets.length} ПК? Клиенты будут заблокированы, перезагрузка Windows начнётся через 5 секунд.`)) {
+      return;
+    }
+    restartingRef.current = true;
+    setRestartingAll(true);
+    setRestartSuccess(null);
+    setRestartError(null);
+    try {
+      const results = await Promise.allSettled(
+        restartTargets.map((pc) => api.dispatchDeviceCommand(pc.id, "system.restart", generateUUID())),
+      );
+      const succeeded = results.filter((result) => result.status === "fulfilled").length;
+      const failures = restartTargets.flatMap((pc, index) => {
+        const result = results[index];
+        return result.status === "rejected"
+          ? [`${pc.name}: ${result.reason instanceof Error ? result.reason.message : "не удалось отправить команду"}`]
+          : [];
+      });
+      if (succeeded > 0) {
+        setRestartSuccess(`Команда перезапуска отправлена: ${succeeded} из ${restartTargets.length} ПК`);
+      }
+      if (failures.length > 0) {
+        setRestartError(`${succeeded > 0 ? "Не удалось отправить команду" : "Команда перезапуска не отправлена"}: ${failures.join("; ")}`);
+      }
+    } finally {
+      restartingRef.current = false;
+      setRestartingAll(false);
+    }
+  }
+
   const delivery = data?.deployment;
   const independent = delivery?.mode === "independent";
   const observedAt = Date.parse(delivery?.observed_at ?? "");
@@ -93,14 +138,23 @@ export function ClientUpdateStatus({ api, pcs }: { api: GameClubApi; pcs: Workst
     <div className="card-body gap-4 p-4 sm:p-5">
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <h2 className="card-title text-base"><Download size={18} aria-hidden="true" />Обновления клиентов</h2>
-        <button type="button" className="btn btn-sm btn-ghost" disabled={loading || retrying !== null}
-          onClick={() => setReload((value) => value + 1)} aria-label="Обновить статус доставки">
-          <RefreshCw size={14} aria-hidden="true" />Обновить
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" className="btn btn-sm btn-ghost" disabled={loading || retrying !== null}
+            onClick={() => setReload((value) => value + 1)} aria-label="Обновить статус доставки">
+            <RefreshCw size={14} aria-hidden="true" />Обновить
+          </button>
+          <button type="button" className="btn btn-sm btn-ghost"
+            disabled={restartTargets.length === 0 || restartingAll}
+            onClick={() => void restartAll()}>
+            <Power size={14} aria-hidden="true" />{restartingAll ? "Отправляем…" : "Перезагрузить все ПК"}
+          </button>
+        </div>
       </div>
       {loading && <p role="status" className="text-sm text-base-content/65">Загружаем статус обновления…</p>}
       {error && <p role="alert" className="alert alert-error alert-soft text-sm">Статус недоступен: {error}</p>}
       {retryError && <p role="alert" className="alert alert-error alert-soft text-sm">{retryError}</p>}
+      {restartSuccess && <p role="status" className="text-sm text-success">{restartSuccess}</p>}
+      {restartError && <p role="alert" className="alert alert-error alert-soft text-sm">{restartError}</p>}
       {!loading && data && !delivery && <p className="text-sm text-base-content/65">Доставок ещё не было.</p>}
       {!loading && delivery && <>
         {independent && <>

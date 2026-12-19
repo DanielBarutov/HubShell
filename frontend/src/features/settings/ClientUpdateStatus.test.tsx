@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GameClubApi } from "../../api";
 import type { BackendClientUpdateStatus } from "../../api";
+import type { Workstation } from "../../types";
 import { ClientUpdateStatus } from "./ClientUpdateStatus";
 
 const delivery: NonNullable<BackendClientUpdateStatus["deployment"]> = {
@@ -203,6 +204,85 @@ describe("Статус доставки клиентов", () => {
     await act(async () => {});
     expect(retry).toHaveBeenCalledTimes(2);
     expect(retry.mock.calls[1][1]).not.toBe(retry.mock.calls[0][1]);
+  });
+
+  const restartPcs: Workstation[] = [
+    { id: "pc-online", name: "PC Online", group: "Зал", status: "online" },
+    { id: "pc-busy", name: "PC Busy", group: "Зал", status: "busy" },
+    { id: "pc-stale", name: "PC Stale", group: "Зал", status: "stale" },
+    { id: "pc-offline", name: "PC Offline", group: "Зал", status: "offline" },
+    { id: "pc-maint", name: "PC Maint", group: "Зал", status: "maintenance" },
+    { id: "xbox-1", name: "Xbox 1", group: "Зал", status: "online", equipmentType: "xbox" },
+  ];
+
+  it("не перезагружает ПК при отмене подтверждения", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const { api } = setup();
+    const dispatch = vi.spyOn(api, "dispatchDeviceCommand");
+    render(<ClientUpdateStatus api={api} pcs={restartPcs} />);
+    await screen.findByText("1/2 ПК");
+    fireEvent.click(screen.getByRole("button", { name: "Перезагрузить все ПК" }));
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(confirm.mock.calls[0][0]).toContain("3 ПК");
+    expect(confirm.mock.calls[0][0]).toContain("5 секунд");
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
+  it("перезагружает только доступные ПК с разными ключами и показывает число отправленных", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const { api } = setup();
+    const dispatch = vi.spyOn(api, "dispatchDeviceCommand").mockResolvedValue({} as never);
+    render(<ClientUpdateStatus api={api} pcs={restartPcs} />);
+    await screen.findByText("1/2 ПК");
+    fireEvent.click(screen.getByRole("button", { name: "Перезагрузить все ПК" }));
+    expect(await screen.findByRole("status")).toHaveTextContent("Команда перезапуска отправлена: 3 из 3 ПК");
+    expect(dispatch.mock.calls.map((call) => call[0])).toEqual(["pc-online", "pc-busy", "pc-stale"]);
+    expect(dispatch.mock.calls.every((call) => call[1] === "system.restart")).toBe(true);
+    const keys = dispatch.mock.calls.map((call) => call[2]);
+    expect(keys.every((key) => typeof key === "string" && key.length > 0)).toBe(true);
+    expect(new Set(keys).size).toBe(3);
+  });
+
+  it("при частичной ошибке показывает успешные и проблемные ПК, сбрасывая прежний результат", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const { api } = setup();
+    const dispatch = vi.spyOn(api, "dispatchDeviceCommand").mockImplementation((id) =>
+      id === "pc-busy" ? Promise.reject(new Error("ПК не на связи")) : Promise.resolve({} as never));
+    render(<ClientUpdateStatus api={api} pcs={restartPcs} />);
+    await screen.findByText("1/2 ПК");
+    fireEvent.click(screen.getByRole("button", { name: "Перезагрузить все ПК" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("PC Busy: ПК не на связи");
+    expect(screen.getByRole("status")).toHaveTextContent("Команда перезапуска отправлена: 2 из 3 ПК");
+    dispatch.mockImplementation(() => Promise.resolve({} as never));
+    fireEvent.click(screen.getByRole("button", { name: "Перезагрузить все ПК" }));
+    expect(await screen.findByRole("status")).toHaveTextContent("Команда перезапуска отправлена: 3 из 3 ПК");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("блокирует кнопку без доступных ПК и на время отправки", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const { api } = setup();
+    const view = render(<ClientUpdateStatus api={api} pcs={restartPcs.filter((pc) =>
+      pc.status === "offline" || pc.status === "maintenance" || pc.equipmentType === "xbox")} />);
+    await screen.findByText("1/2 ПК");
+    expect(screen.getByRole("button", { name: "Перезагрузить все ПК" })).toBeDisabled();
+    view.unmount();
+
+    const second = setup();
+    const finishes: Array<() => void> = [];
+    vi.spyOn(second.api, "dispatchDeviceCommand").mockImplementation(() => new Promise((resolve) => {
+      finishes.push(() => resolve({} as never));
+    }));
+    render(<ClientUpdateStatus api={second.api} pcs={restartPcs} />);
+    await screen.findByText("1/2 ПК");
+    fireEvent.click(screen.getByRole("button", { name: "Перезагрузить все ПК" }));
+    const button = screen.getByRole("button", { name: "Отправляем…" });
+    expect(button).toBeDisabled();
+    fireEvent.click(button);
+    expect(second.api.dispatchDeviceCommand).toHaveBeenCalledTimes(3);
+    await act(async () => { finishes.forEach((finish) => finish()); });
+    expect(await screen.findByRole("status")).toHaveTextContent("Команда перезапуска отправлена: 3 из 3 ПК");
   });
 
 });
