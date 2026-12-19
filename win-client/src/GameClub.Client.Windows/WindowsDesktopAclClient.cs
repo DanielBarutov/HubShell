@@ -1,5 +1,4 @@
 using System.ComponentModel;
-using System.Diagnostics;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
@@ -50,18 +49,21 @@ internal static class WindowsDesktopAclClient
     {
         if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out var processId))
             throw new Win32Exception(Marshal.GetLastWin32Error());
-        using var process = Process.GetProcessById(checked((int)processId));
-        if (process.SessionId != 0)
+        if (processId == 0)
             throw new InvalidOperationException("Desktop ACL pipe is not owned by the watchdog service");
-        var directory = AppContext.BaseDirectory;
-        var image = process.MainModule?.FileName;
-        // HubShell.exe --watchdog-service is the legacy host of the same service.
-        if (!string.Equals(image, Path.Combine(directory, "HubShell.Watchdog.exe"), StringComparison.OrdinalIgnoreCase)
-            && !string.Equals(image, Path.Combine(directory, "HubShell.exe"), StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("Desktop ACL pipe is not owned by the installed watchdog");
+        if (!GetNamedPipeServerSessionId(pipe.SafePipeHandle, out var sessionId))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        if (sessionId != 0)
+            throw new InvalidOperationException("Desktop ACL pipe is not owned by the watchdog service");
+        // The image path is not read: an ordinary user cannot inspect a LocalSystem process's module;
+        // the service validates the client identity instead.
     }
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out uint processId);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetNamedPipeServerSessionId(SafePipeHandle pipe, out uint sessionId);
 }

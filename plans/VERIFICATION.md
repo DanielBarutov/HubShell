@@ -1,5 +1,17 @@
 # Verification matrix
 
+### 2026-12-19 — исправление проверки ACL-канала после деплоя 2faa92bb
+
+В релизе `2faa92bb` GUI под обычным пользователем получал `IOException` с
+`Win32Exception` в `WindowsDesktopAclClient.VerifyServer` при чтении `MainModule`
+процесса Watchdog под LocalSystem; по Loki это повторялось на PC1, PC2, PC3, PC6,
+PC8 и PC9, а на PC7 привело к `readiness_timeout` и откату. Проверка сервера
+канала переведена на `GetNamedPipeServerProcessId` и
+`GetNamedPipeServerSessionId` (сессия 0) без открытия системного процесса.
+Сборка `win-client/GameClub.Client.Windows.sln` Release x64 прошла, 334 из 334
+тестов .NET прошли, `git diff --check` чист. Работа канала под обычным
+пользователем и новый выпуск на Windows не проверены.
+
 ### 2026-12-19 — ACL Desktop в Watchdog и повтор обновления
 
 Сборка `win-client/GameClub.Client.Windows.sln` Release x64 прошла без ошибок и
