@@ -6,7 +6,7 @@ import datetime
 import json
 import uuid
 
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gameclub.v2 import offline_session_snapshot_pb2
@@ -14,6 +14,7 @@ from gameclub_backend.application.audit import AuditEvent
 from gameclub_backend.application.errors import ApplicationError, ErrorCode
 from gameclub_backend.infrastructure.audit_postgres import AuditEventModel
 from gameclub_backend.infrastructure.database import EngineProvider, open_session
+from gameclub_backend.infrastructure.postgres_locks import lock_advisory_xact
 from gameclub_backend.modules.entitlements.application.ports import EntitlementTransactionWriter
 from gameclub_backend.modules.eventing_v2.application.lease import V2SessionLease
 from gameclub_backend.modules.eventing_v2.application.snapshot_issue import (
@@ -242,9 +243,7 @@ class PostgresV2SnapshotIssueRepository:
                 f"v2-lease-device:{lease.device_id}",
                 f"v2-lease-session:{lease.session_id}",
             ):
-                await db.execute(
-                    text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"), {"lock_key": key}
-                )
+                await lock_advisory_xact(db, key)
 
             current = await db.get(V2SessionLeaseModel, lease.session_id, with_for_update=True)
             now = datetime.datetime.now(datetime.UTC)
@@ -355,10 +354,7 @@ class PostgresV2SnapshotIssueRepository:
                     f"v2-lease-device:{lease.device_id}",
                     f"v2-lease-session:{lease.session_id}",
                 ):
-                    await session.execute(
-                        text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-                        {"lock_key": lock_key},
-                    )
+                    await lock_advisory_xact(session, lock_key)
                 if session_to_start is not None:
                     assert self._session_writer is not None
                     persisted_session = await self._session_writer.save(session, session_to_start)

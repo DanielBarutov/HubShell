@@ -206,9 +206,55 @@ Tempo нашёл трейс `d267c730910a305f0ba5eeeeda8854e8` по
 
 Таблица показывает p95, число SQL-вызовов и число вызовов дольше 200 мс за
 15 минут для HTTP/gRPC. Источник — `gameclub_db_query_duration_seconds`.
-Измерение не зависит от записи трейса и включает ошибки. Имена берутся только
-из `DB_QUERY_NAMES`, остальные группируются как `unnamed` по типу операции.
-Проверка БД исключена из таблицы; 200 мс — ориентир, не правило алерта.
+Измерение не зависит от записи трейса и включает ошибки. Ручные имена из
+`DB_QUERY_NAMES` сохраняют приоритет; для скомпилированных SQLAlchemy-запросов
+без ручного имени метка строится по именам таблиц (уникальные, сортированные,
+через `+`, не более 4 таблиц и 80 символов). SQL-текст, параметры и значения
+пользователя в метку и спан не попадают; raw SQL и `text()` без имени остаются
+`unnamed`. Проверка БД исключена из таблицы; 200 мс — ориентир, не правило
+алерта.
 
 Фильтры V2 и проблемных логов читают оба Compose-префикса: `gameshell` и
 `hubshell`. Метки Alloy не меняются, поэтому видны и ранее собранные логи.
+
+## CP-035 — 2026-12-19: автоимена скомпилированных SQL-запросов
+
+Панель `Медленные запросы к PostgreSQL` на сервере показывала
+`SELECT · unnamed`, `INSERT · unnamed`, `UPDATE · unnamed` для запросов без
+ручного `gameclub_query_name`. В `observability.py` добавлено безопасное
+автоимя для скомпилированных SQLAlchemy-выражений: имена таблиц берутся из
+метаданных запроса, сортируются и объединяются через `+` (не более 4 таблиц и
+80 символов). Ручное имя из `DB_QUERY_NAMES` имеет приоритет; невалидное
+ручное имя не используется. Raw SQL, `text()` и выражения без таблиц остаются
+`unnamed`.
+
+Проверено: `pytest tests/test_observability.py` — 6 passed; Ruff check и Ruff
+format check по изменённым файлам прошли. Покрыты SELECT/INSERT/UPDATE/DELETE,
+JOIN, приоритет и валидация ручного имени, ограничения длины/числа таблиц и
+отсутствие SQL/значений в спанах. Не проверено: выкладка на сервер и живая
+панель Grafana после релиза; проверить появление имён таблиц вместо `unnamed`.
+
+## CP-036 — 2026-12-19: runtime backend без raw SQL (PRI-36 / #42)
+
+В runtime `backend/src/gameclub_backend` больше нет вызовов `text()`/`sa.text()`/
+`exec_driver_sql`; исключение — диагностический `modules/analytics/benchmark.py`.
+Advisory-xact-локи всех модулей переведены на общий SQLAlchemy Core helper
+`infrastructure/postgres_locks.py` с режимами exclusive/shared, `hashtext`/
+`hashtextextended` и статическими именами `lock.advisory_xact` /
+`lock.advisory_xact_shared`. Аналитический `heavy_postgres.py` переведён на
+SQLAlchemy Core (`insert ... on_conflict_do_nothing/do_update`, select/update/
+delete, RETURNING, JSONB); `rebuild_projection` сохраняет атомарный `TRUNCATE`
+через `sa.DDL` со статическим именем `analytics.rebuild_projection`. Остальные
+точечные запросы и DDL-выражения моделей (`postgresql_where`, `index_where`,
+JSONB `server_default`, health, read-only транзакция, выборки/блокировки)
+переведены на SQLAlchemy/диалектные конструкции без изменения схемы и семантики.
+
+Проверено на Linux: быстрый набор 591 passed / 28 skipped / 225 deselected;
+два падения остаются прежними и не связаны с задачей (`test_workstation_snapshot_cache.py`
+ожидает ключ `:v5`, фактический `:v6`; `test_test_conventions.py` — 35 чужих
+тестов без русских docstring). Целевые тесты локов/аналитики — 8 passed,
+2 skipped; оставшиеся запросы/DDL и AST-запрет raw SQL — 13 passed; связанные
+тесты — 18 passed, 14 skipped. Ruff check/format и `git diff --check` прошли.
+Не проверено: исполнение PostgreSQL-тестов (17) на живой базе — `GAMECLUB_TEST_POSTGRES_DSN`
+не задан, а запуск временного Docker-контейнера заблокирован правом доступа к
+`/var/run/docker.sock`; живая панель Grafana после релиза не проверялась.

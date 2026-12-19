@@ -3,11 +3,12 @@ from __future__ import annotations
 import datetime
 import uuid
 
-from sqlalchemy import DateTime, Integer, String, Text, select, text
+from sqlalchemy import DateTime, Integer, String, Text, select
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from gameclub_backend.infrastructure.database import EngineProvider, open_session
+from gameclub_backend.infrastructure.postgres_locks import lock_advisory_xact
 from gameclub_backend.modules.offline.domain import (
     OfflineOperation,
     OfflineOperationKind,
@@ -139,9 +140,8 @@ class PostgresOfflineReplayRepository:
     ) -> OfflineOperationResult:
         async with open_session(self._engine_provider) as session:
             async with session.begin():
-                await session.execute(
-                    text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-                    {"lock_key": (f"offline:{operation.device_id}:{operation.session_id}")},
+                await lock_advisory_xact(
+                    session, f"offline:{operation.device_id}:{operation.session_id}"
                 )
                 existing = await session.scalar(
                     select(OfflineOperationModel)

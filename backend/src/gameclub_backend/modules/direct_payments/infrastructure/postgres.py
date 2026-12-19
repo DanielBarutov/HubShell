@@ -2,12 +2,13 @@ import datetime
 import typing
 import uuid
 
-from sqlalchemy import Boolean, DateTime, Integer, String, select, text, update
+from sqlalchemy import Boolean, DateTime, Integer, String, select, update
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from gameclub_backend.infrastructure.database import EngineProvider, begin_session, open_session
+from gameclub_backend.infrastructure.postgres_locks import lock_advisory_xact
 from gameclub_backend.modules.direct_payments.domain import (
     DirectPaymentStatus,
     GuestSessionPayment,
@@ -178,10 +179,7 @@ class PostgresGuestSessionPaymentRepository:
     ) -> GuestSessionPayment:
         async with open_session(self._engine_provider) as session:
             async with begin_session(session):
-                await session.execute(
-                    text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-                    {"lock_key": f"guest-payment:{payment.idempotency_key}"},
-                )
+                await lock_advisory_xact(session, f"guest-payment:{payment.idempotency_key}")
                 model = await session.scalar(
                     select(GuestSessionPaymentModel).where(
                         GuestSessionPaymentModel.idempotency_key == payment.idempotency_key

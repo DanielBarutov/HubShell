@@ -9,7 +9,7 @@ import typing
 import uuid
 
 from pydantic import TypeAdapter
-from sqlalchemy import DateTime, String, bindparam, cast, select, text
+from sqlalchemy import DateTime, String, cast, func, select, true
 from sqlalchemy.dialects.postgresql import JSONB, UUID, insert
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -19,6 +19,7 @@ from gameclub_backend.infrastructure.database import (
     application_transaction,
     open_session,
 )
+from gameclub_backend.infrastructure.postgres_locks import lock_advisory_xact
 from gameclub_backend.modules.client_updates.domain import (
     ClientReleaseObservation,
     ClientReleasePolicy,
@@ -68,9 +69,7 @@ class PostgresDeploymentRepository:
 
     async def create(self, deployment: Deployment) -> Deployment:
         async with application_transaction(self._engine_provider) as transaction:
-            await transaction.execute(
-                text("SELECT pg_advisory_xact_lock(:key)"), {"key": _DEPLOYMENT_LOCK}
-            )
+            await lock_advisory_xact(transaction, _DEPLOYMENT_LOCK)
             repeated = await transaction.scalar(
                 select(DeploymentModel).where(
                     DeploymentModel.operation_id == deployment.operation_id
@@ -123,9 +122,7 @@ class PostgresDeploymentRepository:
     @contextlib.asynccontextmanager
     async def policy_change(self) -> typing.AsyncIterator[None]:
         async with application_transaction(self._engine_provider) as transaction:
-            await transaction.execute(
-                text("SELECT pg_advisory_xact_lock(:key)"), {"key": _DEPLOYMENT_LOCK}
-            )
+            await lock_advisory_xact(transaction, _DEPLOYMENT_LOCK)
             yield
 
     async def observe_release(
@@ -164,9 +161,7 @@ class PostgresDeploymentRepository:
 
     async def publish_policy(self, policy: ClientReleasePolicy) -> ClientReleasePolicy:
         async with application_transaction(self._engine_provider) as transaction:
-            await transaction.execute(
-                text("SELECT pg_advisory_xact_lock(:key)"), {"key": _DEPLOYMENT_LOCK}
-            )
+            await lock_advisory_xact(transaction, _DEPLOYMENT_LOCK)
             previous = await transaction.get(ClientReleasePolicyModel, policy.operation_id)
             if previous is not None:
                 old = _policy_codec.validate_python(previous.payload)
@@ -209,9 +204,7 @@ class PostgresDeploymentRepository:
 
     async def assign_current(self, device_id: str, workstation_id: uuid.UUID) -> Deployment | None:
         async with application_transaction(self._engine_provider) as transaction:
-            await transaction.execute(
-                text("SELECT pg_advisory_xact_lock(:key)"), {"key": _DEPLOYMENT_LOCK}
-            )
+            await lock_advisory_xact(transaction, _DEPLOYMENT_LOCK)
             previous = await self.latest_for_device(device_id)
             if previous is not None and previous.phase is not DeploymentPhase.COMPLETED:
                 return previous
@@ -262,16 +255,27 @@ class PostgresDeploymentRepository:
     async def latest_for_devices(self, device_ids: tuple[str, ...]) -> dict[str, Deployment]:
         if not device_ids:
             return {}
-        statement = text("""
-            SELECT DISTINCT ON (target.device_id) target.device_id, deployment.payload
-            FROM client_update_deployments AS deployment
-            CROSS JOIN LATERAL jsonb_object_keys(deployment.payload->'targets') AS target(device_id)
-            WHERE target.device_id IN :device_ids
-            ORDER BY target.device_id, (deployment.payload->>'created_at')::timestamptz DESC,
-                     deployment.id DESC
-        """).bindparams(bindparam("device_ids", expanding=True))
+        target = (
+            func.jsonb_object_keys(DeploymentModel.payload.op("->")("targets"))
+            .table_valued("device_id")
+            .render_derived(name="target")
+            .lateral("target")
+        )
+        statement = (
+            select(target.c.device_id, DeploymentModel.payload)
+            .select_from(DeploymentModel.__table__.join(target, true()))
+            .where(target.c.device_id.in_(device_ids))
+            .order_by(
+                target.c.device_id,
+                cast(
+                    DeploymentModel.payload.op("->>")("created_at"), DateTime(timezone=True)
+                ).desc(),
+                DeploymentModel.id.desc(),
+            )
+            .distinct(target.c.device_id)
+        )
         async with open_session(self._engine_provider) as transaction:
-            rows = await transaction.execute(statement, {"device_ids": device_ids})
+            rows = await transaction.execute(statement)
             return {row.device_id: _codec.validate_python(row.payload) for row in rows}
 
     async def release_observations(
@@ -312,9 +316,7 @@ class PostgresDeploymentRepository:
     @contextlib.asynccontextmanager
     async def change(self, deployment_id: uuid.UUID) -> typing.AsyncIterator[Deployment]:
         async with application_transaction(self._engine_provider) as transaction:
-            await transaction.execute(
-                text("SELECT pg_advisory_xact_lock(:key)"), {"key": _DEPLOYMENT_LOCK}
-            )
+            await lock_advisory_xact(transaction, _DEPLOYMENT_LOCK)
             model = await transaction.get(DeploymentModel, deployment_id, with_for_update=True)
             if model is None:
                 raise ApplicationError(ErrorCode.NOT_FOUND, "Deployment not found")

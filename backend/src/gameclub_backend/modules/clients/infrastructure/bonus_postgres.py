@@ -5,11 +5,12 @@ import datetime
 import uuid
 from typing import TYPE_CHECKING
 
-from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, Integer, String, select, text
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, Integer, String, select
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
+from gameclub_backend.infrastructure.postgres_locks import lock_advisory_xact
 from gameclub_backend.modules.clients.application.bonus import (
     BonusCommand,
     BonusEarningCommand,
@@ -147,10 +148,7 @@ async def lock_bonus_wallet(
 async def find_bonus_operation(
     session: AsyncSession, command: BonusCommand
 ) -> BonusOperation | None:
-    await session.execute(
-        text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
-        {"key": f"bonus-operation:{command.idempotency_key}"},
-    )
+    await lock_advisory_xact(session, f"bonus-operation:{command.idempotency_key}")
     existing = await session.scalar(
         select(BonusOperationModel).where(
             BonusOperationModel.idempotency_key == command.idempotency_key
@@ -372,10 +370,7 @@ async def record_bonus_balance_movement(
 async def confirm_bonus_earning(
     session: AsyncSession, client: ClientModel, command: BonusEarningCommand, now: datetime.datetime
 ) -> None:
-    await session.execute(
-        text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
-        {"key": f"bonus-receipt:{command.receipt_id}"},
-    )
+    await lock_advisory_xact(session, f"bonus-receipt:{command.receipt_id}")
     existing = await session.get(BonusReceiptModel, command.receipt_id)
     if existing is not None:
         if existing.payload != command.payload():

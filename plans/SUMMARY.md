@@ -1,5 +1,17 @@
 # GameClub / HubShell — сводка проекта
 
+### 2026-12-19 — runtime backend без raw SQL (PRI-36 / #42)
+
+Убраны все runtime `text()`/`sa.text()`/`exec_driver_sql` (кроме
+`modules/analytics/benchmark.py`): advisory-локи переведены на общий SQLAlchemy
+helper со статическими именами `lock.advisory_xact*`, аналитика —
+на SQLAlchemy Core с атомарным `TRUNCATE` через `sa.DDL`, остальные запросы и
+DDL-выражения — на SQLAlchemy/диалектные конструкции. Проверено на Linux:
+591 passed в быстром наборе, только два прежних падения; целевые тесты локов,
+аналитики, запросов, DDL и AST-запрета raw SQL прошли; Ruff/format/diff чистые.
+PostgreSQL 17-тесты и живая Grafana не проверены: нет DSN, Docker daemon
+недоступен по правам.
+
 ### 2026-12-19 — перезагрузка всех ПК из карточки обновлений
 
 В настройках → «Обновления» добавлена кнопка «Перезагрузить все ПК»: после

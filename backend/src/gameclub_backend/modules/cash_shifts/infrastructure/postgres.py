@@ -3,7 +3,7 @@ from __future__ import annotations
 import datetime
 import uuid
 
-from sqlalchemy import DateTime, Index, String, Time, select, text
+from sqlalchemy import DateTime, Index, String, Time, column, select
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -13,6 +13,7 @@ from gameclub_backend.infrastructure.database import (
     commit_session,
     open_session,
 )
+from gameclub_backend.infrastructure.postgres_locks import lock_advisory_xact
 from gameclub_backend.modules.cash_shifts.domain import (
     CashApproval,
     CashApprovalKind,
@@ -35,7 +36,7 @@ class CashShiftModel(CashShiftBase):
             "uq_cash_shifts_open_register_id",
             "register_id",
             unique=True,
-            postgresql_where=text("status = 'open'"),
+            postgresql_where=column("status") == "open",
         ),
     )
 
@@ -310,14 +311,8 @@ class PostgresCashShiftRepository:
     async def open_shift(self, shift: CashShift) -> CashShift:
         async with open_session(self._engine_provider) as session:
             async with begin_session(session):
-                await session.execute(
-                    text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-                    {"lock_key": f"cash-register:{shift.register_id}"},
-                )
-                await session.execute(
-                    text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-                    {"lock_key": f"cash-open-key:{shift.open_idempotency_key}"},
-                )
+                await lock_advisory_xact(session, f"cash-register:{shift.register_id}")
+                await lock_advisory_xact(session, f"cash-open-key:{shift.open_idempotency_key}")
                 existing = await session.scalar(
                     select(CashShiftModel).where(
                         CashShiftModel.open_idempotency_key == shift.open_idempotency_key
@@ -347,22 +342,11 @@ class PostgresCashShiftRepository:
     ) -> tuple[CashShift, CashMovement]:
         async with open_session(self._engine_provider) as session:
             async with begin_session(session):
-                await session.execute(
-                    text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-                    {"lock_key": f"cash-shift:{shift_id}"},
-                )
-                await session.execute(
-                    text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-                    {"lock_key": f"cash-movement-key:{movement.idempotency_key}"},
-                )
+                await lock_advisory_xact(session, f"cash-shift:{shift_id}")
+                await lock_advisory_xact(session, f"cash-movement-key:{movement.idempotency_key}")
                 if movement.reference_type and movement.reference_id:
-                    await session.execute(
-                        text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-                        {
-                            "lock_key": (
-                                f"cash-reference:{movement.reference_type}:{movement.reference_id}"
-                            )
-                        },
+                    await lock_advisory_xact(
+                        session, f"cash-reference:{movement.reference_type}:{movement.reference_id}"
                     )
                 existing = await session.scalar(
                     select(CashMovementModel).where(
@@ -409,14 +393,8 @@ class PostgresCashShiftRepository:
     ) -> CashShift:
         async with open_session(self._engine_provider) as session:
             async with begin_session(session):
-                await session.execute(
-                    text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-                    {"lock_key": f"cash-shift:{shift_id}"},
-                )
-                await session.execute(
-                    text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-                    {"lock_key": f"cash-close-key:{idempotency_key}"},
-                )
+                await lock_advisory_xact(session, f"cash-shift:{shift_id}")
+                await lock_advisory_xact(session, f"cash-close-key:{idempotency_key}")
                 shift_model = await session.scalar(
                     select(CashShiftModel).where(CashShiftModel.id == shift_id).with_for_update()
                 )
@@ -476,9 +454,8 @@ class PostgresCashApprovalRepository:
     async def save(self, approval: CashApproval) -> CashApproval:
         async with open_session(self._engine_provider) as session:
             async with begin_session(session):
-                await session.execute(
-                    text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-                    {"lock_key": f"cash-approval:{approval.shift_id}:{approval.target_key}"},
+                await lock_advisory_xact(
+                    session, f"cash-approval:{approval.shift_id}:{approval.target_key}"
                 )
                 existing = await session.scalar(
                     select(CashApprovalModel).where(

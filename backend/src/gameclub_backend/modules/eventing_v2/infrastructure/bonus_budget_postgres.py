@@ -13,9 +13,9 @@ from sqlalchemy import (
     Integer,
     String,
     UniqueConstraint,
+    column,
     func,
     select,
-    text,
     update,
 )
 from sqlalchemy.dialects.postgresql import UUID
@@ -26,6 +26,7 @@ from gameclub_backend.application.audit import AuditEvent
 from gameclub_backend.application.errors import ApplicationError, ErrorCode
 from gameclub_backend.infrastructure.audit_postgres import AuditEventModel
 from gameclub_backend.infrastructure.database import EngineProvider, open_session
+from gameclub_backend.infrastructure.postgres_locks import lock_advisory_xact
 from gameclub_backend.modules.eventing_v2.application.bonus_budget import (
     BonusBudgetContext,
     BonusBudgetGrant,
@@ -49,7 +50,10 @@ class V2BonusBudgetModel(V2EventingBase):
         ),
         CheckConstraint("NOT cancelled OR NOT active"),
         Index(
-            "uq_v2_bonus_budget_active", "session_id", unique=True, postgresql_where=text("active")
+            "uq_v2_bonus_budget_active",
+            "session_id",
+            unique=True,
+            postgresql_where=column("active"),
         ),
         CheckConstraint("spent_cents >= 0 AND spent_cents <= budget_cents"),
     )
@@ -95,9 +99,8 @@ class PostgresBonusBudgetRepository:
         self, request: BonusBudgetRequest, now: datetime.datetime
     ) -> BonusBudgetContext:
         async with open_session(self._engine_provider) as session:
-            await session.execute(
-                text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-                {"key": f"v2-client-session:{request.session_id}"},
+            await lock_advisory_xact(
+                session, f"v2-client-session:{request.session_id}", extended=True
             )
             lease = await session.get(V2SessionLeaseModel, request.session_id, with_for_update=True)
             if (
@@ -153,9 +156,8 @@ class PostgresBonusBudgetRepository:
         self, request: BonusBudgetRequest, now: datetime.datetime
     ) -> BonusBudgetContext:
         async with open_session(self._engine_provider) as session:
-            await session.execute(
-                text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-                {"key": f"v2-client-session:{request.session_id}"},
+            await lock_advisory_xact(
+                session, f"v2-client-session:{request.session_id}", extended=True
             )
             lease = await session.get(V2SessionLeaseModel, request.session_id, with_for_update=True)
             if (

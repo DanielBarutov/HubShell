@@ -16,8 +16,8 @@ from sqlalchemy import (
     ForeignKey,
     String,
     delete,
+    literal_column,
     select,
-    text,
     tuple_,
     update,
 )
@@ -32,6 +32,7 @@ from gameclub_backend.infrastructure.database import (
     begin_session,
     open_session,
 )
+from gameclub_backend.infrastructure.postgres_locks import lock_advisory_xact
 from gameclub_backend.modules.reservations.application.bot_bookings import (
     CLUB_TIME,
     Booking,
@@ -259,18 +260,14 @@ class PostgresReservationRepository:
                     if isinstance(actor, MaxStaff)
                     else f"{actor.client_id}:{actor.bot_id}"
                 )
-                await session.execute(
-                    text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-                    {"lock_key": f"bot-booking:{scope}:{key_hash}"},
-                )
+                await lock_advisory_xact(session, f"bot-booking:{scope}:{key_hash}")
             yield
 
     @staticmethod
     async def _lock_guest_owner(session: AsyncSession, actor: GuestBookingActor) -> None:
         # Shared by regular creation, night submission and MAX resolution regardless of key.
-        await session.execute(
-            text("SELECT pg_advisory_xact_lock(hashtextextended(:lock_key, 0))"),
-            {"lock_key": f"bot-guest:{actor.bot_id}:{actor.owner_key}"},
+        await lock_advisory_xact(
+            session, f"bot-guest:{actor.bot_id}:{actor.owner_key}", extended=True
         )
 
     async def has_unfinished_guest_booking(
@@ -597,7 +594,7 @@ class PostgresReservationRepository:
                 )
                 .on_conflict_do_nothing(
                     index_elements=["client_id", "workstation_id", "start_at"],
-                    index_where=text("status = 'pending'"),
+                    index_where=NightRequestModel.status == literal_column("'pending'"),
                 )
                 .returning(NightRequestModel.id)
             )
@@ -686,10 +683,7 @@ class PostgresReservationRepository:
 
     @staticmethod
     async def _lock_workstation(session: AsyncSession, workstation_id: str) -> None:
-        await session.execute(
-            text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-            {"lock_key": f"reservation-resource:{workstation_id}"},
-        )
+        await lock_advisory_xact(session, f"reservation-resource:{workstation_id}")
 
     async def get(self, reservation_id: uuid.UUID) -> Reservation | None:
         async with open_session(self._engine_provider) as session:
@@ -876,9 +870,8 @@ class PostgresReservationRepository:
                     raise ValueError("Reservation no longer exists")
 
                 if reservation.idempotency_key:
-                    await session.execute(
-                        text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-                        {"lock_key": f"reservation-key:{reservation.idempotency_key}"},
+                    await lock_advisory_xact(
+                        session, f"reservation-key:{reservation.idempotency_key}"
                     )
                     repeated = await session.scalar(
                         select(ReservationModel).where(

@@ -6,7 +6,7 @@ import datetime
 import json
 import uuid
 
-from sqlalchemy import DateTime, Integer, String, Text, any_, bindparam, select, text, update
+from sqlalchemy import DateTime, Integer, String, Text, any_, bindparam, select, update
 from sqlalchemy.dialects.postgresql import ARRAY, UUID, insert
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -14,6 +14,7 @@ from gameclub.v2 import offline_session_snapshot_pb2
 from gameclub_backend.application.audit import AuditEvent
 from gameclub_backend.infrastructure.audit_postgres import AuditEventModel
 from gameclub_backend.infrastructure.database import EngineProvider, open_session
+from gameclub_backend.infrastructure.postgres_locks import lock_advisory_xact
 from gameclub_backend.modules.clients.application.bonus import BonusMinutePayment
 from gameclub_backend.modules.clients.application.ports import ClientBalanceTransactionWriter
 from gameclub_backend.modules.clients.domain import BalanceOperation, BalanceOperationType
@@ -421,10 +422,7 @@ class PostgresV2ClientFactReconciliationRepository:
 
     @staticmethod
     async def _lock(session, lock_key: str) -> None:
-        await session.execute(
-            text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-            {"lock_key": lock_key},
-        )
+        await lock_advisory_xact(session, lock_key)
 
     @staticmethod
     async def _next_chain(

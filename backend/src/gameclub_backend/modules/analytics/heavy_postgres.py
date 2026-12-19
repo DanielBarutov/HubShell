@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import datetime
 import hashlib
-import json
 import secrets
 import typing
 import uuid
 
 import sqlalchemy as sa
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from gameclub_backend.infrastructure.database import EngineProvider, open_session
 from gameclub_backend.modules.analytics.heavy_events import (
@@ -17,6 +18,61 @@ from gameclub_backend.modules.analytics.heavy_events import (
 )
 from gameclub_backend.modules.analytics.projection import AnalyticsHeavyRepository
 from gameclub_backend.modules.analytics.reporting import ExportFormat, ReportJob, ReportStatus
+
+outbox_events = sa.table(
+    "analytics_outbox_events",
+    sa.column("id", postgresql.UUID(as_uuid=True)),
+    sa.column("event_type", sa.String(64)),
+    sa.column("event_version", sa.Integer()),
+    sa.column("aggregate_type", sa.String(64)),
+    sa.column("aggregate_id", sa.String(128)),
+    sa.column("occurred_at", sa.DateTime(timezone=True)),
+    sa.column("idempotency_key", sa.String(255)),
+    sa.column("payload", postgresql.JSONB()),
+    sa.column("created_at", sa.DateTime(timezone=True)),
+    sa.column("published_at", sa.DateTime(timezone=True)),
+    sa.column("attempts", sa.Integer()),
+    sa.column("last_error", sa.String(2000)),
+)
+projection_events = sa.table(
+    "analytics_projection_events",
+    sa.column("event_id", postgresql.UUID(as_uuid=True)),
+    sa.column("applied_at", sa.DateTime(timezone=True)),
+)
+projection_daily = sa.table(
+    "analytics_projection_daily",
+    sa.column("metric_key", sa.String(128)),
+    sa.column("bucket_start", sa.DateTime(timezone=True)),
+    sa.column("dimensions_key", sa.String(1000)),
+    sa.column("dimensions", postgresql.JSONB()),
+    sa.column("value_cents", sa.BigInteger()),
+    sa.column("quantity", sa.BigInteger()),
+    sa.column("event_count", sa.BigInteger()),
+    sa.column("updated_at", sa.DateTime(timezone=True)),
+)
+report_jobs = sa.table(
+    "analytics_report_jobs",
+    sa.column("id", postgresql.UUID(as_uuid=True)),
+    sa.column("requested_by", sa.String(128)),
+    sa.column("report_name", sa.String(128)),
+    sa.column("export_format", sa.String(16)),
+    sa.column("idempotency_key", sa.String(255)),
+    sa.column("include_pii", sa.Boolean()),
+    sa.column("timeout_seconds", sa.Integer()),
+    sa.column("max_attempts", sa.Integer()),
+    sa.column("status", sa.String(32)),
+    sa.column("attempts", sa.Integer()),
+    sa.column("created_at", sa.DateTime(timezone=True)),
+    sa.column("started_at", sa.DateTime(timezone=True)),
+    sa.column("completed_at", sa.DateTime(timezone=True)),
+    sa.column("error", sa.String(2000)),
+    sa.column("artifact_token_hash", sa.String(64)),
+    sa.column("artifact_content_type", sa.String(128)),
+    sa.column("artifact_sha256", sa.String(64)),
+    sa.column("artifact_size", sa.BigInteger()),
+    sa.column("artifact_expires_at", sa.DateTime(timezone=True)),
+    sa.column("artifact_content", sa.LargeBinary()),
+)
 
 
 class PostgresAnalyticsHeavyRepository(AnalyticsHeavyRepository):
@@ -28,38 +84,26 @@ class PostgresAnalyticsHeavyRepository(AnalyticsHeavyRepository):
         async with open_session(self._engine_provider) as session:
             async with session.begin():
                 await session.execute(
-                    sa.text(
-                        """
-                        INSERT INTO analytics_outbox_events
-                            (id, event_type, event_version, aggregate_type, aggregate_id,
-                             occurred_at, idempotency_key, payload, created_at)
-                        VALUES
-                            (:id, :event_type, :event_version, :aggregate_type, :aggregate_id,
-                             :occurred_at, :idempotency_key, CAST(:payload AS jsonb), :created_at)
-                        ON CONFLICT (idempotency_key) DO NOTHING
-                        """
-                    ),
-                    {
-                        "id": event.id,
-                        "event_type": event.event_type.value,
-                        "event_version": event.event_version,
-                        "aggregate_type": event.aggregate_type,
-                        "aggregate_id": event.aggregate_id,
-                        "occurred_at": event.occurred_at,
-                        "idempotency_key": event.idempotency_key,
-                        "payload": json.dumps(event.payload, sort_keys=True),
-                        "created_at": event.created_at,
-                    },
+                    pg_insert(outbox_events)
+                    .values(
+                        id=event.id,
+                        event_type=event.event_type.value,
+                        event_version=event.event_version,
+                        aggregate_type=event.aggregate_type,
+                        aggregate_id=event.aggregate_id,
+                        occurred_at=event.occurred_at,
+                        idempotency_key=event.idempotency_key,
+                        payload=event.payload,
+                        created_at=event.created_at,
+                    )
+                    .on_conflict_do_nothing(index_elements=[outbox_events.c.idempotency_key])
                 )
                 row = (
                     (
                         await session.execute(
-                            sa.text(
-                                "SELECT id, event_type, event_version, aggregate_type, "
-                                "aggregate_id, occurred_at, idempotency_key, payload, created_at "
-                                "FROM analytics_outbox_events WHERE idempotency_key = :key"
-                            ),
-                            {"key": event.idempotency_key},
+                            sa.select(outbox_events).where(
+                                outbox_events.c.idempotency_key == event.idempotency_key
+                            )
                         )
                     )
                     .mappings()
@@ -69,23 +113,18 @@ class PostgresAnalyticsHeavyRepository(AnalyticsHeavyRepository):
 
     async def list_unapplied_events(self, limit: int) -> tuple[AnalyticsOutboxEvent, ...]:
         async with open_session(self._engine_provider) as session:
+            applied = sa.exists(
+                sa.select(sa.literal(1))
+                .select_from(projection_events)
+                .where(projection_events.c.event_id == outbox_events.c.id)
+            )
             rows = (
                 (
                     await session.execute(
-                        sa.text(
-                            """
-                        SELECT e.id, e.event_type, e.event_version, e.aggregate_type,
-                               e.aggregate_id, e.occurred_at, e.idempotency_key,
-                               e.payload, e.created_at
-                        FROM analytics_outbox_events e
-                        WHERE NOT EXISTS (
-                            SELECT 1 FROM analytics_projection_events p WHERE p.event_id = e.id
-                        )
-                        ORDER BY e.occurred_at, e.id
-                        LIMIT :limit
-                        """
-                        ),
-                        {"limit": limit},
+                        sa.select(outbox_events)
+                        .where(~applied)
+                        .order_by(outbox_events.c.occurred_at, outbox_events.c.id)
+                        .limit(limit)
                     )
                 )
                 .mappings()
@@ -98,10 +137,8 @@ class PostgresAnalyticsHeavyRepository(AnalyticsHeavyRepository):
             rows = (
                 (
                     await session.execute(
-                        sa.text(
-                            "SELECT id, event_type, event_version, aggregate_type, aggregate_id, "
-                            "occurred_at, idempotency_key, payload, created_at "
-                            "FROM analytics_outbox_events ORDER BY occurred_at, id"
+                        sa.select(outbox_events).order_by(
+                            outbox_events.c.occurred_at, outbox_events.c.id
                         )
                     )
                 )
@@ -116,15 +153,10 @@ class PostgresAnalyticsHeavyRepository(AnalyticsHeavyRepository):
             async with session.begin():
                 inserted = (
                     await session.execute(
-                        sa.text(
-                            """
-                            INSERT INTO analytics_projection_events (event_id, applied_at)
-                            VALUES (:event_id, :applied_at)
-                            ON CONFLICT (event_id) DO NOTHING
-                            RETURNING event_id
-                            """
-                        ),
-                        {"event_id": event.id, "applied_at": datetime.datetime.now(datetime.UTC)},
+                        pg_insert(projection_events)
+                        .values(event_id=event.id, applied_at=datetime.datetime.now(datetime.UTC))
+                        .on_conflict_do_nothing(index_elements=[projection_events.c.event_id])
+                        .returning(projection_events.c.event_id)
                     )
                 ).scalar_one_or_none()
                 if inserted is None:
@@ -134,56 +166,52 @@ class PostgresAnalyticsHeavyRepository(AnalyticsHeavyRepository):
                     dimensions_key = ";".join(
                         f"{key}={dimensions[key]}" for key in sorted(dimensions)
                     )
+                    daily_insert = pg_insert(projection_daily).values(
+                        metric_key=metric_key,
+                        bucket_start=bucket_start(event.occurred_at),
+                        dimensions_key=dimensions_key,
+                        dimensions=dimensions,
+                        value_cents=value_cents,
+                        quantity=quantity,
+                        event_count=1,
+                        updated_at=datetime.datetime.now(datetime.UTC),
+                    )
                     await session.execute(
-                        sa.text(
-                            """
-                            INSERT INTO analytics_projection_daily
-                                (metric_key, bucket_start, dimensions_key, dimensions,
-                                 value_cents, quantity, event_count, updated_at)
-                            VALUES
-                                (:metric_key, :bucket_start, :dimensions_key,
-                                 CAST(:dimensions AS jsonb), :value_cents, :quantity, 1,
-                                 :updated_at)
-                            ON CONFLICT (metric_key, bucket_start, dimensions_key)
-                            DO UPDATE SET
-                                value_cents = analytics_projection_daily.value_cents
-                                    + EXCLUDED.value_cents,
-                                quantity = analytics_projection_daily.quantity + EXCLUDED.quantity,
-                                event_count = analytics_projection_daily.event_count + 1,
-                                updated_at = EXCLUDED.updated_at
-                            """
-                        ),
-                        {
-                            "metric_key": metric_key,
-                            "bucket_start": bucket_start(event.occurred_at),
-                            "dimensions_key": dimensions_key,
-                            "dimensions": json.dumps(dimensions, sort_keys=True),
-                            "value_cents": value_cents,
-                            "quantity": quantity,
-                            "updated_at": datetime.datetime.now(datetime.UTC),
-                        },
+                        daily_insert.on_conflict_do_update(
+                            index_elements=[
+                                projection_daily.c.metric_key,
+                                projection_daily.c.bucket_start,
+                                projection_daily.c.dimensions_key,
+                            ],
+                            set_={
+                                "value_cents": projection_daily.c.value_cents
+                                + daily_insert.excluded.value_cents,
+                                "quantity": projection_daily.c.quantity
+                                + daily_insert.excluded.quantity,
+                                "event_count": projection_daily.c.event_count + 1,
+                                "updated_at": daily_insert.excluded.updated_at,
+                            },
+                        )
                     )
                 await session.execute(
-                    sa.text(
-                        "UPDATE analytics_outbox_events SET published_at = :published_at "
-                        "WHERE id = :event_id"
-                    ),
-                    {"published_at": datetime.datetime.now(datetime.UTC), "event_id": event.id},
+                    sa.update(outbox_events)
+                    .where(outbox_events.c.id == event.id)
+                    .values(published_at=datetime.datetime.now(datetime.UTC))
                 )
         return True
 
     async def rebuild_projection(self) -> None:
         async with open_session(self._engine_provider) as session:
             async with session.begin():
-                await session.execute(sa.text("TRUNCATE analytics_projection_events"))
-                await session.execute(sa.text("TRUNCATE analytics_projection_daily"))
+                truncate = sa.DDL(
+                    "TRUNCATE TABLE analytics_projection_events, analytics_projection_daily"
+                ).execution_options(gameclub_query_name="analytics.rebuild_projection")
+                await session.execute(truncate)
                 rows = (
                     (
                         await session.execute(
-                            sa.text(
-                                "SELECT id, event_type, event_version, aggregate_type, "
-                                "aggregate_id, occurred_at, idempotency_key, payload, created_at "
-                                "FROM analytics_outbox_events ORDER BY occurred_at, id"
+                            sa.select(outbox_events).order_by(
+                                outbox_events.c.occurred_at, outbox_events.c.id
                             )
                         )
                     )
@@ -194,17 +222,23 @@ class PostgresAnalyticsHeavyRepository(AnalyticsHeavyRepository):
             await self.apply_event(_event_from_row(row))
 
     async def read_projection(self, metric_key: str | None = None) -> tuple[dict[str, object], ...]:
-        query = (
-            "SELECT metric_key, bucket_start, dimensions, value_cents, quantity, event_count "
-            "FROM analytics_projection_daily"
+        query = sa.select(
+            projection_daily.c.metric_key,
+            projection_daily.c.bucket_start,
+            projection_daily.c.dimensions,
+            projection_daily.c.value_cents,
+            projection_daily.c.quantity,
+            projection_daily.c.event_count,
         )
-        params: dict[str, object] = {}
         if metric_key is not None:
-            query += " WHERE metric_key = :metric_key"
-            params["metric_key"] = metric_key
-        query += " ORDER BY bucket_start, metric_key, dimensions_key"
+            query = query.where(projection_daily.c.metric_key == metric_key)
+        query = query.order_by(
+            projection_daily.c.bucket_start,
+            projection_daily.c.metric_key,
+            projection_daily.c.dimensions_key,
+        )
         async with open_session(self._engine_provider) as session:
-            rows = (await session.execute(sa.text(query), params)).mappings().all()
+            rows = (await session.execute(query)).mappings().all()
         return tuple(
             {
                 "metric_key": str(row["metric_key"]),
@@ -224,42 +258,30 @@ class PostgresAnalyticsHeavyRepository(AnalyticsHeavyRepository):
         async with open_session(self._engine_provider) as session:
             async with session.begin():
                 await session.execute(
-                    sa.text(
-                        """
-                        INSERT INTO analytics_report_jobs
-                            (id, requested_by, report_name, export_format, idempotency_key,
-                             include_pii, timeout_seconds, max_attempts, status, attempts,
-                             created_at,
-                             error, artifact_token_hash)
-                        VALUES (:id, :requested_by, :report_name, :export_format, :idempotency_key,
-                                :include_pii, :timeout_seconds, :max_attempts, :status, :attempts,
-                                :created_at, :error, :artifact_token_hash)
-                        ON CONFLICT (idempotency_key) DO NOTHING
-                        """
-                    ),
-                    {
-                        "id": job.id,
-                        "requested_by": job.requested_by,
-                        "report_name": job.report_name,
-                        "export_format": job.export_format.value,
-                        "idempotency_key": job.idempotency_key,
-                        "include_pii": job.include_pii,
-                        "timeout_seconds": job.timeout_seconds,
-                        "max_attempts": job.max_attempts,
-                        "status": job.status.value,
-                        "attempts": job.attempts,
-                        "created_at": job.created_at,
-                        "error": job.error,
-                        "artifact_token_hash": token_hash,
-                    },
+                    pg_insert(report_jobs)
+                    .values(
+                        id=job.id,
+                        requested_by=job.requested_by,
+                        report_name=job.report_name,
+                        export_format=job.export_format.value,
+                        idempotency_key=job.idempotency_key,
+                        include_pii=job.include_pii,
+                        timeout_seconds=job.timeout_seconds,
+                        max_attempts=job.max_attempts,
+                        status=job.status.value,
+                        attempts=job.attempts,
+                        created_at=job.created_at,
+                        error=job.error,
+                        artifact_token_hash=token_hash,
+                    )
+                    .on_conflict_do_nothing(index_elements=[report_jobs.c.idempotency_key])
                 )
                 row = (
                     (
                         await session.execute(
-                            sa.text(
-                                "SELECT * FROM analytics_report_jobs WHERE idempotency_key = :key"
-                            ),
-                            {"key": job.idempotency_key},
+                            sa.select(report_jobs).where(
+                                report_jobs.c.idempotency_key == job.idempotency_key
+                            )
                         )
                     )
                     .mappings()
@@ -272,12 +294,7 @@ class PostgresAnalyticsHeavyRepository(AnalyticsHeavyRepository):
     async def get_report_job(self, job_id: uuid.UUID) -> ReportJob:
         async with open_session(self._engine_provider) as session:
             row = (
-                (
-                    await session.execute(
-                        sa.text("SELECT * FROM analytics_report_jobs WHERE id = :id"),
-                        {"id": job_id},
-                    )
-                )
+                (await session.execute(sa.select(report_jobs).where(report_jobs.c.id == job_id)))
                 .mappings()
                 .one()
             )
@@ -287,22 +304,15 @@ class PostgresAnalyticsHeavyRepository(AnalyticsHeavyRepository):
         async with open_session(self._engine_provider) as session:
             async with session.begin():
                 await session.execute(
-                    sa.text(
-                        """
-                        UPDATE analytics_report_jobs
-                        SET status = :status, attempts = :attempts, started_at = :started_at,
-                            completed_at = :completed_at, error = :error
-                        WHERE id = :id
-                        """
-                    ),
-                    {
-                        "id": job.id,
-                        "status": job.status.value,
-                        "attempts": job.attempts,
-                        "started_at": job.started_at,
-                        "completed_at": job.completed_at,
-                        "error": job.error,
-                    },
+                    sa.update(report_jobs)
+                    .where(report_jobs.c.id == job.id)
+                    .values(
+                        status=job.status.value,
+                        attempts=job.attempts,
+                        started_at=job.started_at,
+                        completed_at=job.completed_at,
+                        error=job.error,
+                    )
                 )
         return job
 
@@ -317,35 +327,24 @@ class PostgresAnalyticsHeavyRepository(AnalyticsHeavyRepository):
                 if token_hash is None:
                     token_hash = (
                         await session.execute(
-                            sa.text(
-                                "SELECT artifact_token_hash FROM analytics_report_jobs "
-                                "WHERE id = :id"
-                            ),
-                            {"id": job.id},
+                            sa.select(report_jobs.c.artifact_token_hash).where(
+                                report_jobs.c.id == job.id
+                            )
                         )
                     ).scalar_one()
                 await session.execute(
-                    sa.text(
-                        """
-                        UPDATE analytics_report_jobs
-                        SET status = 'succeeded', completed_at = :completed_at,
-                            artifact_token_hash = :artifact_token_hash,
-                            artifact_content_type = :content_type,
-                            artifact_sha256 = :sha256, artifact_size = :size,
-                            artifact_expires_at = :expires_at, artifact_content = :content
-                        WHERE id = :id
-                        """
-                    ),
-                    {
-                        "id": job.id,
-                        "completed_at": now,
-                        "artifact_token_hash": token_hash,
-                        "content_type": content_type,
-                        "sha256": hashlib.sha256(content).hexdigest(),
-                        "size": len(content),
-                        "expires_at": expires_at,
-                        "content": content,
-                    },
+                    sa.update(report_jobs)
+                    .where(report_jobs.c.id == job.id)
+                    .values(
+                        status="succeeded",
+                        completed_at=now,
+                        artifact_token_hash=token_hash,
+                        artifact_content_type=content_type,
+                        artifact_sha256=hashlib.sha256(content).hexdigest(),
+                        artifact_size=len(content),
+                        artifact_expires_at=expires_at,
+                        artifact_content=content,
+                    )
                 )
         return _job_with_artifact(
             job, content_type, hashlib.sha256(content).hexdigest(), len(content)
@@ -357,17 +356,17 @@ class PostgresAnalyticsHeavyRepository(AnalyticsHeavyRepository):
             row = (
                 (
                     await session.execute(
-                        sa.text(
-                            "SELECT artifact_content, artifact_content_type, "
-                            "artifact_sha256, artifact_size "
-                            "FROM analytics_report_jobs WHERE id = :id AND status = 'succeeded' "
-                            "AND artifact_token_hash = :token_hash AND artifact_expires_at > :now"
-                        ),
-                        {
-                            "id": job.id,
-                            "token_hash": token_hash,
-                            "now": datetime.datetime.now(datetime.UTC),
-                        },
+                        sa.select(
+                            report_jobs.c.artifact_content,
+                            report_jobs.c.artifact_content_type,
+                            report_jobs.c.artifact_sha256,
+                            report_jobs.c.artifact_size,
+                        ).where(
+                            report_jobs.c.id == job.id,
+                            report_jobs.c.status == "succeeded",
+                            report_jobs.c.artifact_token_hash == token_hash,
+                            report_jobs.c.artifact_expires_at > datetime.datetime.now(datetime.UTC),
+                        )
                     )
                 )
                 .mappings()

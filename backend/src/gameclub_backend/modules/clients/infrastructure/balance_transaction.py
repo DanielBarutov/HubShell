@@ -3,9 +3,10 @@
 import datetime
 import uuid
 
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from gameclub_backend.infrastructure.postgres_locks import lock_advisory_xact
 from gameclub_backend.modules.clients.application.bonus import (
     BonusCommand,
     BonusEarningCommand,
@@ -138,9 +139,7 @@ class PostgresClientBalanceTransactionWriter:
     ) -> Client | None:
         if operation.bonus_amount:
             raise ValueError("V2 monetary writer cannot issue manual bonus adjustments")
-        await transaction.execute(
-            text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": operation.idempotency_key}
-        )
+        await lock_advisory_xact(transaction, operation.idempotency_key)
         client = await transaction.get(ClientModel, operation.client_id, with_for_update=True)
         if client is None:
             return None

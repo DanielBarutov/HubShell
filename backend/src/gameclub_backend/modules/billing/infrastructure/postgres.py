@@ -4,11 +4,12 @@ import contextlib
 import datetime
 import uuid
 
-from sqlalchemy import DateTime, Integer, String, and_, func, select, text
+from sqlalchemy import DateTime, Integer, String, and_, func, select
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from gameclub_backend.infrastructure.database import EngineProvider, open_session
+from gameclub_backend.infrastructure.postgres_locks import lock_advisory_xact
 from gameclub_backend.modules.billing.domain import (
     ChargeReconciliation,
     MeterStatus,
@@ -80,10 +81,7 @@ class PostgresMeterRepository:
     async def acquire(self, session_id: uuid.UUID):
         async with open_session(self._engine_provider) as db_session:
             async with db_session.begin():
-                await db_session.execute(
-                    text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-                    {"lock_key": f"session-meter:{session_id}"},
-                )
+                await lock_advisory_xact(db_session, f"session-meter:{session_id}")
                 yield
 
     async def get(self, session_id: uuid.UUID) -> SessionMeter | None:
@@ -272,14 +270,8 @@ class PostgresChargeRepository:
     async def save(self, charge: SessionCharge) -> SessionCharge:
         async with open_session(self._engine_provider) as db_session:
             async with db_session.begin():
-                await db_session.execute(
-                    text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-                    {"lock_key": f"session-charge:{charge.session_id}"},
-                )
-                await db_session.execute(
-                    text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-                    {"lock_key": f"session-charge-key:{charge.idempotency_key}"},
-                )
+                await lock_advisory_xact(db_session, f"session-charge:{charge.session_id}")
+                await lock_advisory_xact(db_session, f"session-charge-key:{charge.idempotency_key}")
                 existing_by_key = await db_session.scalar(
                     select(SessionChargeModel).where(
                         SessionChargeModel.idempotency_key == charge.idempotency_key
@@ -335,13 +327,9 @@ class PostgresChargeReconciliationRepository:
     async def ensure_pending(self, item: ChargeReconciliation) -> ChargeReconciliation:
         async with open_session(self._engine_provider) as db_session:
             async with db_session.begin():
-                await db_session.execute(
-                    text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-                    {"lock_key": f"billing-reconciliation:{item.session_id}"},
-                )
-                await db_session.execute(
-                    text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-                    {"lock_key": f"billing-reconciliation-key:{item.idempotency_key}"},
+                await lock_advisory_xact(db_session, f"billing-reconciliation:{item.session_id}")
+                await lock_advisory_xact(
+                    db_session, f"billing-reconciliation-key:{item.idempotency_key}"
                 )
                 existing = await db_session.get(ChargeReconciliationModel, item.session_id)
                 if existing is not None:
@@ -361,13 +349,9 @@ class PostgresChargeReconciliationRepository:
     async def save(self, item: ChargeReconciliation) -> ChargeReconciliation:
         async with open_session(self._engine_provider) as db_session:
             async with db_session.begin():
-                await db_session.execute(
-                    text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-                    {"lock_key": f"billing-reconciliation:{item.session_id}"},
-                )
-                await db_session.execute(
-                    text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-                    {"lock_key": f"billing-reconciliation-key:{item.idempotency_key}"},
+                await lock_advisory_xact(db_session, f"billing-reconciliation:{item.session_id}")
+                await lock_advisory_xact(
+                    db_session, f"billing-reconciliation-key:{item.idempotency_key}"
                 )
                 existing = await db_session.scalar(
                     select(ChargeReconciliationModel)

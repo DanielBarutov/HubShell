@@ -1,5 +1,30 @@
 # Verification matrix
 
+### 2026-12-19 — удаление runtime raw SQL (PRI-36 / #42)
+
+Runtime `backend/src/gameclub_backend` очищен от `text()`/`sa.text()`/
+`exec_driver_sql` (исключение — `modules/analytics/benchmark.py`). Advisory-локи
+переведены на helper `infrastructure/postgres_locks.py` (`lock.advisory_xact`,
+`lock.advisory_xact_shared`), аналитический `heavy_postgres.py` — на SQLAlchemy
+Core; `rebuild_projection` возвращён к атомарному `TRUNCATE` через `sa.DDL`
+(`analytics.rebuild_projection`) после найденной тестировщиком гонки двух
+`DELETE`. Остальные точечные запросы и DDL-выражения моделей переведены на
+SQLAlchemy без изменения схемы.
+
+Проверено на Linux: быстрый набор `pytest -m "not integration and not slow"` —
+591 passed, 2 failed (прежние: `test_workstation_snapshot_cache.py` ожидает
+`:v5` при фактическом `:v6`; `test_test_conventions.py` — 35 чужих тестов без
+русских docstring), 28 skipped, 225 deselected. Целевые лок/аналитика — 8 passed,
+2 skipped; оставшиеся запросы/DDL + `test_no_runtime_raw_sql.py` — 13 passed;
+связанные тесты — 18 passed, 14 skipped (skip из-за отсутствия
+`GAMECLUB_TEST_POSTGRES_DSN`/Redis/Kafka). Ruff check, Ruff format check и
+`git diff --check` прошли.
+
+Не проверено: исполнение PostgreSQL 17-тестов на реальной БД —
+`GAMECLUB_TEST_POSTGRES_DSN` не задан, а запуск временного контейнера
+заблокирован `permission denied` на `/var/run/docker.sock`; имена запросов и
+панель «Медленные запросы» в живой Grafana после релиза не проверялись.
+
 ### 2026-12-19 — сборка Watchdog с SDDL ACL
 
 CI `6c5c7d9` падал на `dotnet publish` `GameClub.Client.Watchdog` с `CS0103: WindowsDesktopAclSddl does not exist`: новый файл `WindowsDesktopAclSddl.cs` не был подключён в `GameClub.Client.Watchdog.csproj`, который линкует файлы `GameClub.Client.Windows` явно. Файл добавлен в csproj; сборка `GameClub.Client.Watchdog` Release win-x64 x64 прошла без ошибок и предупреждений, `git diff --check` чист. Повторный CI-релиз и Windows-проверка ACL не выполнены.
@@ -19,6 +44,32 @@ CI `6c5c7d9` падал на `dotnet publish` `GameClub.Client.Watchdog` с `CS0
 Проверено на Linux: скриптовые тесты упаковки/проверки релиза/синхронизации/CD — 7, 12, 13, 11, 7, 4, 8, 4 OK; backend `test_client_release_store` — 32 passed и 81 passed без PostgreSQL по CI-списку (60 PostgreSQL-тестов пропущены без DSN); Ruff/format изменённых backend-файлов; .NET — 387 из 387; сборки Watchdog, Windows, Updater и UpdateWorker без предупреждений; publish `HubShell.UpdateWorker.exe` (win-x64 self-contained, ~66 МиБ) и `HubShell.Watchdog.exe` с переданным и встроенным воркером (~132 МиБ) прошли; `git diff --check` чист.
 
 Не проверено: реальные ACL защищённого каталога, задача планировщика, остановка/запуск службы через SCM, старт воркера от LocalSystem, `service-ready.json`, откат и восстановление после отключения питания при неисправном новом Watchdog, окно HubUpdater.exe и CI-релиз с новыми архивами; 60 PostgreSQL-тестов и живой E2E независимого агента локально не запускались. Старый Watchdog схемы 1 требует разового ручного перехода на Watchdog с воркером; выпуски только GUI/Watchdog проверены логикой/тестами, но не end-to-end на Windows.
+
+### 2026-12-19 — ACL-канал: проверка клиента после чтения запроса
+
+После `e85e304` новый GUI проходил `VerifyServer`, но снова получал `IOException`
+в `WindowsDesktopAclClient.SyncAsync` на PC1, PC2, PC3, PC6, PC8 и PC9, а на
+PC7 обновление снова завершалось `readiness_timeout`. Причина: служба вызывала
+`TrustedClient` с `RunAsClient` до первой записи клиента; Windows не выдаёт токен
+клиента до записи данных в pipe, служба закрывала канал без ответа.
+`WindowsDesktopAclService` теперь читает ограниченный запрос, затем проверяет
+клиента `TrustedClient` и обрабатывает запрос; протокол, таймауты и проверки
+прав не менялись. Сборка `win-client/GameClub.Client.Windows.sln` Release x64
+прошла, 334 из 334 тестов .NET прошли, `git diff --check` чист. Реальная
+impersonation после чтения pipe и ACL под обычным пользователем на Windows не
+проверены.
+
+### 2026-12-19 — автоимена SQL-запросов в наблюдаемости
+
+`observability.py` теперь присваивает скомпилированным SQLAlchemy-запросам без
+ручного `gameclub_query_name` безопасное имя по таблицам из метаданных
+(уникальные, сортированные, через `+`, не более 4 таблиц и 80 символов); ручные
+имена из `DB_QUERY_NAMES` сохраняют приоритет, raw SQL и `text()` остаются
+`unnamed`. Проверено: 6 focused backend-тестов `tests/test_observability.py`
+прошли; Ruff check и Ruff format check по изменённым файлам прошли. Покрыты
+SELECT/INSERT/UPDATE/DELETE, JOIN, лимиты, приоритет/валидация ручного имени и
+отсутствие SQL/параметров в спанах. Выкладка на сервер и живая проверка панели
+Grafana не выполнялись: Production работает на образе `2faa92bb`.
 
 ### 2026-12-19 — исправление проверки ACL-канала после деплоя 2faa92bb
 

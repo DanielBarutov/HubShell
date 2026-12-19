@@ -2,12 +2,23 @@ import dataclasses
 import datetime
 import uuid
 
-from sqlalchemy import BigInteger, DateTime, Numeric, Select, String, cast, func, select, text
+from sqlalchemy import (
+    BigInteger,
+    DateTime,
+    Numeric,
+    Select,
+    String,
+    cast,
+    func,
+    literal_column,
+    select,
+)
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from gameclub_backend.infrastructure.database import EngineProvider, begin_session, open_session
+from gameclub_backend.infrastructure.postgres_locks import lock_advisory_xact
 from gameclub_backend.modules.clients.application.bonus import (
     BonusCommand,
     BonusEarningCommand,
@@ -139,7 +150,7 @@ class BalanceOperationModel(ClientBase):
         String(32), default=BalanceOperationType.TOP_UP.value
     )
     payment_parts: Mapped[list[dict[str, object]]] = mapped_column(
-        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+        JSONB, nullable=False, default=list, server_default=literal_column("'[]'::jsonb")
     )
 
     def to_domain(self) -> BalanceOperation:
@@ -212,9 +223,10 @@ class PostgresClientRepository:
         if engine is None:
             raise RuntimeError("PostgreSQL engine is not configured")
         async with engine.connect() as connection:
-            connection = await connection.execution_options(isolation_level="REPEATABLE READ")
+            connection = await connection.execution_options(
+                isolation_level="REPEATABLE READ", postgresql_readonly=True
+            )
             async with connection.begin():
-                await connection.exec_driver_sql("SET TRANSACTION READ ONLY")
                 observed_at = await connection.scalar(select(func.transaction_timestamp()))
                 totals = BonusPeriodTotals()
                 rows = await connection.stream(
@@ -428,10 +440,7 @@ class PostgresClientRepository:
     ) -> tuple[Client, BalanceOperation]:
         async with open_session(self._engine_provider) as session:
             async with begin_session(session):
-                await session.execute(
-                    text("SELECT pg_advisory_xact_lock(hashtext(:idempotency_key))"),
-                    {"idempotency_key": operation.idempotency_key},
-                )
+                await lock_advisory_xact(session, operation.idempotency_key)
                 client_model = await session.scalar(
                     select(ClientModel).where(ClientModel.id == client.id).with_for_update()
                 )

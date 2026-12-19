@@ -6,7 +6,7 @@ import datetime
 import typing
 import uuid
 
-from sqlalchemy import JSON, Boolean, DateTime, Integer, String, delete, func, select, text, tuple_
+from sqlalchemy import JSON, Boolean, DateTime, Integer, String, delete, func, select, tuple_
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -18,6 +18,7 @@ from gameclub_backend.infrastructure.database import (
     begin_session,
     open_session,
 )
+from gameclub_backend.infrastructure.postgres_locks import lock_advisory_xact
 from gameclub_backend.modules.sessions.application.ports import (
     ClientReleaseAdmission,
     CompletedVisit,
@@ -79,9 +80,7 @@ class V2TransferReservationModel(SessionBase):
 
 
 async def lock_session_admission(transaction: AsyncSession) -> None:
-    await transaction.execute(
-        text("SELECT pg_advisory_xact_lock_shared(:key)"), {"key": _ADMISSION_LOCK}
-    )
+    await lock_advisory_xact(transaction, _ADMISSION_LOCK, shared=True)
 
 
 async def require_session_admission(
@@ -330,10 +329,7 @@ class PostgresSessionTransactionWriter:
     ) -> None:
         await lock_session_admission(transaction)
         await require_session_admission(transaction, workstation_id)
-        await transaction.execute(
-            text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-            {"lock_key": f"gaming-session-workstation:{workstation_id}"},
-        )
+        await lock_advisory_xact(transaction, f"gaming-session-workstation:{workstation_id}")
         active = await transaction.scalar(
             select(SessionModel).where(
                 SessionModel.workstation_id == workstation_id,
@@ -393,9 +389,8 @@ class PostgresSessionTransactionWriter:
 
     async def save(self, transaction: AsyncSession, session: Session) -> Session:
         await lock_session_admission(transaction)
-        await transaction.execute(
-            text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-            {"lock_key": f"gaming-session-workstation:{session.workstation_id}"},
+        await lock_advisory_xact(
+            transaction, f"gaming-session-workstation:{session.workstation_id}"
         )
         model = await transaction.get(SessionModel, session.id)
         if session.status is SessionStatus.ACTIVE and (
@@ -407,10 +402,7 @@ class PostgresSessionTransactionWriter:
             if self._release_admission is not None:
                 await self._release_admission.require_release(session.workstation_id)
         if model is None and session.idempotency_key:
-            await transaction.execute(
-                text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-                {"lock_key": f"gaming-session-key:{session.idempotency_key}"},
-            )
+            await lock_advisory_xact(transaction, f"gaming-session-key:{session.idempotency_key}")
             repeated = await transaction.scalar(
                 select(SessionModel).where(SessionModel.idempotency_key == session.idempotency_key)
             )
@@ -421,9 +413,8 @@ class PostgresSessionTransactionWriter:
         if model is None:
             if session.status is SessionStatus.ACTIVE:
                 if session.client_id is not None:
-                    await transaction.execute(
-                        text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-                        {"lock_key": f"gaming-session-client:{session.client_id}"},
+                    await lock_advisory_xact(
+                        transaction, f"gaming-session-client:{session.client_id}"
                     )
                 active = await transaction.scalar(
                     select(SessionModel)
@@ -470,10 +461,7 @@ class PostgresSessionTransactionWriter:
             f"gaming-session-workstation:{model.workstation_id}",
             *([f"gaming-session-client:{model.client_id}"] if model.client_id else []),
         ):
-            await transaction.execute(
-                text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-                {"lock_key": lock_key},
-            )
+            await lock_advisory_xact(transaction, lock_key)
         if model.status == SessionStatus.ACTIVE.value:
             if ended_at.tzinfo is None:
                 raise ValueError("Session end time must include timezone")
@@ -498,9 +486,7 @@ class PostgresSessionAdmission:
     @contextlib.asynccontextmanager
     async def policy_change(self) -> typing.AsyncIterator[None]:
         async with application_transaction(self._engine_provider) as transaction:
-            await transaction.execute(
-                text("SELECT pg_advisory_xact_lock(:key)"), {"key": _ADMISSION_LOCK}
-            )
+            await lock_advisory_xact(transaction, _ADMISSION_LOCK)
             yield
 
     async def block(self, deployment_id: uuid.UUID, workstation_ids: tuple[uuid.UUID, ...]) -> None:
@@ -508,9 +494,7 @@ class PostgresSessionAdmission:
             raise ValueError("Deployment must contain unique workstations")
         async with open_session(self._engine_provider) as transaction:
             async with begin_session(transaction):
-                await transaction.execute(
-                    text("SELECT pg_advisory_xact_lock(:key)"), {"key": _ADMISSION_LOCK}
-                )
+                await lock_advisory_xact(transaction, _ADMISSION_LOCK)
                 existing = list(await transaction.scalars(select(SessionAdmissionBlockModel)))
                 own = {row.workstation_id for row in existing if row.deployment_id == deployment_id}
                 if own and own != set(workstation_ids):
@@ -545,9 +529,7 @@ class PostgresSessionAdmission:
     async def unblock(self, deployment_id: uuid.UUID) -> None:
         async with open_session(self._engine_provider) as transaction:
             async with begin_session(transaction):
-                await transaction.execute(
-                    text("SELECT pg_advisory_xact_lock(:key)"), {"key": _ADMISSION_LOCK}
-                )
+                await lock_advisory_xact(transaction, _ADMISSION_LOCK)
                 await transaction.execute(
                     delete(SessionAdmissionBlockModel).where(
                         SessionAdmissionBlockModel.deployment_id == deployment_id

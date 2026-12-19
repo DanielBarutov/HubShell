@@ -3,9 +3,8 @@ import contextlib
 import typing
 import uuid
 
-from sqlalchemy import text
-
 from gameclub_backend.infrastructure.database import EngineProvider, application_transaction
+from gameclub_backend.infrastructure.postgres_locks import lock_advisory_xact
 
 
 class PostgresXboxTransaction:
@@ -15,10 +14,7 @@ class PostgresXboxTransaction:
     @contextlib.asynccontextmanager
     async def __call__(self, workstation_id: uuid.UUID) -> typing.AsyncIterator[None]:
         async with application_transaction(self._provider) as session:
-            await session.execute(
-                text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
-                {"key": f"gaming-session-workstation:{workstation_id}"},
-            )
+            await lock_advisory_xact(session, f"gaming-session-workstation:{workstation_id}")
             yield
 
 

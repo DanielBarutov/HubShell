@@ -5,11 +5,12 @@ from __future__ import annotations
 import datetime
 import uuid
 
-from sqlalchemy import DateTime, Integer, LargeBinary, String, select, text
+from sqlalchemy import DateTime, Integer, LargeBinary, String, select
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from gameclub_backend.infrastructure.database import EngineProvider, open_session
+from gameclub_backend.infrastructure.postgres_locks import lock_advisory_xact
 from gameclub_backend.modules.eventing_v2.application.lease import V2SessionLease
 from gameclub_backend.modules.eventing_v2.infrastructure.postgres import V2EventingBase
 
@@ -79,10 +80,7 @@ class PostgresV2SessionLeaseRepository:
     async def lock_and_has_active_lease(self, client_id: uuid.UUID) -> bool:
         """Serialize queue removal with signed login inside the caller's transaction."""
         async with open_session(self._engine_provider) as session:
-            await session.execute(
-                text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-                {"lock_key": f"v2-lease-client:{client_id}"},
-            )
+            await lock_advisory_xact(session, f"v2-lease-client:{client_id}")
             return (
                 await session.scalar(
                     select(V2SessionLeaseModel.session_id)
@@ -120,10 +118,7 @@ class PostgresV2SessionLeaseRepository:
                     f"v2-lease-device:{lease.device_id}",
                     f"v2-lease-session:{lease.session_id}",
                 ):
-                    await session.execute(
-                        text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-                        {"lock_key": lock_key},
-                    )
+                    await lock_advisory_xact(session, lock_key)
                 current = await session.get(V2SessionLeaseModel, lease.session_id)
                 if current is not None:
                     if current.snapshot_id == lease.snapshot_id and current.status == "active":

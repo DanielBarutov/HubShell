@@ -5,7 +5,7 @@ import datetime
 import typing
 import uuid
 
-from sqlalchemy import DateTime, Integer, String, Text, select, text, update
+from sqlalchemy import DateTime, Integer, String, Text, column, select, table, update
 from sqlalchemy.dialects.postgresql import UUID, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -16,6 +16,7 @@ from gameclub_backend.infrastructure.database import (
     application_transaction,
     open_session,
 )
+from gameclub_backend.infrastructure.postgres_locks import lock_advisory_xact
 from gameclub_backend.modules.eventing_v2.domain import (
     V2Event,
     V2EventType,
@@ -26,14 +27,20 @@ from gameclub_backend.modules.eventing_v2.domain import (
 
 
 async def lock_v2_client_session(session: AsyncSession, session_id: uuid.UUID) -> None:
-    await session.execute(
-        text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-        {"lock_key": f"v2-client-session:{session_id}"},
-    )
+    await lock_advisory_xact(session, f"v2-client-session:{session_id}")
 
 
 class V2EventingBase(DeclarativeBase):
     pass
+
+
+_v2_session_leases = table(
+    "v2_session_leases",
+    column("session_id", UUID(as_uuid=True)),
+    column("device_id", String(128)),
+    column("status", String(16)),
+    column("issued_at", DateTime(timezone=True)),
+)
 
 
 class V2EventInboxModel(V2EventingBase):
@@ -328,14 +335,13 @@ class PostgresV2ServerOutboxRepository:
     ) -> tuple[V2OutgoingServerEvent, ...]:
         async with open_session(self._engine_provider) as session:
             active_session_id = await session.scalar(
-                text("""
-                    SELECT session_id
-                    FROM v2_session_leases
-                    WHERE device_id = :device_id AND status = 'active'
-                    ORDER BY issued_at DESC
-                    LIMIT 1
-                """),
-                {"device_id": device_id},
+                select(_v2_session_leases.c.session_id)
+                .where(
+                    _v2_session_leases.c.device_id == device_id,
+                    _v2_session_leases.c.status == "active",
+                )
+                .order_by(_v2_session_leases.c.issued_at.desc())
+                .limit(1)
             )
             if active_session_id is None:
                 return ()

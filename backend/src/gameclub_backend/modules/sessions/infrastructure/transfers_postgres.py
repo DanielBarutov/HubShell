@@ -3,11 +3,12 @@ from __future__ import annotations
 import datetime
 import uuid
 
-from sqlalchemy import Boolean, DateTime, String, select, text
+from sqlalchemy import Boolean, DateTime, String, column, select, table
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from gameclub_backend.infrastructure.database import EngineProvider, open_session
+from gameclub_backend.infrastructure.postgres_locks import lock_advisory_xact
 from gameclub_backend.modules.sessions.application.ports import ClientReleaseAdmission
 from gameclub_backend.modules.sessions.domain import Session, SessionTransferOffer, TransferStatus
 from gameclub_backend.modules.sessions.infrastructure.postgres import (
@@ -15,6 +16,8 @@ from gameclub_backend.modules.sessions.infrastructure.postgres import (
     lock_session_admission,
     require_session_admission,
 )
+
+_workstations = table("workstations", column("id", UUID(as_uuid=True)))
 
 
 class TransferBase(DeclarativeBase):
@@ -122,14 +125,8 @@ class PostgresSessionTransferRepository:
     async def save(self, offer: SessionTransferOffer) -> SessionTransferOffer:
         async with open_session(self._engine_provider) as session:
             async with session.begin():
-                await session.execute(
-                    text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-                    {"lock_key": f"session-transfer:{offer.id}"},
-                )
-                await session.execute(
-                    text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-                    {"lock_key": f"session-transfer-key:{offer.idempotency_key}"},
-                )
+                await lock_advisory_xact(session, f"session-transfer:{offer.id}")
+                await lock_advisory_xact(session, f"session-transfer-key:{offer.idempotency_key}")
                 existing = await session.scalar(
                     select(SessionTransferOfferModel)
                     .where(SessionTransferOfferModel.id == offer.id)
@@ -194,8 +191,9 @@ class PostgresSessionTransferRepository:
                     await self._release_admission.require_release(target_id)
                 for workstation_id in sorted({session.workstation_id, target_id}, key=str):
                     await db.execute(
-                        text("SELECT id FROM workstations WHERE id = :workstation_id FOR UPDATE"),
-                        {"workstation_id": workstation_id},
+                        select(_workstations.c.id)
+                        .where(_workstations.c.id == workstation_id)
+                        .with_for_update()
                     )
                 occupied = await db.scalar(
                     select(SessionModel.id)

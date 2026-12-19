@@ -1,11 +1,12 @@
 import datetime
 import uuid
 
-from sqlalchemy import DateTime, String, Text, select, text
+from sqlalchemy import DateTime, String, Text, select
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from gameclub_backend.infrastructure.database import EngineProvider, open_session
+from gameclub_backend.infrastructure.postgres_locks import lock_advisory_xact
 from gameclub_backend.modules.workstations.domain_commands import (
     WorkstationCommand,
     WorkstationCommandStatus,
@@ -129,10 +130,7 @@ class PostgresWorkstationCommandRepository:
     async def save(self, command: WorkstationCommand) -> WorkstationCommand:
         async with open_session(self._engine_provider) as session:
             async with session.begin():
-                await session.execute(
-                    text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-                    {"lock_key": f"workstation-command:{command.idempotency_key}"},
-                )
+                await lock_advisory_xact(session, f"workstation-command:{command.idempotency_key}")
                 existing = await session.scalar(
                     select(WorkstationCommandModel).where(
                         WorkstationCommandModel.idempotency_key == command.idempotency_key

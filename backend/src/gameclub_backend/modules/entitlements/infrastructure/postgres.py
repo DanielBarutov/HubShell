@@ -2,13 +2,24 @@ import dataclasses
 import datetime
 import uuid
 
-from sqlalchemy import BigInteger, Boolean, DateTime, Integer, String, and_, or_, select, text
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    DateTime,
+    Integer,
+    String,
+    and_,
+    literal_column,
+    or_,
+    select,
+)
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from gameclub_backend.infrastructure.database import EngineProvider, begin_session, open_session
+from gameclub_backend.infrastructure.postgres_locks import lock_advisory_xact
 from gameclub_backend.modules.catalog.domain import TariffAudience
 from gameclub_backend.modules.entitlements.domain import (
     OPERATOR_QUEUE_REMOVAL_PREFIX,
@@ -154,7 +165,7 @@ class EntitlementModel(EntitlementBase):
     window_timezone: Mapped[str | None] = mapped_column(String(64), nullable=True)
     audience: Mapped[str] = mapped_column(String(16), default=TariffAudience.ALL.value)
     payment_parts: Mapped[list[dict[str, object]]] = mapped_column(
-        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+        JSONB, nullable=False, default=list, server_default=literal_column("'[]'::jsonb")
     )
     cash_shift_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     settlement_status: Mapped[str] = mapped_column(
@@ -303,10 +314,7 @@ class PostgresEntitlementRepository:
     async def create(self, item: Entitlement) -> Entitlement:
         async with open_session(self._engine_provider) as session:
             async with begin_session(session):
-                await session.execute(
-                    text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-                    {"lock_key": f"entitlement-client:{item.client_id}"},
-                )
+                await lock_advisory_xact(session, f"entitlement-client:{item.client_id}")
                 existing = await session.scalar(
                     select(EntitlementModel).where(
                         EntitlementModel.idempotency_key == item.idempotency_key

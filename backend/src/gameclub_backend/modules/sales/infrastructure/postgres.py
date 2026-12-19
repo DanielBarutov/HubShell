@@ -4,7 +4,7 @@ import datetime
 import uuid
 
 import sqlalchemy as sa
-from sqlalchemy import DateTime, Integer, String, select, text
+from sqlalchemy import DateTime, Integer, String, literal_column, select
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -14,6 +14,7 @@ from gameclub_backend.infrastructure.database import (
     begin_session,
     open_session,
 )
+from gameclub_backend.infrastructure.postgres_locks import lock_advisory_xact
 from gameclub_backend.modules.catalog.application.ports import ProductInventory
 from gameclub_backend.modules.payment_methods.domain import PaymentPart
 from gameclub_backend.modules.sales.domain import (
@@ -53,7 +54,7 @@ class ProductSaleModel(SalesBase):
         DateTime(timezone=True), nullable=True
     )
     payment_parts: Mapped[list[dict[str, object]]] = mapped_column(
-        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+        JSONB, nullable=False, default=list, server_default=literal_column("'[]'::jsonb")
     )
     settlement_error: Mapped[str | None] = mapped_column(String(1_000), nullable=True)
     attempts: Mapped[int] = mapped_column(Integer(), nullable=False, server_default="0")
@@ -146,10 +147,7 @@ class PostgresProductSaleRepository:
 
     async def create_pending(self, sale: ProductSale) -> ProductSale:
         async with application_transaction(self._engine_provider) as session:
-            await session.execute(
-                text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-                {"lock_key": f"product-sale:{sale.idempotency_key}"},
-            )
+            await lock_advisory_xact(session, f"product-sale:{sale.idempotency_key}")
             existing = await session.scalar(
                 select(ProductSaleModel).where(
                     ProductSaleModel.idempotency_key == sale.idempotency_key

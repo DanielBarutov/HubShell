@@ -24,6 +24,8 @@ from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram, start_http_server
 from sqlalchemy import event
 from sqlalchemy.engine import Engine
+from sqlalchemy.sql import visitors
+from sqlalchemy.sql.selectable import TableClause
 
 from gameclub_backend.config import Settings
 
@@ -44,12 +46,33 @@ DB_QUERY_DURATION = Histogram(
     buckets=(0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.2, 0.5, 1, 2.5, 5, 10),
 )
 DB_QUERY_NAMES = {
+    "analytics.rebuild_projection",
     "clients.balance_history",
     "health.postgres",
+    "lock.advisory_xact",
+    "lock.advisory_xact_shared",
     "sessions.active_for_client",
     "sessions.active_for_workstation",
     "workstations.list",
 }
+_DB_QUERY_TABLE_LIMIT = 4
+_DB_QUERY_NAME_MAX_LENGTH = 80
+
+
+def _query_name_from_statement(statement: object) -> str | None:
+    """Собрать стабильное имя запроса из таблиц SQLAlchemy, не читая SQL-текст."""
+    if statement is None:
+        return None
+    names = sorted(
+        {
+            element.name
+            for element in visitors.iterate(statement)
+            if isinstance(element, TableClause) and isinstance(element.name, str) and element.name
+        }
+    )
+    if not names:
+        return None
+    return "+".join(names[:_DB_QUERY_TABLE_LIMIT])[:_DB_QUERY_NAME_MAX_LENGTH]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -185,7 +208,7 @@ def instrument_database(engine: Engine) -> None:
                 operation = "OTHER"
         name = context.execution_options.get("gameclub_query_name")
         if not isinstance(name, str) or name not in DB_QUERY_NAMES:
-            name = "unnamed"
+            name = _query_name_from_statement(compiled) or "unnamed"
         context._gameclub_db_measurement = (operation, name, time.perf_counter())
         if trace.get_current_span().is_recording():
             attributes = {"db.system.name": engine.dialect.name, "db.operation.name": operation}

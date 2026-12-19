@@ -2,12 +2,13 @@ import dataclasses
 import datetime
 import uuid
 
-from sqlalchemy import DateTime, Integer, String, desc, select, text
+from sqlalchemy import DateTime, Integer, String, desc, select
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from gameclub_backend.domain.equipment import EquipmentType
 from gameclub_backend.infrastructure.database import EngineProvider, begin_session, open_session
+from gameclub_backend.infrastructure.postgres_locks import lock_advisory_xact
 from gameclub_backend.modules.catalog.domain import (
     BillingMode,
     DiscountRule,
@@ -311,10 +312,7 @@ class PostgresCatalogRepository:
     async def create_tariff(self, tariff: Tariff) -> Tariff:
         async with open_session(self._engine_provider) as session:
             async with session.begin():
-                await session.execute(
-                    text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-                    {"lock_key": f"tariff-key:{tariff.tariff_key}"},
-                )
+                await lock_advisory_xact(session, f"tariff-key:{tariff.tariff_key}")
                 latest = await session.scalar(
                     select(TariffModel.version)
                     .where(TariffModel.tariff_key == tariff.tariff_key)

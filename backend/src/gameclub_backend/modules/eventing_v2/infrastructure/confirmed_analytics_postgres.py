@@ -8,7 +8,7 @@ import json
 import uuid
 
 import sqlalchemy as sa
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.dialects.postgresql import JSONB, UUID, insert
 
 from gameclub_backend.infrastructure.database import EngineProvider, open_session
 from gameclub_backend.modules.eventing_v2.application.analytics import (
@@ -31,6 +31,19 @@ from gameclub_backend.modules.eventing_v2.infrastructure.reconciliation_postgres
 
 CONSUMER_NAME = "confirmed_analytics"
 PER_MINUTE_DEBIT_BACKFILL = "v2_confirmed_per_minute_debits_v1"
+
+_analytics_outbox_events = sa.table(
+    "analytics_outbox_events",
+    sa.column("id", UUID(as_uuid=True)),
+    sa.column("event_type", sa.String(64)),
+    sa.column("event_version", sa.Integer()),
+    sa.column("aggregate_type", sa.String(64)),
+    sa.column("aggregate_id", sa.String(128)),
+    sa.column("occurred_at", sa.DateTime(timezone=True)),
+    sa.column("idempotency_key", sa.String(255)),
+    sa.column("payload", JSONB()),
+    sa.column("created_at", sa.DateTime(timezone=True)),
+)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -154,30 +167,19 @@ class PostgresV2ConfirmedAnalyticsRepository:
             )
         for item in analytics_events:
             await session.execute(
-                sa.text(
-                    """
-                    INSERT INTO analytics_outbox_events
-                      (id, event_type, event_version, aggregate_type, aggregate_id,
-                       occurred_at, idempotency_key, payload, created_at)
-                    VALUES (
-                      :id, :event_type, :event_version, :aggregate_type,
-                      :aggregate_id, :occurred_at, :idempotency_key,
-                      CAST(:payload AS jsonb), :created_at
-                    )
-                    ON CONFLICT (idempotency_key) DO NOTHING
-                    """
-                ),
-                {
-                    "id": item.id,
-                    "event_type": item.event_type.value,
-                    "event_version": item.event_version,
-                    "aggregate_type": item.aggregate_type,
-                    "aggregate_id": item.aggregate_id,
-                    "occurred_at": item.occurred_at,
-                    "idempotency_key": item.idempotency_key,
-                    "payload": json.dumps(item.payload, sort_keys=True),
-                    "created_at": item.created_at,
-                },
+                insert(_analytics_outbox_events)
+                .values(
+                    id=item.id,
+                    event_type=item.event_type.value,
+                    event_version=item.event_version,
+                    aggregate_type=item.aggregate_type,
+                    aggregate_id=item.aggregate_id,
+                    occurred_at=item.occurred_at,
+                    idempotency_key=item.idempotency_key,
+                    payload=item.payload,
+                    created_at=item.created_at,
+                )
+                .on_conflict_do_nothing(index_elements=["idempotency_key"])
             )
         return V2InboxResult(
             V2InboxStatus.ACCEPTED,

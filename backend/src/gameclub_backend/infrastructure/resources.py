@@ -1,6 +1,7 @@
 import dataclasses
 
 import redis.asyncio as redis_asyncio
+from sqlalchemy import literal, select
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from gameclub_backend.application.health import HealthCheck
@@ -15,8 +16,8 @@ class PostgresHealthCheck:
     async def check(self) -> bool:
         try:
             async with self._engine.connect() as connection:
-                await connection.exec_driver_sql(
-                    "SELECT 1", execution_options={"gameclub_query_name": "health.postgres"}
+                await connection.execute(
+                    select(literal(1)).execution_options(gameclub_query_name="health.postgres")
                 )
         except Exception:
             return False

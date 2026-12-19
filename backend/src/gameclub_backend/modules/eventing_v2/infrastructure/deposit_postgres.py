@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime
 import uuid
 
-from sqlalchemy import DateTime, Integer, String, or_, select, text
+from sqlalchemy import DateTime, Integer, String, or_, select
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -17,6 +17,7 @@ from gameclub_backend.infrastructure.database import (
     application_transaction,
     open_session,
 )
+from gameclub_backend.infrastructure.postgres_locks import lock_advisory_xact
 from gameclub_backend.modules.cash_shifts.application.service import CashShiftService
 from gameclub_backend.modules.clients.application.ports import ClientBalanceTransactionWriter
 from gameclub_backend.modules.clients.domain import BalanceOperation, BalanceOperationType
@@ -126,10 +127,7 @@ class PostgresV2DepositCreditRepository:
         if accepted_at.tzinfo is None:
             raise ValueError("Deposit acceptance timestamp must include timezone")
         async with application_transaction(self._engine_provider) as session:
-            await session.execute(
-                text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-                {"lock_key": f"v2-deposit:{command.payment_operation_id}"},
-            )
+            await lock_advisory_xact(session, f"v2-deposit:{command.payment_operation_id}")
             existing = await session.get(V2DepositCreditModel, command.payment_operation_id)
             if existing is not None:
                 if existing.request_hash != command.request_hash:
