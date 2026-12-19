@@ -48,13 +48,28 @@ def gui_component(manifest: dict) -> dict:
         for component in components:
             if isinstance(component, dict) and component.get("name") == "gui":
                 return component
+    if (
+        isinstance(manifest, dict)
+        and type(manifest.get("schemaVersion")) is int
+        and manifest["schemaVersion"] == 1
+        and "components" not in manifest
+    ):
+        sha256, size = manifest.get("executableSha256"), manifest.get("executableBytes")
+        if (
+            manifest.get("runtime") != "win-x64"
+            or manifest.get("executableName") != "HubShell.exe"
+            or not _is_hex(sha256, 64)
+            or type(size) is not int
+            or not 0 < size <= MAX_RELEASE_BYTES
+        ):
+            raise ValueError("Invalid client release component")
+        return {"name": "gui", "fileName": "HubShell.exe", "sha256": sha256, "bytes": size}
     raise ValueError("Release has no gui component")
 
 
 def validate_client_manifest(client: object, expected_release: str) -> list[dict]:
     if (
         not isinstance(client, dict)
-        or client.get("schemaVersion") != 2
         or client.get("releaseId") != expected_release
         or client.get("runtime") != "win-x64"
         or not _is_hex(client.get("commit"), 40)
@@ -63,37 +78,58 @@ def validate_client_manifest(client: object, expected_release: str) -> list[dict
         or not 0 < client["archiveBytes"] <= MAX_RELEASE_BYTES
     ):
         raise ValueError("Invalid client release metadata")
-    components = client.get("components")
-    if not isinstance(components, list) or not 1 <= len(components) <= 2:
-        raise ValueError("Invalid client release components")
-    seen = set()
-    for component in components:
-        if not isinstance(component, dict):
-            raise ValueError("Invalid client release component")
-        name = component.get("name")
-        if name not in COMPONENT_FILES or name in seen:
-            raise ValueError("Invalid client release component")
-        seen.add(name)
+    version = client.get("schemaVersion")
+    if type(version) is int and version == 1:
         if (
-            component.get("fileName") != COMPONENT_FILES[name]
-            or not _is_hex(component.get("sha256"), 64)
-            or type(component.get("bytes")) is not int
-            or not 0 < component["bytes"] <= MAX_RELEASE_BYTES
-            or type(component.get("protocol")) is not int
-            or component["protocol"] < 1
-            or type(component.get("minPeerProtocol")) is not int
-            or type(component.get("maxPeerProtocol")) is not int
-            or not 1 <= component["minPeerProtocol"] <= component["maxPeerProtocol"]
+            "components" in client
+            or client.get("executableName") != "HubShell.exe"
+            or not _is_hex(client.get("executableSha256"), 64)
+            or type(client.get("executableBytes")) is not int
+            or not 0 < client["executableBytes"] <= MAX_RELEASE_BYTES
         ):
-            raise ValueError("Invalid client release component")
-    by_name = {component["name"]: component for component in components}
-    if "gui" in by_name and "watchdog" in by_name:
-        gui, watchdog = by_name["gui"], by_name["watchdog"]
-        if not (
-            gui["minPeerProtocol"] <= watchdog["protocol"] <= gui["maxPeerProtocol"]
-            and watchdog["minPeerProtocol"] <= gui["protocol"] <= watchdog["maxPeerProtocol"]
-        ):
-            raise ValueError("Incompatible component protocols")
+            raise ValueError("Invalid client release metadata")
+        components = [
+            {
+                "name": "gui",
+                "fileName": "HubShell.exe",
+                "sha256": client["executableSha256"],
+                "bytes": client["executableBytes"],
+            }
+        ]
+    elif type(version) is int and version == 2:
+        components = client.get("components")
+        if not isinstance(components, list) or not 1 <= len(components) <= 2:
+            raise ValueError("Invalid client release components")
+        seen = set()
+        for component in components:
+            if not isinstance(component, dict):
+                raise ValueError("Invalid client release component")
+            name = component.get("name")
+            if name not in COMPONENT_FILES or name in seen:
+                raise ValueError("Invalid client release component")
+            seen.add(name)
+            if (
+                component.get("fileName") != COMPONENT_FILES[name]
+                or not _is_hex(component.get("sha256"), 64)
+                or type(component.get("bytes")) is not int
+                or not 0 < component["bytes"] <= MAX_RELEASE_BYTES
+                or type(component.get("protocol")) is not int
+                or component["protocol"] < 1
+                or type(component.get("minPeerProtocol")) is not int
+                or type(component.get("maxPeerProtocol")) is not int
+                or not 1 <= component["minPeerProtocol"] <= component["maxPeerProtocol"]
+            ):
+                raise ValueError("Invalid client release component")
+        by_name = {component["name"]: component for component in components}
+        if "gui" in by_name and "watchdog" in by_name:
+            gui, watchdog = by_name["gui"], by_name["watchdog"]
+            if not (
+                gui["minPeerProtocol"] <= watchdog["protocol"] <= gui["maxPeerProtocol"]
+                and watchdog["minPeerProtocol"] <= gui["protocol"] <= watchdog["maxPeerProtocol"]
+            ):
+                raise ValueError("Incompatible component protocols")
+    else:
+        raise ValueError("Invalid client release metadata")
     for lower_name, upper_name in (
         ("minUpdaterProtocol", "maxUpdaterProtocol"),
         ("minBackendProtocol", "maxBackendProtocol"),

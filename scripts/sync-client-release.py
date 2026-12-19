@@ -155,10 +155,17 @@ def publish_assignment(
                 previous = candidate
         except (OSError, ValueError, TypeError, AttributeError, subprocess.CalledProcessError, zipfile.BadZipFile):
             print("Previous client release is unavailable or incompatible", file=sys.stderr)
+    existing = []
+    if current:
+        existing = current.get("accepted_release_ids")
+        if not isinstance(existing, list):
+            raise ValueError("Invalid backend accepted releases")
     desired = {
         "release_id": target["releaseId"],
         "executable_sha256": target_sha256,
-        "accepted_release_ids": sorted({target["releaseId"], *accepted} | ({previous} if previous else set())),
+        "accepted_release_ids": sorted(
+            {target["releaseId"], *accepted, *existing} | ({previous} if previous else set())
+        ),
     }
     journal_fields = {**desired, "previous_release_id": previous}
     if len(desired["accepted_release_ids"]) > 32:

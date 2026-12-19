@@ -101,7 +101,71 @@ class ClientSyncTests(unittest.TestCase):
                 publish(self.backend, self.bundle, self.root, [], mirror=mirror, public_key=key)
             retry = publish(self.backend, self.bundle, self.root, [], mirror=mirror, public_key=key)
         self.assertEqual(len(self.backend.posts), 1)
-        self.assertEqual(retry["accepted_release_ids"], ["v-new", "v-previous"])
+        self.assertEqual(retry["accepted_release_ids"], ["v-new", "v-obsolete", "v-previous"])
+
+    def test_schema1_previous_release_is_retained(self):
+        """Предыдущий schema-1 релиз в зеркале считается совместимым."""
+        self.backend.policy = {
+            "release_id": "v-previous",
+            "executable_sha256": "b" * 64,
+            "accepted_release_ids": ["v-previous"],
+        }
+        verified = {
+            "client": {
+                "schemaVersion": 1,
+                "releaseId": "v-previous",
+                "runtime": "win-x64",
+                "commit": "a" * 40,
+                "executableName": "HubShell.exe",
+                "executableSha256": "b" * 64,
+                "executableBytes": 4096,
+                "archiveSha256": "c" * 64,
+                "archiveBytes": 5000,
+                "minUpdaterProtocol": 1,
+                "maxUpdaterProtocol": 1,
+                "minBackendProtocol": 1,
+                "maxBackendProtocol": 1,
+            }
+        }
+        with patch.dict(
+            publish.__globals__,
+            {"verify_bundle": unittest.mock.Mock(return_value=verified)},
+        ):
+            result = publish(
+                self.backend,
+                self.bundle,
+                self.root,
+                [],
+                mirror=self.root / "mirror",
+                public_key=self.root / "trusted.pem",
+            )
+        self.assertEqual(result["accepted_release_ids"], ["v-new", "v-previous"])
+        saved = json.loads((self.root / "assignment.json").read_bytes())
+        self.assertEqual(saved["previous_release_id"], "v-previous")
+
+    def test_existing_accepted_releases_are_preserved_when_target_changes(self):
+        """Старые принятые release_id не выпадают из policy при следующем деплое."""
+        self.backend.policy = {
+            "release_id": "v-previous",
+            "executable_sha256": "b" * 64,
+            "accepted_release_ids": ["v-previous", "v-older"],
+        }
+        result = publish(self.backend, self.bundle, self.root, ["v-cli"])
+        self.assertEqual(
+            result["accepted_release_ids"], ["v-cli", "v-new", "v-older", "v-previous"]
+        )
+        self.assertEqual(publish(self.backend, self.bundle, self.root, ["v-cli"]), result)
+
+    def test_more_than_32_compatible_releases_is_rejected(self):
+        self.backend.policy = {
+            "release_id": "v-previous",
+            "executable_sha256": "b" * 64,
+            "accepted_release_ids": [f"v-{index:02d}" for index in range(31)],
+        }
+        result = publish(self.backend, self.bundle, self.root, [])
+        self.assertEqual(len(result["accepted_release_ids"]), 32)
+        with self.assertRaisesRegex(ValueError, "Too many compatible releases"):
+            publish(self.backend, self.bundle, self.root, ["v-extra"])
 
     def test_previous_invalid_or_different_bundle_is_not_retained(self):
         for verification in (
@@ -121,7 +185,9 @@ class ClientSyncTests(unittest.TestCase):
                         self.backend, self.bundle, self.root, [],
                         mirror=self.root / "mirror", public_key=self.root / "trusted.pem",
                     )
-                self.assertEqual(result["accepted_release_ids"], ["v-new"])
+                self.assertEqual(result["accepted_release_ids"], ["v-new", "v-previous"])
+                saved = json.loads((self.root / "assignment.json").read_bytes())
+                self.assertIsNone(saved["previous_release_id"])
 
     def test_release_without_gui_component_is_rejected_before_assignment(self):
         self.bundle["client"]["components"] = []

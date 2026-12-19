@@ -10,40 +10,43 @@ namespace GameClub.Client.Windows;
 [SupportedOSPlatform("windows")]
 internal static class WindowsDesktopAclPlatform
 {
-    private const FileSystemRights DesktopWrites = FileSystemRights.Write |
-        FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles;
-
     internal static DesktopAclEntry CaptureDesktopAcl(string path, SecurityIdentifier user)
     {
         var directory = new DirectoryInfo(path);
-        var acl = directory.GetAccessControl(AccessControlSections.Access);
-        var original = acl.GetSecurityDescriptorSddlForm(AccessControlSections.Access);
-        acl.AddAccessRule(new FileSystemAccessRule(user, DesktopWrites,
-            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
-            PropagationFlags.None, AccessControlType.Deny));
-        return new(path, original, acl.GetSecurityDescriptorSddlForm(AccessControlSections.Access));
+        var original = directory.GetAccessControl(AccessControlSections.Access)
+            .GetSecurityDescriptorSddlForm(AccessControlSections.Access);
+        return new(path, original, WindowsDesktopAclSddl.Restricted(original, user.Value));
     }
 
-    internal static bool DesktopIsReadOnly(string path)
+    internal static bool DesktopIsReadOnly(string path, Action<string>? reportWritable = null)
     {
         if (string.IsNullOrWhiteSpace(path))
             throw new DirectoryNotFoundException("Windows desktop path is unavailable");
         var attributes = File.GetAttributes(path);
         if ((attributes & FileAttributes.ReparsePoint) != 0)
             throw new IOException("Windows desktop is redirected");
-        if (CanWrite(path, isDirectory: true))
+        if (FindWritableRight(path, isDirectory: true, out var right))
+        {
+            reportWritable?.Invoke($"target=root right={right} win32=0");
             return false;
+        }
         var options = new EnumerationOptions
         {
             RecurseSubdirectories = true,
             IgnoreInaccessible = false,
             AttributesToSkip = FileAttributes.ReparsePoint,
         };
-        return new DirectoryInfo(path).EnumerateFileSystemInfos("*", options)
-            .All(item => !CanWrite(item.FullName, item is DirectoryInfo));
+        foreach (var item in new DirectoryInfo(path).EnumerateFileSystemInfos("*", options))
+        {
+            if (!FindWritableRight(item.FullName, item is DirectoryInfo, out right))
+                continue;
+            reportWritable?.Invoke($"target=child right={right} win32=0");
+            return false;
+        }
+        return true;
     }
 
-    private static bool CanWrite(string path, bool isDirectory)
+    private static bool FindWritableRight(string path, bool isDirectory, out uint writableRight)
     {
         foreach (var right in new[] { 2u, 4u, 16u, 256u, 65536u, isDirectory ? 64u : 0u })
         {
@@ -52,11 +55,15 @@ internal static class WindowsDesktopAclPlatform
             using var handle = CreateFile(path, right, 7, IntPtr.Zero, 3,
                 0x02200000, IntPtr.Zero);
             if (!handle.IsInvalid)
+            {
+                writableRight = right;
                 return true;
+            }
             var error = Marshal.GetLastPInvokeError();
             if (error != 5)
                 throw new Win32Exception(error);
         }
+        writableRight = 0;
         return false;
     }
 

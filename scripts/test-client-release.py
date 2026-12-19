@@ -15,6 +15,7 @@ from client_release import (
     COMPONENTS,
     IMAGE_ROOT,
     LIMITS,
+    MAX_RELEASE_BYTES,
     download_release,
     gui_component,
     parse_images,
@@ -95,6 +96,30 @@ class ClientReleaseTests(unittest.TestCase):
         (self.directory / "release.json").write_text(json.dumps(manifest))
         self.resign("release.json")
 
+    def make_schema1(self):
+        exe_entries = [entry for entry in self.archive_entries() if entry[0] == "HubShell.exe"]
+        self.write_archive(exe_entries)
+        manifest = json.loads((self.directory / "release.json").read_bytes())
+        gui = manifest["components"][0]
+        schema1 = {
+            "schemaVersion": 1,
+            "releaseId": "v2.4.0",
+            "runtime": "win-x64",
+            "commit": manifest["commit"],
+            "executableName": "HubShell.exe",
+            "executableSha256": gui["sha256"],
+            "executableBytes": gui["bytes"],
+            "archiveSha256": manifest["archiveSha256"],
+            "archiveBytes": manifest["archiveBytes"],
+            "minUpdaterProtocol": 1,
+            "maxUpdaterProtocol": 1,
+            "minBackendProtocol": 1,
+            "maxBackendProtocol": 1,
+        }
+        (self.directory / "release.json").write_text(json.dumps(schema1))
+        self.resign("release.json")
+        return schema1
+
     def assert_rejected(self, mutate):
         original = {
             name: (self.directory / name).read_bytes()
@@ -144,6 +169,65 @@ class ClientReleaseTests(unittest.TestCase):
         self.assertEqual(gui_component(bundle["client"])["fileName"], "HubShell.exe")
         with self.assertRaises(ValueError):
             gui_component({"components": [{"name": "watchdog"}]})
+
+    def test_schema1_previous_release_bundle_and_gui_component_are_accepted(self):
+        schema1 = self.make_schema1()
+        bundle = verify_bundle(self.directory, "v2.4.0", self.key)
+        self.assertEqual(bundle["client"]["schemaVersion"], 1)
+        self.assertEqual(
+            gui_component(bundle["client"]),
+            {
+                "name": "gui",
+                "fileName": "HubShell.exe",
+                "sha256": schema1["executableSha256"],
+                "bytes": schema1["executableBytes"],
+            },
+        )
+        with self.assertRaises(ValueError):
+            gui_component({**schema1, "executableSha256": "bad"})
+        with self.assertRaises(ValueError):
+            gui_component({key: value for key, value in schema1.items() if key != "executableBytes"})
+        with self.assertRaises(ValueError):
+            gui_component({**schema1, "components": []})
+
+    def test_signed_invalid_schema1_client_metadata_is_rejected(self):
+        self.make_schema1()
+        cases = {
+            "missing_executable_sha256": lambda manifest: manifest.pop("executableSha256"),
+            "missing_executable_bytes": lambda manifest: manifest.pop("executableBytes"),
+            "wrong_executable_name": lambda manifest: manifest.update(executableName="Other.exe"),
+            "wrong_executable_sha256": lambda manifest: manifest.update(executableSha256="0" * 64),
+            "zero_executable_bytes": lambda manifest: manifest.update(executableBytes=0),
+            "huge_executable_bytes": lambda manifest: manifest.update(
+                executableBytes=MAX_RELEASE_BYTES + 1
+            ),
+            "wrong_runtime": lambda manifest: manifest.update(runtime="win-arm64"),
+            "wrong_release": lambda manifest: manifest.update(releaseId="v-other"),
+            "invalid_commit": lambda manifest: manifest.update(commit="bad"),
+            "invalid_archive_sha256": lambda manifest: manifest.update(archiveSha256="bad"),
+            "zero_archive_bytes": lambda manifest: manifest.update(archiveBytes=0),
+            "invalid_updater_range": lambda manifest: manifest.update(
+                minUpdaterProtocol=2, maxUpdaterProtocol=1
+            ),
+            "invalid_backend_range": lambda manifest: manifest.update(
+                minBackendProtocol=0, maxBackendProtocol=1
+            ),
+            "components_present": lambda manifest: manifest.update(components=[]),
+            "unknown_schema": lambda manifest: manifest.update(schemaVersion=3),
+        }
+        for label, mutate in cases.items():
+            with self.subTest(label=label):
+                self.assert_rejected(lambda mutate=mutate: self.rewrite_client(mutate))
+
+    def test_schema1_archive_must_contain_only_gui_executable_with_matching_hash(self):
+        self.make_schema1()
+        entries = self.archive_entries()
+        for label, archive in (
+            ("extra_entry", [*entries, ("HubShell.Watchdog.exe", entries[0][1])]),
+            ("changed_executable", [("HubShell.exe", b"changed")]),
+        ):
+            with self.subTest(label=label):
+                self.assert_rejected(lambda archive=archive: self.write_archive(archive))
 
     def test_watchdog_only_bundle_is_verified_but_has_no_gui_component(self):
         watchdog = [

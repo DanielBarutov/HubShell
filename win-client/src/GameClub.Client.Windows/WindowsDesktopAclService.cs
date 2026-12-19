@@ -33,6 +33,7 @@ internal sealed class WindowsDesktopAclService
     private string? _lastFailure;
     private string? _lastClientCheckFailure;
     private string? _lastPipeDiagnostic;
+    private string? _lastVerifyDiagnostic;
 
     internal WindowsDesktopAclService(Action<string, EventLogEntryType> log)
         : this(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
@@ -357,11 +358,25 @@ internal sealed class WindowsDesktopAclService
             _stage = stage;
             _desktopPath = path;
             EnsureDesktop(path);
-            if (!WindowsIdentity.RunImpersonated(token, () => WindowsDesktopAclPlatform.DesktopIsReadOnly(path)))
+            var detail = default(string);
+            if (!WindowsIdentity.RunImpersonated(token,
+                    () => WindowsDesktopAclPlatform.DesktopIsReadOnly(path, value => detail = value)))
+            {
+                LogVerifyDiagnostic(detail);
                 throw new InvalidOperationException("The desktop still permits changes");
+            }
         }
         _stage = "desktop_acl";
         _desktopPath = null;
+    }
+
+    private void LogVerifyDiagnostic(string? detail)
+    {
+        var line = $"Desktop ACL: verify failed {detail ?? "target=unknown right=0 win32=0"}";
+        if (line == _lastVerifyDiagnostic)
+            return;
+        _lastVerifyDiagnostic = line;
+        _log(line, EventLogEntryType.Warning);
     }
 
     private static (string Path, string Stage)[] DesktopPaths(SafeAccessTokenHandle token)
