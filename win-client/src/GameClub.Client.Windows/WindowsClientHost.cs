@@ -171,7 +171,7 @@ public sealed class WindowsClientHost : IClientHost
             var until = await _backend.RequestMaintenanceLiftAsync(deviceId, ViewModel.LifetimeToken);
             if (until is null || !ViewModel.IsMaintenanceMode || ViewModel.HasActiveGameSession)
                 return "Сервер не разрешил снять ограничения.";
-            if (!_restrictions.Lift(until.Value))
+            if (!await _restrictions.LiftAsync(until.Value, ViewModel.LifetimeToken))
                 return "Не удалось снять ограничения Windows.";
             PublishRestrictionsState();
             return $"Ограничения временно сняты до {until.Value.ToLocalTime():HH:mm}.";
@@ -203,9 +203,9 @@ public sealed class WindowsClientHost : IClientHost
         {
             if (!ViewModel.IsSessionEntryInProgress)
             {
-                var ok = _restrictions.Reconcile(ViewModel.IsMaintenanceMode,
+                var ok = await _restrictions.ReconcileAsync(ViewModel.IsMaintenanceMode,
                     ViewModel.AccessMode == AccessMode.User, ViewModel.HasActiveGameSession,
-                    _wallpaper.ConfirmedDesktopPath);
+                    _wallpaper.ConfirmedDesktopPath, token);
                 PublishRestrictionsState(ok
                     ? _restrictions.LiftActive ? "Ограничения временно сняты." : ""
                     : "Не удалось применить или восстановить ограничения Windows.");
