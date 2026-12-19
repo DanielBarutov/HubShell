@@ -14,6 +14,8 @@
   <ItemGroup>
     <EmbeddedResource Include="$(HubShellUpdaterFile)" LogicalName="HubShell.Updater.exe"
                       Condition="'$(HubShellUpdaterFile)' != ''" />
+    <EmbeddedResource Include="$(HubShellUpdateWorkerFile)" LogicalName="HubShell.UpdateWorker.exe"
+                      Condition="'$(HubShellUpdateWorkerFile)' != ''" />
     <EmbeddedResource Include="$(HubShellReleasePublicKeyFile)" LogicalName="HubShell.ReleasePublicKey.pem"
                       Condition="'$(HubShellReleasePublicKeyFile)' != ''" />
     <Compile Include="../GameClub.Client/Infrastructure/Updates/*.cs" Link="Updates/%(Filename)%(Extension)" />

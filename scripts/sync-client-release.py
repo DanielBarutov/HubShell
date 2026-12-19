@@ -16,6 +16,7 @@ from cd_http import JsonApi
 from client_release import (
     IMAGE_ROOT,
     download_release,
+    gui_component,
     publish_mirror_key,
     release_id,
     verify_bundle,
@@ -140,6 +141,7 @@ def publish_assignment(
         raise ValueError("Assignment journal cannot be a symlink")
     saved = json.loads(state_path.read_bytes()) if state_path.exists() else None
     target = bundle["client"]
+    target_sha256 = gui_component(target)["sha256"]
     previous = saved.get("previous_release_id") if saved else None
     if current and current["release_id"] != target["releaseId"] and mirror and public_key:
         previous = None
@@ -149,13 +151,13 @@ def publish_assignment(
             if candidate_directory.is_symlink():
                 raise ValueError("Previous release directory must not be a link")
             prior_client = verify_bundle(candidate_directory, candidate, public_key)["client"]
-            if prior_client["executableSha256"] == current["executable_sha256"]:
+            if gui_component(prior_client)["sha256"] == current["executable_sha256"]:
                 previous = candidate
         except (OSError, ValueError, TypeError, AttributeError, subprocess.CalledProcessError, zipfile.BadZipFile):
             print("Previous client release is unavailable or incompatible", file=sys.stderr)
     desired = {
         "release_id": target["releaseId"],
-        "executable_sha256": target["executableSha256"],
+        "executable_sha256": target_sha256,
         "accepted_release_ids": sorted({target["releaseId"], *accepted} | ({previous} if previous else set())),
     }
     journal_fields = {**desired, "previous_release_id": previous}

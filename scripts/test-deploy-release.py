@@ -6,6 +6,7 @@ import json
 import runpy
 import subprocess
 import tempfile
+import types
 import unittest
 import uuid
 from pathlib import Path
@@ -109,7 +110,10 @@ class DeployReleaseTests(unittest.TestCase):
         self.job = Path(self.temporary.name)
         self.backend, self.server, self.dockhand = FakeBackend(), FakeServer(), FakeDockhand()
         self.bundle = {
-            "client": {"releaseId": "v-new", "executableSha256": "a" * 64},
+            "client": {
+                "releaseId": "v-new",
+                "components": [{"name": "gui", "fileName": "HubShell.exe", "sha256": "a" * 64}],
+            },
             "server": {
                 "images": {
                     f"HUBSHELL_{component}_IMAGE": f"{IMAGE_ROOT}/{name}@sha256:{'a' * 64}"
@@ -125,6 +129,35 @@ class DeployReleaseTests(unittest.TestCase):
         return run_delivery(
             self.backend, self.server, self.dockhand, self.bundle, self.job, timeout
         )
+
+    def test_delivery_without_gui_component_is_rejected_before_creating_job(self):
+        self.bundle["client"]["components"] = []
+        with self.assertRaisesRegex(ValueError, "no gui"):
+            self.run_job()
+        self.assertEqual(self.backend.creations, [])
+        self.assertFalse((self.job / "job.json").exists())
+
+    def test_independent_deployment_without_gui_component_is_rejected(self):
+        deploy_independent = runner["deploy_independent"]
+        bundle = copy.deepcopy(self.bundle)
+        bundle["client"]["components"] = []
+        bundle["server"]["commit"] = "c" * 40
+        args = types.SimpleNamespace(
+            release_id="commit-" + "c" * 40,
+            public_key=self.job / "key.pem",
+            backend="http://127.0.0.1:8100",
+            token_file=self.job / "token.json",
+            env_file=self.job / "stack.env",
+            dockhand="http://127.0.0.1:9000",
+            dockhand_token_file=self.job / "dockhand.json",
+        )
+        with patch.dict(
+            deploy_independent.__globals__,
+            download_release=lambda *unused: bundle,
+            mirror_directory=lambda: self.job,
+        ):
+            with self.assertRaisesRegex(ValueError, "no gui"):
+                deploy_independent(args, self.job)
 
     def test_complete_delivery_persists_job_and_full_report(self):
         result = self.run_job()

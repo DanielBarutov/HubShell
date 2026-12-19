@@ -3,7 +3,8 @@ using System.Text.Json;
 namespace GameClub.Client.Infrastructure.Updates;
 
 internal sealed record UpdateProgress(Guid OperationId, string Stage, string? Release = null,
-    long Downloaded = 0, long Total = 0, string? Result = null, bool CloseClient = false)
+    long Downloaded = 0, long Total = 0, string? Result = null, bool CloseClient = false,
+    bool ServiceUpdate = false)
 {
     internal const string FileName = ".update-progress.json";
 

@@ -137,6 +137,16 @@ public sealed class ClientUpdateAgentTests
         Assert.Equal(new[] { "pause", "stop" }, fixture.Events);
     }
 
+    [Fact]
+    public async Task PackageWithoutGuiComponentIsRejected()
+    {
+        using var fixture = new Fixture(includeGui: false);
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => fixture.Agent.TickAsync(default));
+        Assert.Contains("GUI", error.Message);
+        Assert.Equal("old", File.ReadAllText(fixture.Executable));
+        Assert.Empty(fixture.Events);
+    }
+
     private sealed class Fixture : HttpMessageHandler
     {
         public string Directory { get; } = Path.Combine(Path.GetTempPath(), "hubshell-agent-" + Guid.NewGuid().ToString("N"));
@@ -158,20 +168,34 @@ public sealed class ClientUpdateAgentTests
         private readonly HttpClient _client;
         private long _sequence;
         private string _stage = "ready";
+        private readonly string _deploymentHash;
         private static readonly JsonSerializerOptions SnakeJson = new(JsonSerializerDefaults.Web)
             { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
 
-        public Fixture()
+        public Fixture(bool includeGui = true)
         {
             System.IO.Directory.CreateDirectory(Directory);
             File.WriteAllText(Executable, "old");
             var executable = Encoding.UTF8.GetBytes("new");
+            var watchdogBytes = Encoding.UTF8.GetBytes("watchdog");
             using var memory = new MemoryStream();
             using (var archive = new ZipArchive(memory, ZipArchiveMode.Create, true))
-            using (var output = archive.CreateEntry("HubShell.exe").Open()) output.Write(executable);
+            {
+                if (includeGui)
+                    using (var output = archive.CreateEntry("HubShell.exe").Open()) output.Write(executable);
+                else
+                    using (var output = archive.CreateEntry("HubShell.Watchdog.exe").Open())
+                        output.Write(watchdogBytes);
+            }
             _archive = memory.ToArray();
-            Manifest = new(1, "v-test", new string('a', 40), "win-x64", "HubShell.exe",
-                Hash(executable), executable.Length, Hash(_archive), _archive.Length, 1, 1, 1, 1);
+            var components = includeGui
+                ? new[] { new ClientReleaseComponent("gui", "HubShell.exe", Hash(executable),
+                    executable.Length, 1, 1, 1) }
+                : new[] { new ClientReleaseComponent("watchdog", "HubShell.Watchdog.exe",
+                    Hash(watchdogBytes), watchdogBytes.Length, 1, 1, 1) };
+            Manifest = new(2, "v-test", new string('a', 40), "win-x64", components,
+                Hash(_archive), _archive.Length, 2, 2, 1, 1);
+            _deploymentHash = includeGui ? Hash(executable) : new string('c', 64);
             _manifest = JsonSerializer.SerializeToUtf8Bytes(Manifest, UpdateIpcProtocol.Json);
             using var key = RSA.Create(2048);
             Signature = key.SignData(_manifest, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
@@ -191,7 +215,7 @@ public sealed class ClientUpdateAgentTests
                     : path.EndsWith(".json") ? _manifest : _archive) };
             Assert.Equal("Bearer", request.Headers.Authorization?.Scheme);
             if (path.EndsWith("/current"))
-                return Json(new AgentCommand(new(Id, Round, "v-test", Manifest.ExecutableSha256,
+                return Json(new AgentCommand(new(Id, Round, "v-test", _deploymentHash,
                     Phase, true, MayInstall, _sequence, _stage, false), 1));
             using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(token));
             var report = body.RootElement.Clone();

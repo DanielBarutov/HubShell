@@ -15,13 +15,15 @@ from pathlib import Path
 
 IMAGE_ROOT = "ghcr.io/danielbarutov/hubshell"
 COMPONENTS = {"BACKEND": "backend", "FRONTEND": "frontend", "STEAM_GUEST": "steam-guest"}
+COMPONENT_FILES = {"gui": "HubShell.exe", "watchdog": "HubShell.Watchdog.exe"}
+MAX_RELEASE_BYTES = 536_870_912
 RELEASE_ROOT = "https://github.com/DanielBarutov/HubShell/releases/download"
 LIMITS = {
     "release.json": 16384,
     "release.json.sig": 2048,
     "server-release.json": 16384,
     "server-release.json.sig": 2048,
-    "HubShell.zip": 99_999_999,
+    "HubShell.zip": MAX_RELEASE_BYTES,
 }
 
 
@@ -34,6 +36,72 @@ def release_id(value: str) -> str:
 def digest(path: Path) -> str:
     with path.open("rb") as source:
         return hashlib.file_digest(source, "sha256").hexdigest()
+
+
+def _is_hex(value: object, length: int) -> bool:
+    return isinstance(value, str) and re.fullmatch(f"[a-f0-9]{{{length}}}", value) is not None
+
+
+def gui_component(manifest: dict) -> dict:
+    components = manifest.get("components") if isinstance(manifest, dict) else None
+    if isinstance(components, list):
+        for component in components:
+            if isinstance(component, dict) and component.get("name") == "gui":
+                return component
+    raise ValueError("Release has no gui component")
+
+
+def validate_client_manifest(client: object, expected_release: str) -> list[dict]:
+    if (
+        not isinstance(client, dict)
+        or client.get("schemaVersion") != 2
+        or client.get("releaseId") != expected_release
+        or client.get("runtime") != "win-x64"
+        or not _is_hex(client.get("commit"), 40)
+        or not _is_hex(client.get("archiveSha256"), 64)
+        or type(client.get("archiveBytes")) is not int
+        or not 0 < client["archiveBytes"] <= MAX_RELEASE_BYTES
+    ):
+        raise ValueError("Invalid client release metadata")
+    components = client.get("components")
+    if not isinstance(components, list) or not 1 <= len(components) <= 2:
+        raise ValueError("Invalid client release components")
+    seen = set()
+    for component in components:
+        if not isinstance(component, dict):
+            raise ValueError("Invalid client release component")
+        name = component.get("name")
+        if name not in COMPONENT_FILES or name in seen:
+            raise ValueError("Invalid client release component")
+        seen.add(name)
+        if (
+            component.get("fileName") != COMPONENT_FILES[name]
+            or not _is_hex(component.get("sha256"), 64)
+            or type(component.get("bytes")) is not int
+            or not 0 < component["bytes"] <= MAX_RELEASE_BYTES
+            or type(component.get("protocol")) is not int
+            or component["protocol"] < 1
+            or type(component.get("minPeerProtocol")) is not int
+            or type(component.get("maxPeerProtocol")) is not int
+            or not 1 <= component["minPeerProtocol"] <= component["maxPeerProtocol"]
+        ):
+            raise ValueError("Invalid client release component")
+    by_name = {component["name"]: component for component in components}
+    if "gui" in by_name and "watchdog" in by_name:
+        gui, watchdog = by_name["gui"], by_name["watchdog"]
+        if not (
+            gui["minPeerProtocol"] <= watchdog["protocol"] <= gui["maxPeerProtocol"]
+            and watchdog["minPeerProtocol"] <= gui["protocol"] <= watchdog["maxPeerProtocol"]
+        ):
+            raise ValueError("Incompatible component protocols")
+    for lower_name, upper_name in (
+        ("minUpdaterProtocol", "maxUpdaterProtocol"),
+        ("minBackendProtocol", "maxBackendProtocol"),
+    ):
+        lower, upper = client.get(lower_name), client.get(upper_name)
+        if type(lower) is not int or type(upper) is not int or not 1 <= lower <= upper:
+            raise ValueError("Incompatible release protocol")
+    return components
 
 
 def parse_images(contents: str) -> dict[str, str]:
@@ -96,49 +164,33 @@ def verify_bundle(directory: Path, expected_release: str, public_key: Path) -> d
         verify_signature(directory / name, directory / (name + ".sig"), public_key)
     client = json.loads((directory / "release.json").read_bytes())
     server = json.loads((directory / "server-release.json").read_bytes())
+    components = validate_client_manifest(client, expected_release)
     if (
-        client.get("schemaVersion") != 1
-        or client.get("releaseId") != expected_release
-        or client.get("runtime") != "win-x64"
-        or client.get("executableName") != "HubShell.exe"
-        or not re.fullmatch("[a-f0-9]{40}", client.get("commit", ""))
-        or not re.fullmatch("[a-f0-9]{64}", client.get("executableSha256", ""))
-        or not re.fullmatch("[a-f0-9]{64}", client.get("archiveSha256", ""))
-        or type(client.get("executableBytes")) is not int
-        or not 0 < client["executableBytes"] <= 536_870_912
-    ):
-        raise ValueError("Invalid client release metadata")
-    for name in ("Updater", "Backend"):
-        lower, upper = client.get(f"min{name}Protocol"), client.get(f"max{name}Protocol")
-        if type(lower) is not int or type(upper) is not int or not 1 <= lower <= 1 <= upper:
-            raise ValueError("Incompatible release protocol")
-    if (
-        set(server) != {"schemaVersion", "releaseId", "commit", "images"}
-        or server["schemaVersion"] != 1
-        or server["releaseId"] != expected_release
-        or server["commit"] != client["commit"]
+        not isinstance(server, dict)
+        or set(server) != {"schemaVersion", "releaseId", "commit", "images"}
+        or server.get("schemaVersion") != 1
+        or server.get("releaseId") != expected_release
+        or server.get("commit") != client["commit"]
     ):
         raise ValueError("Server and client must belong to the same signed release")
     validate_images(server["images"])
     archive_path = directory / "HubShell.zip"
     if (
-        type(client.get("archiveBytes")) is not int
-        or client["archiveBytes"] != archive_path.stat().st_size
+        client["archiveBytes"] != archive_path.stat().st_size
         or digest(archive_path) != client["archiveSha256"]
     ):
         raise ValueError("Client archive differs from signed metadata")
     with zipfile.ZipFile(archive_path) as archive:
-        if archive.namelist() != ["HubShell.exe"]:
-            raise ValueError("Client archive must contain only HubShell.exe")
-        info = archive.infolist()[0]
-        if (
-            info.file_size != client["executableBytes"]
-            or (info.external_attr >> 16) & 0o170000 == 0o120000
-        ):
-            raise ValueError("Invalid executable archive entry")
-        with archive.open(info) as executable:
-            if hashlib.file_digest(executable, "sha256").hexdigest() != client["executableSha256"]:
-                raise ValueError("Client executable differs from signed metadata")
+        if archive.namelist() != [component["fileName"] for component in components]:
+            raise ValueError("Client archive entries differ from signed metadata")
+        for info, component in zip(archive.infolist(), components, strict=True):
+            if info.is_dir() or (info.external_attr >> 16) & 0o170000 == 0o120000:
+                raise ValueError("Invalid component archive entry")
+            if info.file_size != component["bytes"]:
+                raise ValueError("Client component size differs from signed metadata")
+            with archive.open(info) as embedded:
+                if hashlib.file_digest(embedded, "sha256").hexdigest() != component["sha256"]:
+                    raise ValueError("Client component differs from signed metadata")
     return {"client": client, "server": server}
 
 

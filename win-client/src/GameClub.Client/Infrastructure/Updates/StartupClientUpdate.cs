@@ -1,3 +1,5 @@
+using System.ComponentModel;
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
 
@@ -10,16 +12,19 @@ internal sealed class StartupClientUpdate
     private readonly ClientReleaseSource _source;
     private readonly ClientUpdateStateStore _state;
     private readonly ClientExecutableInstaller _installer;
+    private readonly ServiceUpdatePaths? _servicePaths;
 
-    internal StartupClientUpdate(string directory, ClientReleaseSource source)
+    internal StartupClientUpdate(string directory, ClientReleaseSource source, ServiceUpdatePaths? servicePaths = null)
     {
         _directory = directory;
         _source = source;
         _state = new(directory);
         _installer = new(directory, _state);
+        _servicePaths = servicePaths;
     }
 
     internal TimeSpan DownloadTimeout { get; set; } = TimeSpan.FromSeconds(30);
+    internal bool WorkerOwnedResult { get; private set; }
 
     internal static async Task<string> RunWithStartupRetriesAsync(
         Func<CancellationToken, Task<string>> check,
@@ -44,8 +49,20 @@ internal sealed class StartupClientUpdate
         Func<CancellationToken, Task> stopCandidate, CancellationToken token,
         Func<ClientUpdateJournal, CancellationToken, Task<bool>>? beforeInstall = null,
         Action<string, string, long, long>? progress = null,
-        Action<string, string>? diagnosticStage = null)
+        Action<string, string>? diagnosticStage = null,
+        Func<bool>? ensureWorkerReady = null,
+        string? oldWatchdogReleaseId = null,
+        bool manual = false,
+        Action<string, string, long, long, bool>? serviceProgress = null,
+        Action<Guid>? operationCallback = null)
     {
+        WorkerOwnedResult = false;
+        void Report(string stage, string release, long downloaded, long total, bool serviceUpdate)
+        {
+            if (serviceProgress is not null) serviceProgress(stage, release, downloaded, total, serviceUpdate);
+            else progress?.Invoke(stage, release, downloaded, total);
+        }
+
         var previous = _state.Read();
         if (previous is { Startup: false, Blocked: true })
             return "legacy_update_pending";
@@ -64,13 +81,37 @@ internal sealed class StartupClientUpdate
         try
         {
             manifest = await _source.LoadCurrentManifestAsync(download.Token);
-            if (ClientExecutableInstaller.Hash(_installer.ExecutablePath) == manifest.ExecutableSha256)
-                return "current";
-            progress?.Invoke("download", manifest.ReleaseId, 0, manifest.ArchiveBytes);
+            var changes = ServiceUpdatePlanner.FindChanges(_directory, manifest);
+            if (!changes.Any) return ServiceUpdateOutcomes.Current;
+            var paths = _servicePaths ?? new ServiceUpdatePaths(ServiceUpdatePlanner.DefaultWorkerDirectory());
+            var installedState = ServiceUpdateFiles.ReadInstalled(paths);
+            ClientPackageCompatibility.EnsureCompatible(manifest, installedState);
+            if (changes.RequiresServiceUpdate)
+            {
+                if (ServiceUpdatePlanner.HasUnfinishedJournal(paths))
+                    return UpdatePreflight.Deferred;
+                if (ensureWorkerReady is not null && !ensureWorkerReady())
+                    return ServiceUpdateOutcomes.Unavailable;
+                var installDirectory = ServiceUpdatePlanner.NormalizeDirectory(_directory);
+                var stagingDirectory = Path.Combine(installDirectory, ServiceUpdatePlanner.StagingDirectoryName);
+                var operationId = Guid.NewGuid();
+                operationCallback?.Invoke(operationId);
+                Report("download", manifest.ReleaseId, 0, manifest.ArchiveBytes, true);
+                await _source.StageComponentsAsync(manifest, stagingDirectory, download.Token,
+                    (bytes, total) => Report("download", manifest.ReleaseId, bytes, total, true),
+                    () => Report("verify", manifest.ReleaseId, 0, 0, true));
+                Report("ready", manifest.ReleaseId, 0, 0, true);
+                diagnosticStage?.Invoke("preflight", manifest.ReleaseId);
+                if (!await canReplace(token)) return "deferred";
+                diagnosticStage?.Invoke("replace", manifest.ReleaseId);
+                return await RunServiceUpdateAsync(manifest, paths, installDirectory, stagingDirectory,
+                    installedState, manual, oldWatchdogReleaseId, operationId, token, beforeInstall, Report);
+            }
+            Report("download", manifest.ReleaseId, 0, manifest.ArchiveBytes, false);
             staged = await _source.StageAsync(manifest, Path.Combine(_directory, ".startup-update"), download.Token,
-                (bytes, total) => progress?.Invoke("download", manifest.ReleaseId, bytes, total),
-                () => progress?.Invoke("verify", manifest.ReleaseId, 0, 0));
-            progress?.Invoke("ready", manifest.ReleaseId, 0, 0);
+                (bytes, total) => Report("download", manifest.ReleaseId, bytes, total, false),
+                () => Report("verify", manifest.ReleaseId, 0, 0, false));
+            Report("ready", manifest.ReleaseId, 0, 0, false);
             diagnosticStage?.Invoke("preflight", manifest.ReleaseId);
             if (!await canReplace(token))
                 return "deferred";
@@ -92,17 +133,17 @@ internal sealed class StartupClientUpdate
         try
         {
             if (beforeInstall is not null)
-                progress?.Invoke("close", manifest.ReleaseId, 0, 0);
+                Report("close", manifest.ReleaseId, 0, 0, false);
             if (beforeInstall is not null && !await beforeInstall(journal, token))
             {
                 _state.Write(journal with { Stage = "deferred", Blocked = false });
                 return "deferred";
             }
-            progress?.Invoke("install", manifest.ReleaseId, 0, 0);
+            Report("install", manifest.ReleaseId, 0, 0, false);
             journal = _installer.Install(staged, manifest, journal);
             using var health = CancellationTokenSource.CreateLinkedTokenSource(token);
             health.CancelAfter(TimeSpan.FromSeconds(30));
-            progress?.Invoke("launch", manifest.ReleaseId, 0, 0);
+            Report("launch", manifest.ReleaseId, 0, 0, false);
             if (await startAndCheck(manifest, health.Token))
             {
                 _state.Write(journal with { Stage = "completed", Blocked = false });
@@ -111,15 +152,121 @@ internal sealed class StartupClientUpdate
         }
         catch (Exception error) when (!token.IsCancellationRequested &&
             error is IOException or InvalidDataException or OperationCanceledException or InvalidOperationException
-                or System.ComponentModel.Win32Exception or TimeoutException)
+                or Win32Exception or TimeoutException)
         {
             // Recover from the last durable stage below, including interrupted file replacement.
         }
 
-        progress?.Invoke("rollback", manifest.ReleaseId, 0, 0);
+        Report("rollback", manifest.ReleaseId, 0, 0, false);
         await stopCandidate(token);
         RestorePrevious(_state.Read() ?? journal);
         return "rolled_back";
+    }
+
+    private async Task<string> RunServiceUpdateAsync(
+        ClientReleaseManifest manifest, ServiceUpdatePaths paths, string installDirectory,
+        string stagingDirectory, InstalledComponentsState? installedState, bool manual,
+        string? oldWatchdogReleaseId, Guid operationId, CancellationToken token,
+        Func<ClientUpdateJournal, CancellationToken, Task<bool>>? beforeInstall,
+        Action<string, string, long, long, bool> report)
+    {
+        ClientUpdateJournal? temporaryJournal = null;
+        var clientStateTouched = false;
+        var workerStarted = false;
+        try
+        {
+            if (manual)
+            {
+                if (beforeInstall is null) return "deferred";
+                var target = manifest.GuiComponent ?? manifest.Components[0];
+                temporaryJournal = new ClientUpdateJournal(operationId, operationId, manifest.ReleaseId,
+                    target.Sha256, "closing", true, target.Sha256, Startup: true);
+                _state.Write(temporaryJournal);
+                clientStateTouched = true;
+                report("close", manifest.ReleaseId, 0, 0, true);
+                bool ready;
+                try
+                {
+                    ready = await beforeInstall(temporaryJournal, token);
+                }
+                catch (Exception error) when (error is not OperationCanceledException || !token.IsCancellationRequested)
+                {
+                    if (error is not (IOException or InvalidDataException or TimeoutException or Win32Exception
+                        or InvalidOperationException or OperationCanceledException))
+                        throw;
+                    ready = false;
+                }
+                if (!ready) return "deferred";
+                ClearClientState(temporaryJournal);
+                clientStateTouched = false;
+                temporaryJournal = null;
+            }
+            var source = manual ? ServiceUpdateProtocol.SourceManual : ServiceUpdateProtocol.SourceStartup;
+            var request = ServiceUpdatePlanner.BuildRequest(manifest, installDirectory, stagingDirectory,
+                installedState, source, manual,
+                oldWatchdogReleaseId ?? UpdateIpcProtocol.ReleaseId(typeof(StartupClientUpdate).Assembly),
+                operationId);
+            ServiceUpdateFiles.WriteRequest(paths, request);
+            Process worker;
+            try
+            {
+                worker = ServiceUpdatePlanner.StartApply(paths, operationId);
+            }
+            catch (Exception error) when (error is Win32Exception or InvalidOperationException or IOException
+                or UnauthorizedAccessException)
+            {
+                return ServiceUpdateOutcomes.Unavailable;
+            }
+            workerStarted = true;
+            WorkerOwnedResult = true;
+            try
+            {
+                await worker.WaitForExitAsync(token);
+            }
+            finally
+            {
+                worker.Dispose();
+            }
+            // The worker only exits before stopping the service on a pre-stop failure and owns its result record.
+            return ServiceUpdateOutcomes.Unavailable;
+        }
+        catch (Exception error) when (!token.IsCancellationRequested && ServiceUpdateFiles.IsExpectedError(error))
+        {
+            return ServiceUpdateOutcomes.Unavailable;
+        }
+        finally
+        {
+            if (clientStateTouched && temporaryJournal is not null)
+                ClearClientState(temporaryJournal);
+            if (!workerStarted)
+                ServiceUpdatePlanner.TryDeleteRequest(paths, operationId);
+        }
+    }
+
+    private void ClearClientState(ClientUpdateJournal journal)
+    {
+        try
+        {
+            var path = Path.Combine(_directory, ".client-update.json");
+            if (File.Exists(path))
+            {
+                if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidDataException("Update journal cannot be a link");
+                File.Delete(path);
+            }
+            return;
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+        }
+        try
+        {
+            _state.Write(journal with { Stage = "deferred", Blocked = false });
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
+            or JsonException)
+        {
+        }
     }
 
     private void RestorePrevious(ClientUpdateJournal journal)
