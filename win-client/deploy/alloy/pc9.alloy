@@ -21,9 +21,23 @@ loki.process "pc9_files" {
       expression = `^\d{4}-\d\d-\d\dT[^ ]+ level=INFO category=wallpaper thread=\d+ (?P<diagnostic>outcome=(?:assigned|unassigned|applied|desktop_unavailable|unsupported_background|background_changed|hash_mismatch|desktop_failed|validation_failed|reconcile_failed)(?: stage=(?:state_clear|state_read|state_pending|state_reset|asset|access_gate|state_intent|desktop_apply|state_commit)(?: exception=(?:WallpaperHashMismatchException|InvalidDataException|IOException|FileNotFoundException|DirectoryNotFoundException|PathTooLongException|UnauthorizedAccessException|JsonException|COMException|InvalidOperationException|ArgumentException|ArgumentNullException|ArgumentOutOfRangeException|AggregateException|RpcException|OtherException)(?: hresult=0x[0-9A-F]{8})?)?)?)\r?$`
     }
 
+    stage.regex {
+      expression = `^\d{4}-\d\d-\d\dT[^ ]+ level=INFO category=windows-restrictions thread=\d+ (?P<restriction>outcome=(?:failed|applied|lifted|restored) operation=(?:reconcile|lift|prepare_maintenance|save_layout|confirm_restore) stage=(?:complete|state|desktop_acl|public_desktop_acl|user_desktop_acl|shortcut_layout|wallpaper_restore|wallpaper_policy|theme_policy|chrome_process|chrome_cleanup|chrome_profile_policy|chrome_download_policy|refresh_policies) version=(?:unknown|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?: reason=(?:access_denied|windows_error|protected_state_error|invalid_state|policy_conflict|layout_missing|acl_changed|desktop_writable|redirected_path|io_error|operation_failed) hresult=0x[0-9A-F]{8}(?: win32=-?[0-9]{1,10})?(?: path="(?i:[A-Z]:/Users/[\p{L}\p{N}_. -]{1,64}/Desktop)")?)?)\r?$`
+    }
+
+    stage.regex {
+      expression = `^(?P<client_error_time>\d{4}-\d\d-\d\dT[^ ]+) level=ERROR category=client-diagnostic thread=\d+ (?P<client_error>area=(?:startup|unhandled|auth|bootstrap|connection|enrollment|heartbeat|transport|v2\.(?:guest|ledger|minute|outbox|portal|recovery|server-events|session|transfer)|windows-restrictions) caller=[A-Za-z_][A-Za-z0-9_.]{0,63} errors=[A-Za-z_][A-Za-z0-9_.]{0,63}:0x[0-9A-F]{8}(?:,[A-Za-z_][A-Za-z0-9_.]{0,63}:0x[0-9A-F]{8}){0,2}(?: rpc=(?:[0-9]|1[0-6]))?(?: frames=[A-Za-z_][A-Za-z0-9_.]{1,128}(?:,[A-Za-z_][A-Za-z0-9_.]{1,128}){0,2})?)\r?$`
+    }
+
+    stage.timestamp {
+      source            = "client_error_time"
+      format            = "RFC3339Nano"
+      action_on_failure = "skip"
+    }
+
     stage.template {
       source   = "summary"
-      template = `{{ if eq .category "wallpaper" }}{{ if .diagnostic }}category=wallpaper {{ .diagnostic }}{{ else if .desktop }}category=wallpaper outcome=desktop_failed{{ else if eq .wallpaper_error "InvalidDataException" }}category=wallpaper outcome=validation_failed{{ else if .wallpaper_error }}category=wallpaper outcome=reconcile_failed{{ end }}{{ else if .category }}category={{ .category }} level={{ .level }}{{ end }}`
+      template = `{{ if .client_error }}category=client-diagnostic {{ .client_error }}{{ else if .restriction }}category=windows-restrictions {{ .restriction }}{{ else if eq .category "wallpaper" }}{{ if .diagnostic }}category=wallpaper {{ .diagnostic }}{{ else if .desktop }}category=wallpaper outcome=desktop_failed{{ else if eq .wallpaper_error "InvalidDataException" }}category=wallpaper outcome=validation_failed{{ else if .wallpaper_error }}category=wallpaper outcome=reconcile_failed{{ end }}{{ else if .category }}category={{ .category }} level={{ .level }}{{ end }}`
     }
   }
 
@@ -40,12 +54,17 @@ loki.process "pc9_files" {
     }
   }
 
+  stage.template {
+    source   = "summary"
+    template = `{{ if .Value }}{{ .Value }}{{ else }}discard{{ end }}`
+  }
+
   stage.output {
     source = "summary"
   }
 
   stage.match {
-    selector            = `{job=~"hubshell-client|hubshell-startup"} !~ "^(category=(startup|bootstrap|connection|enrollment|heartbeat|transport) level=(INFO|WARN|ERROR)|category=wallpaper outcome=(assigned|unassigned|applied|desktop_unavailable|unsupported_background|background_changed|hash_mismatch|desktop_failed|validation_failed|reconcile_failed)( stage=(state_clear|state_read|state_pending|state_reset|asset|access_gate|state_intent|desktop_apply|state_commit)( exception=(WallpaperHashMismatchException|InvalidDataException|IOException|FileNotFoundException|DirectoryNotFoundException|PathTooLongException|UnauthorizedAccessException|JsonException|COMException|InvalidOperationException|ArgumentException|ArgumentNullException|ArgumentOutOfRangeException|AggregateException|RpcException|OtherException)( hresult=0x[0-9A-F]{8})?)?)?|level=INFO event=(Avalonia Windows startup|Avalonia Windows transparency fallback|HubShell tray registration did not succeed|Avalonia Windows tray message handler initialized)|level=ERROR event=(Avalonia Windows startup failed|Unhandled AppDomain exception|Unobserved task exception|Desktop foreground tracking failed|Avalonia Windows tray initialization failed|Access-gate keyboard hook failed))$"`
+    selector            = `{job=~"hubshell-client|hubshell-startup"} !~ "^(category=client-diagnostic area=.+|category=windows-restrictions outcome=(failed|applied|lifted|restored) .+|category=(startup|bootstrap|connection|enrollment|heartbeat|transport) level=(INFO|WARN|ERROR)|category=wallpaper outcome=(assigned|unassigned|applied|desktop_unavailable|unsupported_background|background_changed|hash_mismatch|desktop_failed|validation_failed|reconcile_failed)( stage=(state_clear|state_read|state_pending|state_reset|asset|access_gate|state_intent|desktop_apply|state_commit)( exception=(WallpaperHashMismatchException|InvalidDataException|IOException|FileNotFoundException|DirectoryNotFoundException|PathTooLongException|UnauthorizedAccessException|JsonException|COMException|InvalidOperationException|ArgumentException|ArgumentNullException|ArgumentOutOfRangeException|AggregateException|RpcException|OtherException)( hresult=0x[0-9A-F]{8})?)?)?|level=INFO event=(Avalonia Windows startup|Avalonia Windows transparency fallback|HubShell tray registration did not succeed|Avalonia Windows tray message handler initialized)|level=ERROR event=(Avalonia Windows startup failed|Unhandled AppDomain exception|Unobserved task exception|Desktop foreground tracking failed|Avalonia Windows tray initialization failed|Access-gate keyboard hook failed))$"`
     action              = "drop"
     drop_counter_reason = "pc9_file_not_allowlisted"
   }
