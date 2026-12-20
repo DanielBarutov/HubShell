@@ -83,9 +83,11 @@ async def test_postgres_outbox_projection_rebuild_and_report_artifact() -> None:
         pytest.skip("Set GAMECLUB_TEST_POSTGRES_DSN to run analytics heavy PostgreSQL checks")
     engine = create_async_engine(dsn, pool_pre_ping=True)
     event_id = uuid.uuid4()
+    next_event_id = uuid.uuid4()
     event_key = f"heavy-test-{event_id}"
     next_key = f"{event_key}-next"
     job_key = f"heavy-report-{event_id}"
+    dimensions = {"payment_method": f"test-{event_id.hex}"}
     try:
         repository = PostgresAnalyticsHeavyRepository(lambda: engine)
         projection = AnalyticsProjectionService(repository)
@@ -101,12 +103,12 @@ async def test_postgres_outbox_projection_rebuild_and_report_artifact() -> None:
                 "value_cents": 1234,
                 "quantity": 1,
                 "status": "confirmed",
-                "payment_method": "cash",
+                **dimensions,
             },
         )
         next_event = replace(
             analytics_event,
-            id=uuid.uuid4(),
+            id=next_event_id,
             idempotency_key=next_key,
             occurred_at=analytics_event.occurred_at - datetime.timedelta(minutes=1),
             payload={**analytics_event.payload, "value_cents": 66, "quantity": 3},
@@ -129,15 +131,16 @@ async def test_postgres_outbox_projection_rebuild_and_report_artifact() -> None:
                     {"id": event_id},
                 )
             ).scalar_one() is not None
-        before = await projection.read("revenue_cents")
-        assert len(before) == 1
-        assert (before[0]["value_cents"], before[0]["quantity"], before[0]["event_count"]) == (
-            1300,
-            4,
-            2,
-        )
+        before = [
+            row for row in await projection.read("revenue_cents") if row["dimensions"] == dimensions
+        ]
+        (row,) = before
+        assert (row["value_cents"], row["quantity"], row["event_count"]) == (1300, 4, 2)
         await projection.rebuild()
-        assert await projection.read("revenue_cents") == before
+        after = [
+            row for row in await projection.read("revenue_cents") if row["dimensions"] == dimensions
+        ]
+        assert after == before
 
         jobs = ReportJobService(repository)
         job_request = dict(
@@ -176,7 +179,15 @@ async def test_postgres_outbox_projection_rebuild_and_report_artifact() -> None:
     finally:
         async with engine.begin() as connection:
             await connection.execute(
-                text("TRUNCATE analytics_projection_events, analytics_projection_daily")
+                text("DELETE FROM analytics_projection_events WHERE event_id IN (:first, :next)"),
+                {"first": event_id, "next": next_event_id},
+            )
+            await connection.execute(
+                text(
+                    "DELETE FROM analytics_projection_daily WHERE metric_key = 'revenue_cents' "
+                    "AND dimensions ->> 'payment_method' = :method"
+                ),
+                {"method": dimensions["payment_method"]},
             )
             await connection.execute(
                 text("DELETE FROM analytics_report_jobs WHERE idempotency_key = :key"),

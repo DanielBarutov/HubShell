@@ -25,6 +25,11 @@ SQLAlchemy без изменения схемы.
 заблокирован `permission denied` на `/var/run/docker.sock`; имена запросов и
 панель «Медленные запросы» в живой Grafana после релиза не проверялись.
 
+По итогам трёх багхантеров runtime-регрессий не найдено; исправлены только
+тестовые проверки: аналитический PostgreSQL-тест изолирован уникальным
+измерением от чужих строк проекции, а AST-запрет raw SQL теперь отслеживает
+алиасы импорта `text`/`sqlalchemy` и `exec_driver_sql`.
+
 ### 2026-12-19 — сборка Watchdog с SDDL ACL
 
 CI `6c5c7d9` падал на `dotnet publish` `GameClub.Client.Watchdog` с `CS0103: WindowsDesktopAclSddl does not exist`: новый файл `WindowsDesktopAclSddl.cs` не был подключён в `GameClub.Client.Watchdog.csproj`, который линкует файлы `GameClub.Client.Windows` явно. Файл добавлен в csproj; сборка `GameClub.Client.Watchdog` Release win-x64 x64 прошла без ошибок и предупреждений, `git diff --check` чист. Повторный CI-релиз и Windows-проверка ACL не выполнены.
