@@ -62,6 +62,31 @@
 блоке берётся из `COMPUTERNAME`, а `forward_to` указывает на
 `hubshell.hubshell.default.events_input`.
 
+## Однократная настройка скриптом
+
+Для разовой настройки на ПК запустите PowerShell от администратора:
+
+```powershell
+.\win-client\scripts\configure-alloy.ps1 -WhatIf
+.\win-client\scripts\configure-alloy.ps1
+```
+
+Скрипт находит службу Alloy, проверяет доступность общего модуля по HTTP,
+прописывает `HUBSHELL_ALLOY_CLIENT_LOG_PATH` и `HUBSHELL_ALLOY_STARTUP_LOG_PATH`
+в `Environment` службы, проверяет новый `config.alloy` через `alloy validate`,
+делает резервную копию `*.bak-yyyyMMdd-HHmmss` и перезапускает службу.
+Пути логов и конфига определяются автоматически; при необходимости их можно
+задать явно:
+
+```powershell
+.\win-client\scripts\configure-alloy.ps1 `
+  -ServiceName "Alloy" `
+  -ClientLogPath "C:\Users\game\AppData\Local\HubShell\logs\client.log" `
+  -StartupLogPath "C:\Users\game\AppData\Local\GameClub\startup.log" `
+  -ConfigPath "C:\Program Files\Alloy\config.alloy" `
+  -AlloyExe "C:\Program Files\Alloy\alloy.exe"
+```
+
 ### Позиция чтения и ротация
 
 Без сохранённой позиции Alloy читает активный файл с первой строки
