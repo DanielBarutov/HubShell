@@ -5,20 +5,25 @@
 Windows-клиент при обычном старте (после `ClientLog.Initialize`, до запуска
 Avalonia/первого кадра access-gate) вызывает `NvidiaColorReset.Reset()`:
 нейтральная линейная gamma ramp (3×256 `ushort`) применяется на все активные
-дисплеи через GDI `SetDeviceGammaRamp`; при наличии `nvapi64.dll` через
-`NvAPI_QueryInterface` перечисляются NVIDIA-дисплеи и выставляются Digital
-Vibrance 50% (`NvAPI_SetDVCLevelEx`) и Hue 0 (`NvAPI_SetHUEAngle`). Ошибки
-изолированы по дисплеям и этапам, отсутствие NVIDIA — no-op; лог содержит
-счётчики и типы ошибок без путей/секретов. Реестр NVIDIA и профили DRS не
-затрагиваются. Добавлены 2 юнит-теста чистой части.
+дисплеи через GDI `SetDeviceGammaRamp`, результат проверяется `GetDeviceGammaRamp`
+(допуск 256) с повторами до 3 раз. При наличии `nvapi64.dll` через
+`NvAPI_QueryInterface` перечисляются NVIDIA-дисплеи и для каждого:
+сбрасывается `NvAPI_DISP_SetTargetGammaCorrection` (нейтральная
+`NV_GAMMA_CORRECTION_EX` 3×1024 float, version `0x13008`), выставляются
+Digital Vibrance 50% (`NvAPI_SetDVCLevelEx`, fallback `NvAPI_SetDVCLevel`) и
+Hue 0 (`NvAPI_SetHUEAngle`) с активным outputId из
+`NvAPI_GetAssociatedDisplayOutputId`. Все шаги GDI/NVAPI, статусы,
+`NvAPI_GetErrorMessage`, `LastError` и ошибки пишутся в `client.log` с префиксом
+`color_reset`; ошибки изолированы по дисплеям и этапам, отсутствие NVIDIA —
+no-op. Реестр NVIDIA и профили DRS не затрагиваются.
 
 Проверено на Linux: `dotnet test win-client/tests/GameClub.Client.Tests.csproj
--p:Platform=x64` — 411/411 passed (первый прогон упал на 1 тесте из-за
-переполненного `/tmp/opencode`, повтор с `TMPDIR` на диске с местом — успешно);
+-p:Platform=x64` — 414/414 passed (запуск с `TMPDIR` на диске с местом);
 сборка `GameClub.Client.Windows --configuration Release -p:Platform=x64` —
-0 warnings/errors; `git diff --check` чист. Нативная работа GDI gamma ramp,
-NVAPI DVC/Hue, отсутствие мелькания экрана и поведение без NVIDIA на Windows не
-проверялись — пункты добавлены в `win-client/docs/REAL-PC-VERIFICATION.md`.
+0 warnings/errors; `git diff --check` чист. Нативная работа GDI retry/readback,
+NVAPI target gamma/DVC/Hue, отсутствие мелькания экрана и поведение без NVIDIA
+на Windows не проверялись — пункты добавлены в
+`win-client/docs/REAL-PC-VERIFICATION.md`.
 
 ### 2026-12-20 — раскладка клавиатуры Windows в access-gate (TASK-59)
 

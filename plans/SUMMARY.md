@@ -4,13 +4,16 @@
 
 Windows-клиент при обычном старте до запуска Avalonia/показа access-gate
 применяет нейтральную линейную gamma ramp на все активные дисплеи через GDI
-`SetDeviceGammaRamp` и сбрасывает Digital Vibrance в 50% и Hue в 0 через
-NVAPI `nvapi64.dll`, если NVIDIA доступна. Ошибки и отсутствие NVIDIA
-проглатываются с записью счётчиков/типа ошибки в лог; реестр NVIDIA и профили
-DRS не меняются. Проверено на Linux: 411/411 .NET-тестов (2 новых),
+`SetDeviceGammaRamp` с проверкой через `GetDeviceGammaRamp` и до 3 попыток.
+Если NVIDIA доступна, через NVAPI сбрасываются target gamma correction
+(`NvAPI_DISP_SetTargetGammaCorrection`, нейтральная таблица 3×1024 float по
+всем подключённым displayId), Digital Vibrance в 50% и Hue в 0; используется
+активный `outputId` и fallback на legacy `NvAPI_SetDVCLevel`. Ошибки и
+отсутствие NVIDIA проглатываются; каждый шаг GDI/NVAPI, статусы, `LastError`
+и ошибки пишутся в `client.log` с префиксом `color_reset`. Реестр NVIDIA и
+профили DRS не меняются. Проверено на Linux: 414/414 .NET-тестов (5 новых),
 `GameClub.Client.Windows` Release x64 — 0 предупреждений/ошибок,
-`git diff --check`; нативная проверка gamma ramp/NVAPI на Windows остаётся
-открытой.
+`git diff --check`; нативная проверка на Windows остаётся открытой.
 
 ### 2026-12-20 — раскладка клавиатуры Windows в access-gate (TASK-59)
 

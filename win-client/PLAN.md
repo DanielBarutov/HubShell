@@ -178,10 +178,12 @@ smoke прошёл, diagnostic окно запускалось в GUI-сеанс
     переключения раскладки на Windows остаётся открытой.
 29. [x] Сбрасывать при старте Windows-клиента до показа access-gate цветовые
     настройки NVIDIA Control Panel: нейтральная gamma ramp на все активные
-    дисплеи (`SetDeviceGammaRamp`) и Digital Vibrance 50% / Hue 0 через NVAPI
-    без обязательного присутствия NVIDIA. Профили DRS и реестр NVIDIA не
-    менять; сборка и юнит-тесты на Linux выполнены, нативное поведение на
-    Windows остаётся проверкой.
+    дисплеи (`SetDeviceGammaRamp` с проверкой чтением и повторами), target gamma
+    correction через NVAPI (`NvAPI_DISP_SetTargetGammaCorrection`) и Digital
+    Vibrance 50% / Hue 0 через NVAPI с fallback на legacy DVC; без обязательного
+    присутствия NVIDIA. Подробно логировать шаги GDI/NVAPI в `client.log`.
+    Профили DRS и реестр NVIDIA не менять; сборка и юнит-тесты на Linux
+    выполнены, нативное поведение на Windows остаётся проверкой.
 
 Декомпозиция оставшегося runtime: entitlement/meter и snapshot принадлежат
 планам [`30`](../plans/30-entitlements-meter/PLAN.md) и
