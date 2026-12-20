@@ -35,6 +35,8 @@ public sealed class WindowsClientWindowAdapter : IClientWindowAdapter, ITimeNoti
     private readonly AccessGateKeyboardGuard _keyboardGuard = new();
     private IntPtr _keyboardHook;
     private readonly DispatcherTimer _desktopVisibilityTimer;
+    private readonly DispatcherTimer _keyboardLayoutTimer;
+    private string _keyboardLayoutLabel = string.Empty;
 
     public WindowsClientWindowAdapter()
     {
@@ -47,6 +49,12 @@ public sealed class WindowsClientWindowAdapter : IClientWindowAdapter, ITimeNoti
             Interval = TimeSpan.FromMilliseconds(250),
         };
         _desktopVisibilityTimer.Tick += OnDesktopVisibilityTick;
+        // Active keyboard layout belongs to the UI thread's input queue.
+        _keyboardLayoutTimer = new DispatcherTimer
+        {
+            Interval = TimeSpan.FromMilliseconds(250),
+        };
+        _keyboardLayoutTimer.Tick += OnKeyboardLayoutTick;
     }
 
     public bool UsesTransparentWindow => true;
@@ -110,11 +118,14 @@ public sealed class WindowsClientWindowAdapter : IClientWindowAdapter, ITimeNoti
         if (mode == ClientWindowMode.User)
         {
             _desktopVisibilityTimer.Start();
+            _keyboardLayoutTimer.Stop();
         }
         else
         {
             _desktopVisibilityTimer.Stop();
+            _keyboardLayoutTimer.Start();
         }
+        UpdateKeyboardLayout();
         UpdateKeyboardHook();
 
         if (mode == ClientWindowMode.Locked)
@@ -221,6 +232,8 @@ public sealed class WindowsClientWindowAdapter : IClientWindowAdapter, ITimeNoti
         RemoveKeyboardHook();
         _desktopVisibilityTimer.Stop();
         _desktopVisibilityTimer.Tick -= OnDesktopVisibilityTick;
+        _keyboardLayoutTimer.Stop();
+        _keyboardLayoutTimer.Tick -= OnKeyboardLayoutTick;
         _trayIcon?.Dispose();
         _trayIcon = null;
         _windowContentSurface = null;
@@ -304,6 +317,26 @@ public sealed class WindowsClientWindowAdapter : IClientWindowAdapter, ITimeNoti
     private void OnDesktopVisibilityTick(object? sender, EventArgs args) =>
         UpdateDesktopVisibility();
 
+    private void OnKeyboardLayoutTick(object? sender, EventArgs args) =>
+        UpdateKeyboardLayout();
+
+    private void UpdateKeyboardLayout()
+    {
+        if (_disposed || _window is not GameClub.Client.Avalonia.MainWindow window)
+        {
+            return;
+        }
+        var layout = _windowMode == ClientWindowMode.User
+            ? string.Empty
+            : WindowsKeyboardLayoutLabel.FromHandle(GetKeyboardLayout(0));
+        if (layout == _keyboardLayoutLabel)
+        {
+            return;
+        }
+        _keyboardLayoutLabel = layout;
+        window.SetAccessGateKeyboardLayout(layout);
+    }
+
     private void UpdateDesktopVisibility()
     {
         if (_disposed || _window is null || _windowMode != ClientWindowMode.User)
@@ -345,6 +378,8 @@ public sealed class WindowsClientWindowAdapter : IClientWindowAdapter, ITimeNoti
     private static extern bool ShowWindow(IntPtr window, int command);
     [DllImport("user32.dll")]
     private static extern bool SetWindowPos(IntPtr window, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetKeyboardLayout(uint threadId);
 
     private static void PlaceWidgetNearRightEdge(Window window)
     {

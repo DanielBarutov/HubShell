@@ -87,6 +87,14 @@ public partial class MainWindow : Window
         return path is null || bitmap is not null;
     }
 
+    public void SetAccessGateKeyboardLayout(string? layout)
+    {
+        var label = this.FindControl<TextBlock>("KeyboardLayoutLabel")!;
+        var normalized = layout?.Trim() ?? string.Empty;
+        label.Text = normalized;
+        label.IsVisible = normalized.Length > 0;
+    }
+
     private async void MainWindowOpened(object? sender, EventArgs args)
     {
         // Avalonia raises Opened again after Hide/Show; recovery must run only once.

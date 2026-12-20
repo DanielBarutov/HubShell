@@ -1,5 +1,43 @@
 # Verification matrix
 
+### 2026-12-20 — сброс цветовых настроек NVIDIA при старте клиента (TASK-61)
+
+Windows-клиент при обычном старте (после `ClientLog.Initialize`, до запуска
+Avalonia/первого кадра access-gate) вызывает `NvidiaColorReset.Reset()`:
+нейтральная линейная gamma ramp (3×256 `ushort`) применяется на все активные
+дисплеи через GDI `SetDeviceGammaRamp`; при наличии `nvapi64.dll` через
+`NvAPI_QueryInterface` перечисляются NVIDIA-дисплеи и выставляются Digital
+Vibrance 50% (`NvAPI_SetDVCLevelEx`) и Hue 0 (`NvAPI_SetHUEAngle`). Ошибки
+изолированы по дисплеям и этапам, отсутствие NVIDIA — no-op; лог содержит
+счётчики и типы ошибок без путей/секретов. Реестр NVIDIA и профили DRS не
+затрагиваются. Добавлены 2 юнит-теста чистой части.
+
+Проверено на Linux: `dotnet test win-client/tests/GameClub.Client.Tests.csproj
+-p:Platform=x64` — 411/411 passed (первый прогон упал на 1 тесте из-за
+переполненного `/tmp/opencode`, повтор с `TMPDIR` на диске с местом — успешно);
+сборка `GameClub.Client.Windows --configuration Release -p:Platform=x64` —
+0 warnings/errors; `git diff --check` чист. Нативная работа GDI gamma ramp,
+NVAPI DVC/Hue, отсутствие мелькания экрана и поведение без NVIDIA на Windows не
+проверялись — пункты добавлены в `win-client/docs/REAL-PC-VERIFICATION.md`.
+
+### 2026-12-20 — раскладка клавиатуры Windows в access-gate (TASK-59)
+
+В правом верхнем углу access-gate рядом с хешем сборки добавлена подпись текущей
+раскладки клавиатуры Windows (`RU`, `EN` и т.п.). Windows-адаптер опрашивает
+`GetKeyboardLayout(0)` на UI-потоке в режимах `Locked` и `Maintenance` с
+интервалом ~250 мс, публикует изменения в окно и очищает подпись в `User`;
+Linux developer host подпись не показывает. Чистый маппинг HKL в двухбуквенный
+код и видимость подписи покрыты тестами.
+
+Проверено на Linux: `dotnet test win-client/tests/GameClub.Client.Tests.csproj
+-p:Platform=x64` — 409 passed (первый запуск упал на постороннем
+`V2WallpaperTransportTests` из-за заполненного `/tmp`; повтор с `TMPDIR` на
+диске с местом — 409/409); сборка
+`GameClub.Client.Windows --configuration Release -p:Platform=x64` —
+0 warnings/errors; `git diff --check` чист; `graphify update .` выполнен.
+Нативная проверка переключения раскладки в реальном access-gate на Windows не
+выполнялась — пункт добавлен в `win-client/docs/REAL-PC-VERIFICATION.md`.
+
 ### 2026-12-20 — успешные запреты и обновления в логах
 
 В успешных строках `windows-restrictions` (`applied`/`restored`) добавлено поле `settings=...` со списком фактически включённых запретов (`desktop_acl`, `shortcut_layout`, политики обоев/темы, Chrome download/profile), `none` при отсутствии; при `inLift`/`lifted` список не выводится. Для GUI-only успешного обновления Watchdog теперь пишет `update_result` с `stage=completed result=updated reason=client_ready`; успех service-update по-прежнему пишет воркер (`reason=service_ready`). Regex фильтра Alloy в 8 конфигах ПК и `check_pipeline.py` обновлены под оба поля и успешный `updated`. Проверено на Linux: 403/403 .NET-тестов (повторный прогон после единичного флейка `V2AccessGateTests` с `ObjectDisposedException`), сборки `GameClub.Client.Windows` и `GameClub.Client.Watchdog` Release win-x64 без предупреждений, `py_compile` и `test_club_bundle_matches_pc9`, `git diff --check` чист; бинарник `alloy` отсутствовал, `check_pipeline.py` с ним не запускался. Живой вывод Watchdog и Alloy-пайплайн на Windows не проверены.

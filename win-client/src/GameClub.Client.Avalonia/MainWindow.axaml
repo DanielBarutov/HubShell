@@ -192,8 +192,12 @@
           </Border>
           <TextBlock Text="HUBSHELL" Foreground="{DynamicResource AccentBrush}" FontSize="24" FontWeight="Bold" VerticalAlignment="Center"/>
         </StackPanel>
-        <TextBlock Name="BuildCommitLabel" HorizontalAlignment="Right" VerticalAlignment="Top"
-                   Foreground="#A0A0A0" FontSize="12" IsHitTestVisible="False"/>
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top" Spacing="8">
+          <TextBlock Name="BuildCommitLabel" VerticalAlignment="Top"
+                     Foreground="#A0A0A0" FontSize="12" IsHitTestVisible="False"/>
+          <TextBlock Name="KeyboardLayoutLabel" IsVisible="False" VerticalAlignment="Top"
+                     Foreground="{DynamicResource PrimaryTextBrush}" FontSize="12" IsHitTestVisible="False"/>
+        </StackPanel>
         <Viewbox Grid.Row="1" Stretch="Uniform" StretchDirection="DownOnly" Margin="0,20">
           <Grid Width="1380" ColumnDefinitions="420,540,30,*">
             <Border Name="AccessLoginCard" Grid.Column="1" Padding="18,24,18,18" Background="#E6091417" BorderThickness="1" CornerRadius="20">

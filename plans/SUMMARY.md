@@ -1,5 +1,27 @@
 # GameClub / HubShell — сводка проекта
 
+### 2026-12-20 — сброс цветовых настроек NVIDIA при старте клиента (TASK-61)
+
+Windows-клиент при обычном старте до запуска Avalonia/показа access-gate
+применяет нейтральную линейную gamma ramp на все активные дисплеи через GDI
+`SetDeviceGammaRamp` и сбрасывает Digital Vibrance в 50% и Hue в 0 через
+NVAPI `nvapi64.dll`, если NVIDIA доступна. Ошибки и отсутствие NVIDIA
+проглатываются с записью счётчиков/типа ошибки в лог; реестр NVIDIA и профили
+DRS не меняются. Проверено на Linux: 411/411 .NET-тестов (2 новых),
+`GameClub.Client.Windows` Release x64 — 0 предупреждений/ошибок,
+`git diff --check`; нативная проверка gamma ramp/NVAPI на Windows остаётся
+открытой.
+
+### 2026-12-20 — раскладка клавиатуры Windows в access-gate (TASK-59)
+
+В правом верхнем углу access-gate рядом с хешем сборки показывается текущая
+раскладка клавиатуры Windows (двухбуквенный код). Windows-адаптер опрашивает
+`GetKeyboardLayout(0)` на UI-потоке в Locked/Maintenance и очищает подпись в
+User; Linux developer host её не показывает. Проверено на Linux: 409/409 .NET
+тестов, сборка `GameClub.Client.Windows` Release x64 без предупреждений,
+`git diff --check`; native Windows-проверка переключения раскладки остаётся
+открытой.
+
 ### 2026-12-19 — runtime backend без raw SQL (PRI-36 / #42)
 
 Убраны все runtime `text()`/`sa.text()`/`exec_driver_sql` (кроме

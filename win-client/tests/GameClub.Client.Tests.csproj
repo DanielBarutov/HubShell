@@ -31,6 +31,8 @@
     <Compile Include="..\src\GameClub.Client\Infrastructure\DeploymentSettings.cs" Link="DeploymentSettings.cs" />
     <Compile Include="..\src\GameClub.Client\Infrastructure\V2LedgerFile.cs" Link="V2LedgerFile.cs" />
     <Compile Include="..\src\GameClub.Client.Windows\AccessGateKeyboardGuard.cs" Link="AccessGateKeyboardGuard.cs" />
+    <Compile Include="..\src\GameClub.Client.Windows\WindowsKeyboardLayoutLabel.cs" Link="WindowsKeyboardLayoutLabel.cs" />
+    <Compile Include="..\src\GameClub.Client.Windows\NvidiaColorReset.cs" Link="NvidiaColorReset.cs" />
     <Compile Include="..\src\GameClub.Client.Windows\ClientProcessRecovery.cs" Link="ClientProcessRecovery.cs" />
     <Compile Include="..\src\GameClub.Client.Windows\WindowsDesktopAclProtocol.cs" Link="WindowsDesktopAclProtocol.cs" />
     <Compile Include="..\src\GameClub.Client.Windows\WindowsDesktopAclSddl.cs" Link="WindowsDesktopAclSddl.cs" />

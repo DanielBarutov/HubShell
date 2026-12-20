@@ -195,6 +195,20 @@ public sealed class AvaloniaHostSmokeTests(HeadlessUi ui)
     });
 
     [Fact]
+    public Task KeyboardLayoutLabelShowsOnlyDefinedLayout() => ui.Run(() =>
+    {
+        var window = new MainWindow();
+        var label = window.FindControl<TextBlock>("KeyboardLayoutLabel")!;
+
+        Assert.False(label.IsVisible);
+        window.SetAccessGateKeyboardLayout("RU");
+        Assert.True(label.IsVisible);
+        Assert.Equal("RU", label.Text);
+        window.SetAccessGateKeyboardLayout("");
+        Assert.False(label.IsVisible);
+    });
+
+    [Fact]
     public Task NeonAccessGateLoadsItsBundledBackground() => ui.Run(() =>
     {
         var window = new MainWindow();
