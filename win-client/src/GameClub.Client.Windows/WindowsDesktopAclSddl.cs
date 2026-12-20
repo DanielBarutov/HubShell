@@ -62,9 +62,107 @@ internal static class WindowsDesktopAclSddl
             || fields[1].Contains("ID", StringComparison.OrdinalIgnoreCase)
             || !string.Equals(fields[5], userSid, StringComparison.OrdinalIgnoreCase))
             return false;
-        var rights = fields[2];
-        return rights.StartsWith("0x", StringComparison.OrdinalIgnoreCase)
-            && int.TryParse(rights.AsSpan(2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var mask)
-            && mask == DesktopWriteMask;
+        return TryParseRights(fields[2], out var mask) && mask == (uint)DesktopWriteMask;
+    }
+
+    internal static bool TryParseRights(string rights, out uint mask)
+    {
+        mask = 0;
+        if (rights.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+            return uint.TryParse(rights.AsSpan(2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out mask);
+        if (rights.Length == 0 || rights.Length % 2 != 0)
+            return false;
+        for (var index = 0; index < rights.Length; index += 2)
+        {
+            var token = rights.Substring(index, 2).ToUpperInvariant();
+            var value = token switch
+            {
+                "GA" => 0x10000000u,
+                "GR" => 0x80000000u,
+                "GW" => 0x40000000u,
+                "GX" => 0x20000000u,
+                "RC" => 0x00020000u,
+                "SD" => 0x00010000u,
+                "WD" => 0x00040000u,
+                "WO" => 0x00080000u,
+                "RP" => 0x00000010u,
+                "WP" => 0x00000020u,
+                "CC" => 0x00000001u,
+                "DC" => 0x00000002u,
+                "LC" => 0x00000004u,
+                "SW" => 0x00000008u,
+                "LO" => 0x00000080u,
+                "DT" => 0x00000040u,
+                "CR" => 0x00000100u,
+                "FA" => 0x001F01FFu,
+                "FR" => 0x00120089u,
+                "FW" => 0x00120116u,
+                "FX" => 0x001200A0u,
+                "KA" => 0x000F003Fu,
+                "KR" => 0x00020019u,
+                "KW" => 0x00020006u,
+                "KX" => 0x00020019u,
+                _ => (uint?)null,
+            };
+            if (value is null)
+                return false;
+            mask |= value.Value;
+        }
+        return true;
+    }
+
+    internal static bool Equivalent(string left, string right)
+    {
+        try
+        {
+            if (!TrySplit(left, out var leftPrefix, out var leftAces)
+                || !TrySplit(right, out var rightPrefix, out var rightAces)
+                || leftAces.Count != rightAces.Count)
+                return false;
+            if (!string.Equals(
+                    string.Concat(leftPrefix.OrderBy(char.ToUpperInvariant)),
+                    string.Concat(rightPrefix.OrderBy(char.ToUpperInvariant)),
+                    StringComparison.Ordinal))
+                return false;
+            for (var index = 0; index < leftAces.Count; index++)
+                if (!EquivalentAce(leftAces[index], rightAces[index]))
+                    return false;
+            return true;
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    private static bool TrySplit(string sddl, out string prefix, out List<string> aces)
+    {
+        prefix = string.Empty;
+        aces = new List<string>();
+        if (!sddl.StartsWith("D:", StringComparison.Ordinal))
+            return false;
+        var firstAce = sddl.IndexOf('(', 2);
+        prefix = firstAce < 0 ? sddl[2..] : sddl[2..firstAce];
+        foreach (var flag in prefix)
+            if (!char.IsLetter(flag))
+                return false;
+        aces = ReadAces(sddl, firstAce);
+        return true;
+    }
+
+    private static bool EquivalentAce(string left, string right)
+    {
+        var leftFields = left[1..^1].Split(';');
+        var rightFields = right[1..^1].Split(';');
+        return leftFields.Length == 6
+            && rightFields.Length == 6
+            && string.Equals(leftFields[0], rightFields[0], StringComparison.OrdinalIgnoreCase)
+            && string.Equals(leftFields[1], rightFields[1], StringComparison.OrdinalIgnoreCase)
+            && string.Equals(leftFields[3], rightFields[3], StringComparison.OrdinalIgnoreCase)
+            && string.Equals(leftFields[4], rightFields[4], StringComparison.OrdinalIgnoreCase)
+            && string.Equals(leftFields[5], rightFields[5], StringComparison.OrdinalIgnoreCase)
+            && TryParseRights(leftFields[2], out var leftMask)
+            && TryParseRights(rightFields[2], out var rightMask)
+            && leftMask == rightMask;
     }
 }

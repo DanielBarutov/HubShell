@@ -25,7 +25,7 @@ internal static class WindowsDesktopAclPlatform
         var attributes = File.GetAttributes(path);
         if ((attributes & FileAttributes.ReparsePoint) != 0)
             throw new IOException("Windows desktop is redirected");
-        if (FindWritableRight(path, isDirectory: true, out var right))
+        if (FindWritableRight(path, isDirectory: true, isDesktopRoot: true, out var right))
         {
             reportWritable?.Invoke($"target=root right={right} win32=0");
             return false;
@@ -38,7 +38,7 @@ internal static class WindowsDesktopAclPlatform
         };
         foreach (var item in new DirectoryInfo(path).EnumerateFileSystemInfos("*", options))
         {
-            if (!FindWritableRight(item.FullName, item is DirectoryInfo, out right))
+            if (!FindWritableRight(item.FullName, item is DirectoryInfo, isDesktopRoot: false, out right))
                 continue;
             reportWritable?.Invoke($"target=child right={right} win32=0");
             return false;
@@ -46,11 +46,12 @@ internal static class WindowsDesktopAclPlatform
         return true;
     }
 
-    private static bool FindWritableRight(string path, bool isDirectory, out uint writableRight)
+    private static bool FindWritableRight(string path, bool isDirectory, bool isDesktopRoot, out uint writableRight)
     {
         foreach (var right in new[] { 2u, 4u, 16u, 256u, 65536u, isDirectory ? 64u : 0u })
         {
-            if (right == 0)
+            // The parent's FILE_DELETE_CHILD grants DELETE on the Desktop directory itself regardless of its DACL.
+            if (right == 0 || (isDesktopRoot && right == 65536u))
                 continue;
             using var handle = CreateFile(path, right, 7, IntPtr.Zero, 3,
                 0x02200000, IntPtr.Zero);
@@ -77,9 +78,9 @@ internal static class WindowsDesktopAclPlatform
         var acl = directory.GetAccessControl(AccessControlSections.Access);
         var current = acl.GetSecurityDescriptorSddlForm(AccessControlSections.Access);
         var target = apply ? entry.Restricted : entry.Original;
-        if (current == target)
+        if (WindowsDesktopAclSddl.Equivalent(current, target))
             return;
-        if (current != (apply ? entry.Original : entry.Restricted))
+        if (!WindowsDesktopAclSddl.Equivalent(current, apply ? entry.Original : entry.Restricted))
             throw new InvalidOperationException("Desktop permissions were changed outside HubShell");
         acl.SetSecurityDescriptorSddlForm(target, AccessControlSections.Access);
         directory.SetAccessControl(acl);

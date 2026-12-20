@@ -36,4 +36,39 @@ public sealed class WindowsDesktopAclSddlTests
             $"(A;OICI;0x1301bf;;;BU){oldDeny}");
         Assert.Equal(restricted, WindowsDesktopAclSddl.Restricted(withOldDeny, ClientSid));
     }
+
+    [Fact]
+    public void EquivalentTreatsHexAndCanonicalRightsAsSameAcl()
+    {
+        var restricted = WindowsDesktopAclSddl.Restricted(OriginalSddl, ClientSid);
+        var canonicalDeny = $"(D;OICI;DCLCRPDTCRSD;;;{ClientSid})";
+        var canonicalRestricted = OriginalSddl.Replace(
+            "(A;OICI;0x1301bf;;;BU)",
+            $"{canonicalDeny}(A;OICI;0x1301bf;;;BU)");
+
+        Assert.True(WindowsDesktopAclSddl.Equivalent(restricted, canonicalRestricted));
+    }
+
+    [Fact]
+    public void EquivalentReturnsFalseForDifferentRightsOrAces()
+    {
+        var restricted = WindowsDesktopAclSddl.Restricted(OriginalSddl, ClientSid);
+
+        Assert.False(WindowsDesktopAclSddl.Equivalent(OriginalSddl, restricted));
+        Assert.False(WindowsDesktopAclSddl.Equivalent(restricted, restricted.Replace("0x10156", "0x1")));
+        Assert.False(WindowsDesktopAclSddl.Equivalent(restricted, restricted + "(A;;FA;;;WD)"));
+        Assert.False(WindowsDesktopAclSddl.Equivalent(restricted, "not-sddl"));
+    }
+
+    [Fact]
+    public void RestrictedRemovesCanonicalDenyWithoutDuplicatingIt()
+    {
+        var restricted = WindowsDesktopAclSddl.Restricted(OriginalSddl, ClientSid);
+        var canonicalDeny = $"(D;OICI;DCLCRPDTCRSD;;;{ClientSid})";
+        var canonicalRestricted = OriginalSddl.Replace(
+            "(A;OICI;0x1301bf;;;BU)",
+            $"{canonicalDeny}(A;OICI;0x1301bf;;;BU)");
+
+        Assert.Equal(restricted, WindowsDesktopAclSddl.Restricted(canonicalRestricted, ClientSid));
+    }
 }
