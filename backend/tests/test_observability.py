@@ -7,7 +7,20 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from prometheus_client import REGISTRY
-from sqlalchemy import create_engine, literal, select
+from sqlalchemy import (
+    Column,
+    Integer,
+    MetaData,
+    String,
+    Table,
+    create_engine,
+    delete,
+    insert,
+    literal,
+    select,
+    union,
+    update,
+)
 from sqlalchemy.exc import DBAPIError
 
 from gameclub_backend.config import Settings
@@ -66,6 +79,122 @@ def test_database_spans_are_children_and_hide_sql(monkeypatch) -> None:
         assert "private" not in success.to_json() + failure.to_json()
         assert REGISTRY.get_sample_value(sample, unnamed) == unnamed_before + 2
         assert REGISTRY.get_sample_value(sample, named) == named_before + 1
+    finally:
+        engine.dispose()
+        provider.shutdown()
+
+
+def test_database_spans_name_compiled_statements_by_tables(monkeypatch) -> None:
+    """Проверяет имена таблиц для DML/JOIN и ограничения без утечки значений."""
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracer = provider.get_tracer("test")
+    engine = create_engine("sqlite://")
+    metadata = MetaData()
+    workstations = Table("workstations", metadata, Column("id", Integer), Column("label", String))
+    sessions = Table("sessions", metadata, Column("id", Integer), Column("workstation_id", Integer))
+    extra_tables = [
+        Table(f"extra_{index}", metadata, Column("id", Integer)) for index in range(1, 6)
+    ]
+    long_name = "table_" + "x" * 100
+    long_table = Table(long_name, metadata, Column("id", Integer))
+    metadata.create_all(engine)
+    monkeypatch.setattr(trace, "get_tracer", lambda _name: tracer)
+    instrument_database(engine)
+    sample = "gameclub_db_query_duration_seconds_count"
+    expected_labels = [
+        {"operation": "INSERT", "query": "workstations"},
+        {"operation": "UPDATE", "query": "workstations"},
+        {"operation": "DELETE", "query": "workstations"},
+        {"operation": "SELECT", "query": "workstations"},
+        {"operation": "SELECT", "query": "sessions+workstations"},
+        {"operation": "SELECT", "query": "extra_1+extra_2+extra_3+extra_4"},
+        {"operation": "SELECT", "query": long_name[:80]},
+    ]
+    before = [REGISTRY.get_sample_value(sample, label) or 0 for label in expected_labels]
+
+    try:
+        with engine.connect() as connection, tracer.start_as_current_span("http.request"):
+            connection.execute(insert(workstations).values(id=1, label="private-value"))
+            connection.execute(
+                update(workstations).where(workstations.c.id == 1).values(label="private-value")
+            )
+            connection.execute(delete(workstations).where(workstations.c.id == 1))
+            connection.execute(select(workstations.c.id).where(workstations.c.id == 1))
+            connection.execute(
+                select(workstations.c.id, sessions.c.id).join(
+                    sessions, workstations.c.id == sessions.c.workstation_id
+                )
+            )
+            connection.execute(union(*(select(table.c.id) for table in extra_tables)))
+            connection.execute(select(long_table.c.id))
+
+        db_spans = [span for span in exporter.get_finished_spans() if span.name == "db.query"]
+        assert [
+            (span.attributes["db.operation.name"], span.attributes["db.query.summary"])
+            for span in db_spans
+        ] == [
+            ("INSERT", "workstations"),
+            ("UPDATE", "workstations"),
+            ("DELETE", "workstations"),
+            ("SELECT", "workstations"),
+            ("SELECT", "sessions+workstations"),
+            ("SELECT", "extra_1+extra_2+extra_3+extra_4"),
+            ("SELECT", long_name[:80]),
+        ]
+        serialized = "".join(span.to_json() for span in exporter.get_finished_spans())
+        assert "private" not in serialized
+        assert "label" not in serialized
+        assert "FROM" not in serialized
+        assert "WHERE" not in serialized
+        for label, before_count in zip(expected_labels, before, strict=True):
+            assert REGISTRY.get_sample_value(sample, label) == before_count + 1
+    finally:
+        engine.dispose()
+        provider.shutdown()
+
+
+def test_database_manual_query_name_overrides_table_name(monkeypatch) -> None:
+    """Валидное имя перекрывает таблицу, невалидное не попадает в labels."""
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracer = provider.get_tracer("test")
+    engine = create_engine("sqlite://")
+    metadata = MetaData()
+    workstations = Table("workstations", metadata, Column("id", Integer))
+    metadata.create_all(engine)
+    monkeypatch.setattr(trace, "get_tracer", lambda _name: tracer)
+    instrument_database(engine)
+    sample = "gameclub_db_query_duration_seconds_count"
+    automatic_label = {"operation": "SELECT", "query": "workstations"}
+    manual_label = {"operation": "SELECT", "query": "workstations.list"}
+    automatic_before = REGISTRY.get_sample_value(sample, automatic_label) or 0
+    manual_before = REGISTRY.get_sample_value(sample, manual_label) or 0
+
+    try:
+        with engine.connect() as connection, tracer.start_as_current_span("http.request"):
+            connection.execute(
+                select(workstations).execution_options(gameclub_query_name="workstations.list")
+            )
+            connection.execute(
+                select(workstations).execution_options(gameclub_query_name="private.untrusted")
+            )
+
+        db_spans = [span for span in exporter.get_finished_spans() if span.name == "db.query"]
+        assert [span.attributes["db.query.summary"] for span in db_spans] == [
+            "workstations.list",
+            "workstations",
+        ]
+        serialized = "".join(span.to_json() for span in db_spans)
+        assert "private" not in serialized
+        assert REGISTRY.get_sample_value(sample, automatic_label) == automatic_before + 1
+        assert REGISTRY.get_sample_value(sample, manual_label) == manual_before + 1
+        assert (
+            REGISTRY.get_sample_value(sample, {"operation": "SELECT", "query": "private.untrusted"})
+            is None
+        )
     finally:
         engine.dispose()
         provider.shutdown()
