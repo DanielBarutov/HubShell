@@ -1,4 +1,4 @@
-[CmdletBinding(SupportsShouldProcess)]
+﻿[CmdletBinding(SupportsShouldProcess)]
 param(
     [string]$AlloyUrl = "http://192.168.0.21:8443/alloy/hubshell.alloy",
     [string]$ServiceName = "",
