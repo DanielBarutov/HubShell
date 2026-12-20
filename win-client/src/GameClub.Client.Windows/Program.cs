@@ -38,6 +38,7 @@ internal static class Program
 
         ClientLog.Initialize("windows");
         ClientLog.Info("startup", $"arguments={args.Length} log={ClientLog.FilePath}");
+        NvidiaColorReset.Reset();
         StartupDiagnostics.Info($"Avalonia Windows startup: PID={Environment.ProcessId}");
         AppDomain.CurrentDomain.UnhandledException += (_, eventArgs) =>
         {
