@@ -3,6 +3,7 @@ using System.Net;
 using System.Security.Cryptography;
 using GameClub.Client.Application.Ports;
 using GameClub.Client.Contracts.Devices.V2;
+using GameClub.Client.Domain;
 using GameClub.Client.Infrastructure;
 using GameClub.Client.Windows;
 using Google.Protobuf;
@@ -162,6 +163,14 @@ public sealed class V2WallpaperTransportTests
         Assert.False(off.CleanChromeProfile);
         Assert.Null(reports[1]);
         Assert.Equal(new WindowsRestrictionsReport(), reports[2]);
+        Assert.Equal("", reports[2]!.FailedReason);
+
+        var failedVersion = Guid.NewGuid();
+        _ = await client.SendHeartbeatAsync(Device, "failed", [],
+            windowsRestrictionsReport: new(FailedVersion: failedVersion.ToString("D"),
+                FailedReason: "acl_changed"));
+        Assert.Equal(failedVersion.ToString("D"), reports[3]!.FailedVersion);
+        Assert.Equal("acl_changed", reports[3]!.FailedReason);
     }
 
     private static WebApplication CreateLoopbackServer()

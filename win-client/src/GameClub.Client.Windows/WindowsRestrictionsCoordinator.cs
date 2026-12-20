@@ -27,17 +27,19 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
 
     private readonly string _path = Path.Combine(directory, "windows-restrictions.dat");
     private readonly string _profiles = Path.Combine(directory, "chrome-profiles");
+    private readonly WindowsDesktopAclFailureTracker _failures = new();
     private State? _state;
     private WindowsRestrictionsSnapshot? _desired;
     private bool _right;
     private bool _liftInThisProcess;
     private Guid? _failed;
     private bool _failedLocally;
+    private string? _failedReason;
     private bool _initialized;
     private bool _desktopExposed;
     private bool _maintenanceWasOpen;
     private bool _desktopClosed;
-    private string? _lastError;
+    private DateTimeOffset _nextAttemptAt;
     private string? _lastDiagnostic;
     private Guid? _diagnosticVersion;
     private string _stage = "state";
@@ -52,6 +54,7 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
     internal bool LiftActive => _state?.LiftUntil is not null;
     internal bool NeedsRestoreReport => _state?.RestoreReportPending == true && !LiftActive && !_failedLocally;
     internal bool RestoreFailed => _failedLocally && LiftActive && !_liftInThisProcess;
+    internal string? FailureReason => _failedLocally ? _failedReason : null;
     internal bool CanLift => _right && !LiftActive && !_failedLocally && !NeedsRestoreReport &&
         (_state?.Policies?.Length > 0 || _state?.DesktopAclActive == true || CanSaveLayout);
     internal bool CanSaveLayout => _state?.Target?.RestoreShortcutLayout == true;
@@ -65,10 +68,15 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
         _state?.Profile == "maintenance" ||
         _desktopClosed && (_state?.Profile is not null || _state?.RestoreLayoutPending == true)
             ? "Ожидаем применения ограничений Windows и завершения очистки." : null;
-    internal WindowsRestrictionsReportSnapshot Report(Guid? wallpaperFailure) =>
-        new(LiftActive || NeedsRestoreReport || _failedLocally ? null : _state?.Applied?.ToString("D"),
-            (_failed ?? (wallpaperFailure == _desired?.Version && wallpaperFailure != _state?.Applied
-                ? wallpaperFailure : null))?.ToString("D"));
+    internal WindowsRestrictionsReportSnapshot Report(Guid? wallpaperFailure)
+    {
+        var failed = _failed ?? (wallpaperFailure == _desired?.Version && wallpaperFailure != _state?.Applied
+            ? wallpaperFailure : null);
+        return new(
+            LiftActive || NeedsRestoreReport || _failedLocally ? null : _state?.Applied?.ToString("D"),
+            failed?.ToString("D"),
+            _failed is not null ? _failedReason : null);
+    }
 
     internal void Observe(WorkstationHeartbeatSnapshot heartbeat)
     {
@@ -92,6 +100,8 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
     internal async Task<bool> ReconcileAsync(bool maintenance, bool desktopExposed, bool sessionActive,
         Func<Guid, string?> confirmedWallpaper, CancellationToken token)
     {
+        if (DateTimeOffset.UtcNow < _nextAttemptAt)
+            return !_failedLocally;
         return await RunAsync(async () =>
         {
             _state ??= Load();
@@ -166,8 +176,7 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
             }
             _initialized = true;
             if (appliedInThisPass)
-                WriteDiagnostic(returning ? "restored" : "applied", "reconcile", "complete", _diagnosticVersion,
-                    settings: settings);
+                LogSuccess("reconcile", returning ? "restored" : "applied", _diagnosticVersion, settings);
         }, "reconcile");
     }
 
@@ -180,7 +189,7 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
             Save(_state with { LiftUntil = until, RestoreReportPending = true });
             await ApplyAsync(target, lifted: true, maintenance: true, token);
             _liftInThisProcess = true;
-            WriteDiagnostic("lifted", "lift", "complete", target.Version);
+            LogSuccess("lift", "lifted", target.Version);
         }, "lift");
     }
 
@@ -200,15 +209,26 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
         var version = StoredVersion;
         _stage = "shortcut_layout";
         _setting = null;
+        _desktopPath = null;
+        _reasonOverride = null;
+        _hresultOverride = null;
+        _win32Override = null;
         try
         {
             Save(_state! with { Layout = CaptureLayout() });
+            _lastDiagnostic = null;
             return true;
         }
         catch (Exception error) when (IsWindowsError(error))
         {
+            var failure = ClassifyFailure(error);
+            var line = DiagnosticPrefix("failed", "save_layout", _stage, version, settings: null) +
+                $" {WindowsDesktopAclDiagnostics.FormatFailure(failure)}";
+            if (_lastDiagnostic == line)
+                return false;
+            _lastDiagnostic = line;
             ClientLog.Exception("windows-restrictions", error, "save desktop layout");
-            WriteDiagnostic("failed", "save_layout", _stage, version, error);
+            ClientLog.Info("windows-restrictions", line);
             return false;
         }
     }
@@ -412,28 +432,45 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
         _reasonOverride = null;
         _hresultOverride = null;
         _win32Override = null;
+        _failures.BeginAttempt();
         try
         {
             await action();
+            _nextAttemptAt = default;
             if (clearErrors)
             {
+                if (_failures.Failures > 0)
+                    LogSuccess(operation, null, _diagnosticVersion);
                 _failed = null;
                 _failedLocally = false;
-                _lastError = null;
+                _failedReason = null;
                 _lastDiagnostic = null;
             }
             return true;
         }
         catch (Exception error) when (IsWindowsError(error))
         {
-            // Heartbeat still reports against the requested version; the log describes the local operation.
-            _failed = (_desired ?? _state?.Target)?.Version;
-            _failedLocally = true;
-            if (_lastError != error.Message)
-                ClientLog.Exception("windows-restrictions", error, "local policy reconciliation");
-            _lastError = error.Message;
-            WriteDiagnostic("failed", operation, _stage, _diagnosticVersion, error);
-            return false;
+            var failure = ClassifyFailure(error);
+            var record = _failures.RecordFailure(operation, _stage, failure);
+            if (operation == "reconcile")
+                _nextAttemptAt = DateTimeOffset.UtcNow + _failures.RetryDelay;
+            var pendingRace = operation == "reconcile" && !_failedLocally
+                && WindowsDesktopAclDiagnostics.IsExpectedStartupRace(failure.Reason)
+                && _failures.Failures < WindowsDesktopAclFailureTracker.FastAttempts;
+            if (!pendingRace)
+            {
+                // Heartbeat still reports against the requested version; the log describes the local operation.
+                _failed = (_desired ?? _state?.Target)?.Version;
+                _failedLocally = true;
+                _failedReason = failure.Reason;
+            }
+            if (record is not null)
+            {
+                if (!pendingRace)
+                    ClientLog.Exception("windows-restrictions", error, "local policy reconciliation");
+                ClientLog.Info("windows-restrictions", DiagnosticFailureLine(operation, record));
+            }
+            return pendingRace;
         }
     }
 
@@ -466,8 +503,27 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
         return settings.Count == 0 ? "none" : string.Join(",", settings);
     }
 
-    private void WriteDiagnostic(string outcome, string operation, string stage, Guid? version,
-        Exception? error = null, string? settings = null)
+    private void LogSuccess(string operation, string? outcome, Guid? version, string? settings = null)
+    {
+        var record = _failures.RecordSuccess(outcome ?? "applied");
+        if (record.Outcome == "recovered")
+        {
+            var line = DiagnosticPrefix("recovered", operation, "complete", version, settings);
+            if (record.LastFailure is { } failure)
+                line += $" {WindowsDesktopAclDiagnostics.FormatFailure(failure)}";
+            line += $" {WindowsDesktopAclDiagnostics.FormatAttempts(record.Attempts, record.ElapsedMs)}";
+            ClientLog.Info("windows-restrictions", line);
+        }
+        else if (outcome is not null)
+        {
+            var line = DiagnosticPrefix(outcome, operation, "complete", version, settings) +
+                $" {WindowsDesktopAclDiagnostics.FormatAttempts(record.Attempts, record.ElapsedMs)}";
+            ClientLog.Info("windows-restrictions", line);
+        }
+    }
+
+    private string DiagnosticPrefix(string outcome, string operation, string stage, Guid? version,
+        string? settings)
     {
         var line = $"outcome={outcome} operation={operation} stage={stage}";
         if (_setting is not null)
@@ -475,36 +531,51 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
         if (settings is not null)
             line += $" settings={settings}";
         line += $" version={version?.ToString("D") ?? "unknown"}";
-        if (error is not null)
+        return line;
+    }
+
+    private string DiagnosticFailureLine(string operation, DesktopAclFailureRecord record)
+    {
+        var line = DiagnosticPrefix(record.Outcome, operation, _stage, _diagnosticVersion, settings: null) +
+            $" {WindowsDesktopAclDiagnostics.FormatFailure(record.Failure)}";
+        // shortcut: export ordinary profile Desktop paths only; extend explicitly for other layouts.
+        if (_stage is "public_desktop_acl" or "user_desktop_acl" && _desktopPath is { } desktop &&
+            Regex.IsMatch(desktop, @"\A[A-Za-z]:\\Users\\[\p{L}\p{N}_. -]{1,64}\\Desktop\z", RegexOptions.IgnoreCase))
+            line += $" path=\"{desktop.Replace('\\', '/')}\"";
+        line += $" {WindowsDesktopAclDiagnostics.FormatAttempts(record.Attempts, record.ElapsedMs)}";
+        return line;
+    }
+
+    private DesktopAclFailure ClassifyFailure(Exception error)
+    {
+        // Never copy exception messages to the transport record.
+        if (_reasonOverride is { } reason && WindowsDesktopAclDiagnostics.IsKnownReason(reason))
+            return new DesktopAclFailure(reason, _hresultOverride ?? error.HResult, _win32Override);
+        return error switch
         {
-            // Never copy exception messages to the transport record.
-            var reason = _reasonOverride ?? error switch
-            {
-                UnauthorizedAccessException or System.Security.SecurityException => "access_denied",
-                Win32Exception { NativeErrorCode: 5 } => "access_denied",
-                Win32Exception => "windows_error",
-                CryptographicException => "protected_state_error",
-                JsonException or InvalidDataException => "invalid_state",
-                InvalidOperationException when error.Message.StartsWith("Conflicting user policy: ", StringComparison.Ordinal) => "policy_conflict",
-                InvalidOperationException when error.Message == "Explorer has not saved the desktop layout" => "layout_missing",
-                InvalidOperationException when error.Message == "Desktop permissions were changed outside HubShell" => "acl_changed",
-                InvalidOperationException when error.Message == "The desktop still permits changes" => "desktop_writable",
-                IOException when error.Message.EndsWith(" is redirected", StringComparison.Ordinal) => "redirected_path",
-                IOException => "io_error",
-                _ => "operation_failed",
-            };
-            line += $" reason={reason} hresult=0x{(_hresultOverride ?? error.HResult):X8}";
-            if ((_win32Override ?? (error as Win32Exception)?.NativeErrorCode) is { } win32)
-                line += FormattableString.Invariant($" win32={win32}");
-            // shortcut: export ordinary profile Desktop paths only; extend explicitly for other layouts.
-            if (stage is "public_desktop_acl" or "user_desktop_acl" && _desktopPath is { } desktop &&
-                Regex.IsMatch(desktop, @"\A[A-Za-z]:\\Users\\[\p{L}\p{N}_. -]{1,64}\\Desktop\z", RegexOptions.IgnoreCase))
-                line += $" path=\"{desktop.Replace('\\', '/')}\"";
-            if (_lastDiagnostic == line)
-                return;
-            _lastDiagnostic = line;
-        }
-        ClientLog.Info("windows-restrictions", line);
+            UnauthorizedAccessException or System.Security.SecurityException =>
+                new DesktopAclFailure("access_denied", error.HResult, null),
+            Win32Exception { NativeErrorCode: 5 } =>
+                new DesktopAclFailure("access_denied", error.HResult, 5),
+            Win32Exception windows =>
+                new DesktopAclFailure("windows_error", error.HResult, windows.NativeErrorCode),
+            CryptographicException =>
+                new DesktopAclFailure("protected_state_error", error.HResult, null),
+            JsonException or InvalidDataException =>
+                new DesktopAclFailure("invalid_state", error.HResult, null),
+            InvalidOperationException when error.Message.StartsWith("Conflicting user policy: ", StringComparison.Ordinal) =>
+                new DesktopAclFailure("policy_conflict", error.HResult, null),
+            InvalidOperationException when error.Message == "Explorer has not saved the desktop layout" =>
+                new DesktopAclFailure("layout_missing", error.HResult, null),
+            InvalidOperationException when error.Message == "Desktop permissions were changed outside HubShell" =>
+                new DesktopAclFailure("acl_changed", error.HResult, null),
+            InvalidOperationException when error.Message == "The desktop still permits changes" =>
+                new DesktopAclFailure("desktop_writable", error.HResult, null),
+            IOException when error.Message.EndsWith(" is redirected", StringComparison.Ordinal) =>
+                new DesktopAclFailure("redirected_path", error.HResult, null),
+            IOException => new DesktopAclFailure("io_error", error.HResult, null),
+            _ => new DesktopAclFailure("operation_failed", error.HResult, null),
+        };
     }
 
     private static bool IsWindowsError(Exception error) => error is IOException or UnauthorizedAccessException or

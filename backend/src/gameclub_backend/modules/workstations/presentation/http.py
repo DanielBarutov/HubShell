@@ -153,6 +153,7 @@ class WorkstationResponse(BaseModel):
     session_snapshot: SessionSnapshotResponse | None = None
     windows_restrictions_applied_version: str | None = None
     windows_restrictions_failed_version: str | None = None
+    windows_restrictions_failed_reason: str | None = None
 
     @classmethod
     def from_domain(
@@ -166,6 +167,7 @@ class WorkstationResponse(BaseModel):
         return cls(
             windows_restrictions_applied_version=report.applied_version if report else None,
             windows_restrictions_failed_version=report.failed_version if report else None,
+            windows_restrictions_failed_reason=report.failed_reason if report else None,
             relay_off_pending=relay_off_pending,
             transfer_reserved=transfer_reserved,
             relay_settings=(

@@ -25,6 +25,14 @@ internal sealed class StartupClientUpdate
 
     internal TimeSpan DownloadTimeout { get; set; } = TimeSpan.FromSeconds(30);
     internal bool WorkerOwnedResult { get; private set; }
+    internal string? LastReason { get; private set; }
+    internal string? LastDetail { get; private set; }
+
+    private void SetReason(string? reason, string? detail = null)
+    {
+        LastReason = reason;
+        LastDetail = UpdatePreflight.NormalizeDetail(detail);
+    }
 
     internal static async Task<string> RunWithStartupRetriesAsync(
         Func<CancellationToken, Task<string>> check,
@@ -57,6 +65,13 @@ internal sealed class StartupClientUpdate
         Action<Guid>? operationCallback = null)
     {
         WorkerOwnedResult = false;
+        LastReason = null;
+        LastDetail = null;
+        string Outcome(string result, string? reason, string? detail = null)
+        {
+            SetReason(reason, detail);
+            return result;
+        }
         void Report(string stage, string release, long downloaded, long total, bool serviceUpdate)
         {
             if (serviceProgress is not null) serviceProgress(stage, release, downloaded, total, serviceUpdate);
@@ -65,13 +80,14 @@ internal sealed class StartupClientUpdate
 
         var previous = _state.Read();
         if (previous is { Startup: false, Blocked: true })
-            return "legacy_update_pending";
+            return Outcome(UpdatePreflight.Deferred, UpdatePreflight.LegacyUpdatePending);
         if (previous is { Startup: true, Blocked: true })
         {
             diagnosticStage?.Invoke("recovery", previous.ReleaseId);
             await stopCandidate(token);
             RestorePrevious(previous);
-            return "rolled_back";
+            return Outcome(UpdatePreflight.RolledBack, UpdatePreflight.InterruptedUpdate,
+                $"stage={previous.Stage}");
         }
 
         using var download = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -82,16 +98,26 @@ internal sealed class StartupClientUpdate
         {
             manifest = await _source.LoadCurrentManifestAsync(download.Token);
             var changes = ServiceUpdatePlanner.FindChanges(_directory, manifest);
-            if (!changes.Any) return ServiceUpdateOutcomes.Current;
+            if (!changes.Any) return Outcome(UpdatePreflight.Current, UpdatePreflight.Current);
             var paths = _servicePaths ?? new ServiceUpdatePaths(ServiceUpdatePlanner.DefaultWorkerDirectory());
             var installedState = ServiceUpdateFiles.ReadInstalled(paths);
             ClientPackageCompatibility.EnsureCompatible(manifest, installedState);
             if (changes.RequiresServiceUpdate)
             {
-                if (ServiceUpdatePlanner.HasUnfinishedJournal(paths))
-                    return UpdatePreflight.Deferred;
+                try
+                {
+                    if (ServiceUpdatePlanner.HasUnfinishedJournal(paths, out var journalStage))
+                        return Outcome(UpdatePreflight.Deferred, UpdatePreflight.ServiceUpdatePending,
+                            $"stage={journalStage}");
+                }
+                catch (Exception error) when (!token.IsCancellationRequested &&
+                    ServiceUpdateFiles.IsExpectedError(error))
+                {
+                    return Outcome(UpdatePreflight.Unavailable, UpdatePreflight.ServiceUpdatePending,
+                        UpdateDetail.Error(error));
+                }
                 if (ensureWorkerReady is not null && !ensureWorkerReady())
-                    return ServiceUpdateOutcomes.Unavailable;
+                    return Outcome(UpdatePreflight.Unavailable, UpdatePreflight.ServiceUpdateUnavailable);
                 var installDirectory = ServiceUpdatePlanner.NormalizeDirectory(_directory);
                 var stagingDirectory = Path.Combine(installDirectory, ServiceUpdatePlanner.StagingDirectoryName);
                 var operationId = Guid.NewGuid();
@@ -120,7 +146,8 @@ internal sealed class StartupClientUpdate
             error is HttpRequestException or IOException or InvalidDataException or CryptographicException or JsonException
                 or OperationCanceledException or KeyNotFoundException or InvalidOperationException)
         {
-            return "unavailable";
+            return Outcome(UpdatePreflight.Unavailable, UpdatePreflight.ReleaseUnavailable,
+                UpdateDetail.FromException(error));
         }
 
         var operation = Guid.NewGuid();
@@ -147,7 +174,7 @@ internal sealed class StartupClientUpdate
             if (await startAndCheck(manifest, health.Token))
             {
                 _state.Write(journal with { Stage = "completed", Blocked = false });
-                return "updated";
+                return Outcome(UpdatePreflight.Updated, UpdatePreflight.ClientReady);
             }
         }
         catch (Exception error) when (!token.IsCancellationRequested &&
@@ -155,6 +182,7 @@ internal sealed class StartupClientUpdate
                 or Win32Exception or TimeoutException)
         {
             // Recover from the last durable stage below, including interrupted file replacement.
+            SetReason(UpdatePreflight.ReplaceFailed, UpdateDetail.FromException(error));
         }
 
         Report("rollback", manifest.ReleaseId, 0, 0, false);
@@ -194,6 +222,7 @@ internal sealed class StartupClientUpdate
                     if (error is not (IOException or InvalidDataException or TimeoutException or Win32Exception
                         or InvalidOperationException or OperationCanceledException))
                         throw;
+                    SetReason(UpdatePreflight.CloseFailed, UpdateDetail.FromException(error));
                     ready = false;
                 }
                 if (!ready) return "deferred";
@@ -215,6 +244,7 @@ internal sealed class StartupClientUpdate
             catch (Exception error) when (error is Win32Exception or InvalidOperationException or IOException
                 or UnauthorizedAccessException)
             {
+                SetReason(UpdatePreflight.ServiceUpdateUnavailable, UpdateDetail.FromException(error));
                 return ServiceUpdateOutcomes.Unavailable;
             }
             workerStarted = true;
@@ -232,6 +262,7 @@ internal sealed class StartupClientUpdate
         }
         catch (Exception error) when (!token.IsCancellationRequested && ServiceUpdateFiles.IsExpectedError(error))
         {
+            SetReason(UpdatePreflight.ServiceUpdateUnavailable, UpdateDetail.FromException(error));
             return ServiceUpdateOutcomes.Unavailable;
         }
         finally

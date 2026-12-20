@@ -96,13 +96,15 @@ export function ZoneWindowsRestrictions({ api, group, pcs, onSaved }: {
         <ul className="flex flex-col gap-1 text-sm">
           {zonePcs.map((pc) => {
             const applied = pc.windowsRestrictions?.appliedVersion;
+            const reason = pc.windowsRestrictions?.failedVersion === version
+              ? pc.windowsRestrictions.failedReason : null;
             const status = pc.windowsRestrictions?.failedVersion === version
-              ? "Ошибка"
+              ? `Ошибка${reason ? ` · ${reason}` : ""}`
               : applied === version ? "Применено" : "Ожидает применения";
             return (
               <li key={pc.id} className="flex flex-wrap justify-between gap-2">
                 <span>{pc.name}</span>
-                <span title={applied ?? undefined}>{status}{applied ? ` · ${applied.slice(0, 8)}` : ""}</span>
+                <span title={reason ?? applied ?? undefined}>{status}{applied ? ` · ${applied.slice(0, 8)}` : ""}</span>
               </li>
             );
           })}

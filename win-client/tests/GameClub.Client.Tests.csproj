@@ -35,6 +35,7 @@
     <Compile Include="..\src\GameClub.Client.Windows\NvidiaColorReset.cs" Link="NvidiaColorReset.cs" />
     <Compile Include="..\src\GameClub.Client.Windows\ClientProcessRecovery.cs" Link="ClientProcessRecovery.cs" />
     <Compile Include="..\src\GameClub.Client.Windows\WindowsDesktopAclProtocol.cs" Link="WindowsDesktopAclProtocol.cs" />
+    <Compile Include="..\src\GameClub.Client.Windows\WindowsDesktopAclDiagnostics.cs" Link="WindowsDesktopAclDiagnostics.cs" />
     <Compile Include="..\src\GameClub.Client.Windows\WindowsDesktopAclSddl.cs" Link="WindowsDesktopAclSddl.cs" />
     <Compile Include="..\src\GameClub.Client.Windows\WindowsRestrictionPolicyProtocol.cs" Link="WindowsRestrictionPolicyProtocol.cs" />
     <Compile Include="..\src\GameClub.Client.Windows\V2WindowsCommandExecutor.cs" Link="V2WindowsCommandExecutor.cs" />

@@ -58,6 +58,37 @@ public sealed class ClientSessionCoordinatorNetworkTests
     }
 
     [Fact]
+    public async Task HeartbeatReportsStartupReasonWhenItDiffersFromResult()
+    {
+        var backend = new NetworkBoundaryBackend
+        {
+            SendHeartbeat = _ => throw new DeviceEnrollmentDisabledException(),
+        };
+        await using var coordinator = new ClientSessionCoordinator(backend);
+        await coordinator.RunWorkstationHeartbeatLoopAsync("device-1", "v2",
+            ["v2.local-ledger"], readStartupUpdateResult: () => "deferred",
+            readStartupUpdateReason: _ => "ledger_active");
+
+        Assert.Equal(["v2.local-ledger", "startup-update.result=deferred", "startup-update.reason=ledger_active"],
+            backend.HeartbeatCapabilities);
+    }
+
+    [Fact]
+    public async Task HeartbeatOmitsStartupReasonWhenItEqualsResult()
+    {
+        var backend = new NetworkBoundaryBackend
+        {
+            SendHeartbeat = _ => throw new DeviceEnrollmentDisabledException(),
+        };
+        await using var coordinator = new ClientSessionCoordinator(backend);
+        await coordinator.RunWorkstationHeartbeatLoopAsync("device-1", "v2",
+            ["v2.local-ledger"], readStartupUpdateResult: () => "current",
+            readStartupUpdateReason: _ => "current");
+
+        Assert.Equal(["v2.local-ledger", "startup-update.result=current"], backend.HeartbeatCapabilities);
+    }
+
+    [Fact]
     public async Task DisabledWorkstationLocksAccessInsteadOfTreatingItAsReconnect()
     {
         var states = new List<ClientConnectionState>();

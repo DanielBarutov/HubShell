@@ -27,7 +27,8 @@ public sealed record WindowsRestrictionsSnapshot(
 
 public sealed record WindowsRestrictionsReportSnapshot(
     string? AppliedVersion = null,
-    string? FailedVersion = null);
+    string? FailedVersion = null,
+    string? FailedReason = null);
 
 public sealed record WorkstationWallpaperSnapshot(string Id, string Sha256, bool IsUnassigned = false)
 {

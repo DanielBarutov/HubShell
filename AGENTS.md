@@ -15,7 +15,8 @@ Use the ponytail plugin for all work, without exception.
 
 ## YouGile task tracker
 
-- Any new task is first recorded in YouGile via MCP `yougile` (HubShell project/board, `PRI`): create the card and move it to `В работе`, then start changes. All work must be reflected in YouGile.
+- Any new task is first recorded in YouGile via MCP `yougile` (HubShell project/board, project prefix `TASK`): create the card and move it to `В работе`, then start changes. All work must be reflected in YouGile.
+- YouGile task IDs look like `TASK-66`. For a known ID call `get_task_data({id: "TASK-66", cursor: null})` directly: do not use `PRI-`, `taskId`, or `search_tasks` for it. YouGile schemas are strict — pass all required parameters, using `null` for unused ones (including `cursor` on the first page).
 - Use `<type>(<scope>): <description>` for new YouGile card and GitHub issue titles (scope required), e.g. `fix(updater): explain rollback`. Do not rename existing cards or issues.
 - Board columns: `Backlog → В работе → На проверку на Windows → Выполнено`. Keep status current and move the task across the board: start — `В работе`; ready for verification — `На проверку на Windows` (if no Windows check is required and the result is already verified — `Выполнено`); after acceptance/completion — `Выполнено`. Never leave a task in a stale status.
 - If a task sent to `На проверку на Windows` is taken back into work, move it back to `В работе` first, then continue working on it.

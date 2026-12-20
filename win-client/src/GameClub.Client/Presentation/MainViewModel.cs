@@ -2392,7 +2392,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         Func<string?>? readStartupUpdateResult = null,
         Action<WorkstationWallpaperSnapshot?>? onWallpaperReceived = null,
         Func<WindowsRestrictionsReportSnapshot?>? readWindowsRestrictionsReport = null,
-        Action<WorkstationHeartbeatSnapshot>? onWindowsRestrictionsReceived = null) =>
+        Action<WorkstationHeartbeatSnapshot>? onWindowsRestrictionsReceived = null,
+        Func<string?, string?>? readStartupUpdateReason = null) =>
         string.IsNullOrWhiteSpace(DeviceId)
             ? Task.CompletedTask
             : _session.RunWorkstationHeartbeatLoopAsync(
@@ -2417,7 +2418,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
                 readStartupUpdateResult,
                 onWallpaperReceived,
                 readWindowsRestrictionsReport,
-                onWindowsRestrictionsReceived);
+                onWindowsRestrictionsReceived,
+                readStartupUpdateReason);
 
     public void ApplyHeartbeatConnectionState(ClientConnectionState state)
     {

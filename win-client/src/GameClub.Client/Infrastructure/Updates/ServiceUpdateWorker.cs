@@ -38,6 +38,7 @@ public sealed class ServiceUpdateWorker
         ServiceUpdateFiles.WriteJournal(_paths, journal);
         ServiceUpdateFiles.TryWriteProgress(request.InstallDirectory, operationId, request.ReleaseId,
             ServiceUpdateProgressStages.StopService, null, request.CloseClient);
+        WriteStageLog(journal, journal.Source, ServiceUpdateProgressStages.StopService, clock);
 
         journal = journal with { Stage = ServiceUpdateJournalStages.Backup };
         ServiceUpdateFiles.WriteJournal(_paths, journal);
@@ -48,7 +49,7 @@ public sealed class ServiceUpdateWorker
         catch (Exception error) when (ServiceUpdateFiles.IsExpectedError(error)
             && !cancellationToken.IsCancellationRequested)
         {
-            return PreStopFailure(journal, ServiceUpdateReasons.BackupFailed, clock);
+            return PreStopFailure(journal, ServiceUpdateReasons.BackupFailed, UpdateDetail.Error(error), clock);
         }
 
         journal = journal with { Stage = ServiceUpdateJournalStages.Stopping };
@@ -56,21 +57,24 @@ public sealed class ServiceUpdateWorker
         var stopFailure = await StopServiceAndWaitAsync(cancellationToken);
         if (stopFailure is not null)
         {
-            var stopped = journal with { Stage = ServiceUpdateJournalStages.RolledBack, Reason = stopFailure };
+            var stopped = journal with { Stage = ServiceUpdateJournalStages.RolledBack, Reason = stopFailure.Value.Reason };
             try { ServiceUpdateFiles.WriteJournal(_paths, stopped); }
             catch (Exception error) when (ServiceUpdateFiles.IsExpectedError(error)) { }
             ServiceUpdateFiles.CleanupBackup(_paths, journal);
-            ServiceUpdateFiles.TryWriteStartupResult(journal.InstallDirectory, ServiceUpdateOutcomes.Unavailable);
+            ServiceUpdateFiles.TryWriteStartupResult(journal.InstallDirectory, ServiceUpdateOutcomes.Unavailable,
+                stopFailure.Value.Reason, stopFailure.Value.Detail, journal.OperationId);
             ServiceUpdateFiles.TryWriteProgress(journal.InstallDirectory, journal.OperationId, journal.ReleaseId,
-                ServiceUpdateProgressStages.StopService, ServiceUpdateOutcomes.Unavailable, journal.CloseClient);
+                ServiceUpdateProgressStages.StopService, ServiceUpdateOutcomes.Unavailable, journal.CloseClient,
+                stopFailure.Value.Reason, stopFailure.Value.Detail);
             WriteResultLog(journal, journal.Source, ServiceUpdateProgressStages.StopService,
-                ServiceUpdateOutcomes.Unavailable, stopFailure, clock.ElapsedMilliseconds);
+                ServiceUpdateOutcomes.Unavailable, stopFailure.Value.Reason, stopFailure.Value.Detail,
+                clock.ElapsedMilliseconds);
             return ServiceUpdateOutcomes.Unavailable;
         }
 
         try
         {
-            journal = ReplaceComponents(journal);
+            journal = ReplaceComponents(journal, clock);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -78,24 +82,27 @@ public sealed class ServiceUpdateWorker
         }
         catch (Exception error) when (ServiceUpdateFiles.IsExpectedError(error))
         {
-            return await RollbackAsync(journal, ServiceUpdateReasons.ReplaceFailed, clock,
-                journal.Source, cancellationToken);
+            return await RollbackAsync(journal, ServiceUpdateReasons.ReplaceFailed, UpdateDetail.Error(error),
+                clock, journal.Source, cancellationToken);
         }
 
         ServiceUpdateFiles.TryWriteProgress(journal.InstallDirectory, journal.OperationId, journal.ReleaseId,
             ServiceUpdateProgressStages.StartService, null, journal.CloseClient);
+        WriteStageLog(journal, journal.Source, ServiceUpdateProgressStages.StartService, clock);
         try
         {
             var startFailure = await StartServiceAndWaitRunningAsync(cancellationToken);
             if (startFailure is not null)
-                return await RollbackAsync(journal, startFailure, clock, journal.Source, cancellationToken);
+                return await RollbackAsync(journal, startFailure.Value.Reason, startFailure.Value.Detail,
+                    clock, journal.Source, cancellationToken);
             journal = journal with { Stage = ServiceUpdateJournalStages.Verifying };
             ServiceUpdateFiles.WriteJournal(_paths, journal);
             ServiceUpdateFiles.TryWriteProgress(journal.InstallDirectory, journal.OperationId, journal.ReleaseId,
                 ServiceUpdateProgressStages.Launch, null, journal.CloseClient);
+            WriteStageLog(journal, journal.Source, ServiceUpdateProgressStages.Launch, clock);
             if (!await WaitForReadyAsync(journal, cancellationToken))
-                return await RollbackAsync(journal, ServiceUpdateReasons.ReadyTimeout, clock,
-                    journal.Source, cancellationToken);
+                return await RollbackAsync(journal, ServiceUpdateReasons.ReadyTimeout, UpdateDetail.Timeout,
+                    clock, journal.Source, cancellationToken);
             return await CompleteSuccessAsync(journal, clock, journal.Source);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -104,8 +111,8 @@ public sealed class ServiceUpdateWorker
         }
         catch (Exception error) when (ServiceUpdateFiles.IsExpectedError(error))
         {
-            return await RollbackAsync(journal, ServiceUpdateReasons.FinalizeFailed, clock,
-                journal.Source, cancellationToken);
+            return await RollbackAsync(journal, ServiceUpdateReasons.FinalizeFailed, UpdateDetail.Error(error),
+                clock, journal.Source, cancellationToken);
         }
     }
 
@@ -116,9 +123,10 @@ public sealed class ServiceUpdateWorker
         var journal = ServiceUpdateFiles.ReadJournal(_paths);
         if (journal.Stage is ServiceUpdateJournalStages.Completed or ServiceUpdateJournalStages.RolledBack)
             return ServiceUpdateOutcomes.Current;
+        WriteStageLog(journal, ServiceUpdateProtocol.SourceRecovery, "recovery", clock);
 
         if (!TargetsIntact(journal))
-            return await RollbackAsync(journal, ServiceUpdateReasons.TargetMismatch, clock,
+            return await RollbackAsync(journal, ServiceUpdateReasons.TargetMismatch, null, clock,
                 ServiceUpdateProtocol.SourceRecovery, cancellationToken);
 
         try
@@ -136,12 +144,12 @@ public sealed class ServiceUpdateWorker
             {
                 var startFailure = await StartServiceAndWaitRunningAsync(cancellationToken);
                 if (startFailure is not null)
-                    return await RollbackAsync(journal, startFailure, clock,
-                        ServiceUpdateProtocol.SourceRecovery, cancellationToken);
+                    return await RollbackAsync(journal, startFailure.Value.Reason, startFailure.Value.Detail,
+                        clock, ServiceUpdateProtocol.SourceRecovery, cancellationToken);
             }
             if (!await WaitForReadyAsync(journal, cancellationToken))
-                return await RollbackAsync(journal, ServiceUpdateReasons.ReadyTimeout, clock,
-                    ServiceUpdateProtocol.SourceRecovery, cancellationToken);
+                return await RollbackAsync(journal, ServiceUpdateReasons.ReadyTimeout, UpdateDetail.Timeout,
+                    clock, ServiceUpdateProtocol.SourceRecovery, cancellationToken);
             return await CompleteSuccessAsync(journal, clock, ServiceUpdateProtocol.SourceRecovery);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -150,8 +158,8 @@ public sealed class ServiceUpdateWorker
         }
         catch (Exception error) when (ServiceUpdateFiles.IsExpectedError(error))
         {
-            return await RollbackAsync(journal, ServiceUpdateReasons.FinalizeFailed, clock,
-                ServiceUpdateProtocol.SourceRecovery, cancellationToken);
+            return await RollbackAsync(journal, ServiceUpdateReasons.FinalizeFailed, UpdateDetail.Error(error),
+                clock, ServiceUpdateProtocol.SourceRecovery, cancellationToken);
         }
     }
 
@@ -200,10 +208,11 @@ public sealed class ServiceUpdateWorker
         return journal;
     }
 
-    private ServiceUpdateJournal ReplaceComponents(ServiceUpdateJournal journal)
+    private ServiceUpdateJournal ReplaceComponents(ServiceUpdateJournal journal, Stopwatch clock)
     {
         ServiceUpdateFiles.TryWriteProgress(journal.InstallDirectory, journal.OperationId, journal.ReleaseId,
             ServiceUpdateProgressStages.Install, null, journal.CloseClient);
+        WriteStageLog(journal, journal.Source, ServiceUpdateProgressStages.Install, clock);
         journal = journal with { Stage = ServiceUpdateJournalStages.Replacing, Reason = null };
         ServiceUpdateFiles.WriteJournal(_paths, journal);
         var components = journal.Components.ToArray();
@@ -224,7 +233,7 @@ public sealed class ServiceUpdateWorker
         return journal;
     }
 
-    private string PreStopFailure(ServiceUpdateJournal journal, string reason, Stopwatch clock)
+    private string PreStopFailure(ServiceUpdateJournal journal, string reason, string? detail, Stopwatch clock)
     {
         try
         {
@@ -235,33 +244,39 @@ public sealed class ServiceUpdateWorker
         {
         }
         ServiceUpdateFiles.CleanupBackup(_paths, journal);
-        ServiceUpdateFiles.TryWriteStartupResult(journal.InstallDirectory, ServiceUpdateOutcomes.Unavailable);
+        ServiceUpdateFiles.TryWriteStartupResult(journal.InstallDirectory, ServiceUpdateOutcomes.Unavailable,
+            reason, detail, journal.OperationId);
         ServiceUpdateFiles.TryWriteProgress(journal.InstallDirectory, journal.OperationId, journal.ReleaseId,
-            ServiceUpdateProgressStages.StopService, ServiceUpdateOutcomes.Unavailable, journal.CloseClient);
+            ServiceUpdateProgressStages.StopService, ServiceUpdateOutcomes.Unavailable, journal.CloseClient,
+            reason, detail);
         WriteResultLog(journal, journal.Source, ServiceUpdateProgressStages.StopService,
-            ServiceUpdateOutcomes.Unavailable, reason, clock.ElapsedMilliseconds);
+            ServiceUpdateOutcomes.Unavailable, reason, detail, clock.ElapsedMilliseconds);
         return ServiceUpdateOutcomes.Unavailable;
     }
 
     private async Task<string> CompleteSuccessAsync(ServiceUpdateJournal journal, Stopwatch clock, string sourceName)
     {
         ServiceUpdateFiles.WriteInstalled(_paths, ServiceUpdateFiles.BuildInstalledAfter(journal));
-        ServiceUpdateFiles.TryWriteStartupResult(journal.InstallDirectory, ServiceUpdateOutcomes.Updated);
+        ServiceUpdateFiles.TryWriteStartupResult(journal.InstallDirectory, ServiceUpdateOutcomes.Updated,
+            ServiceUpdateReasons.ServiceReady, null, journal.OperationId);
         ServiceUpdateFiles.TryWriteProgress(journal.InstallDirectory, journal.OperationId, journal.ReleaseId,
-            ServiceUpdateProgressStages.Completed, ServiceUpdateOutcomes.Updated, journal.CloseClient);
+            ServiceUpdateProgressStages.Completed, ServiceUpdateOutcomes.Updated, journal.CloseClient,
+            ServiceUpdateReasons.ServiceReady, null);
         journal = journal with { Stage = ServiceUpdateJournalStages.Completed, Reason = ServiceUpdateReasons.ServiceReady };
         ServiceUpdateFiles.WriteJournal(_paths, journal);
+        WriteStageLog(journal, sourceName, ServiceUpdateProgressStages.Completed, clock);
         WriteResultLog(journal, sourceName, ServiceUpdateJournalStages.Completed,
-            ServiceUpdateOutcomes.Updated, ServiceUpdateReasons.ServiceReady, clock.ElapsedMilliseconds);
+            ServiceUpdateOutcomes.Updated, ServiceUpdateReasons.ServiceReady, null, clock.ElapsedMilliseconds);
         ServiceUpdateFiles.CleanupAfterConfirmation(_paths, journal);
         return await Task.FromResult(ServiceUpdateOutcomes.Updated);
     }
 
-    private async Task<string> RollbackAsync(ServiceUpdateJournal journal, string reason, Stopwatch clock,
-        string sourceName, CancellationToken cancellationToken)
+    private async Task<string> RollbackAsync(ServiceUpdateJournal journal, string reason, string? detail,
+        Stopwatch clock, string sourceName, CancellationToken cancellationToken)
     {
         ServiceUpdateFiles.TryWriteProgress(journal.InstallDirectory, journal.OperationId, journal.ReleaseId,
             ServiceUpdateProgressStages.Rollback, null, journal.CloseClient);
+        WriteStageLog(journal, sourceName, "rollback", clock);
         try
         {
             journal = journal with { Stage = ServiceUpdateJournalStages.RollingBack, Reason = reason };
@@ -311,13 +326,16 @@ public sealed class ServiceUpdateWorker
             var startFailure = await StartServiceAndWaitRunningAsync(cancellationToken);
             if (startFailure is not null)
                 throw new InvalidDataException("Restored service could not be started");
-            ServiceUpdateFiles.TryWriteStartupResult(journal.InstallDirectory, ServiceUpdateOutcomes.RolledBack);
+            ServiceUpdateFiles.TryWriteStartupResult(journal.InstallDirectory, ServiceUpdateOutcomes.RolledBack,
+                reason, detail, journal.OperationId);
             ServiceUpdateFiles.TryWriteProgress(journal.InstallDirectory, journal.OperationId, journal.ReleaseId,
-                ServiceUpdateProgressStages.RolledBack, ServiceUpdateOutcomes.RolledBack, journal.CloseClient);
+                ServiceUpdateProgressStages.RolledBack, ServiceUpdateOutcomes.RolledBack, journal.CloseClient,
+                reason, detail);
             journal = journal with { Stage = ServiceUpdateJournalStages.RolledBack, Reason = reason };
             ServiceUpdateFiles.WriteJournal(_paths, journal);
+            WriteStageLog(journal, sourceName, ServiceUpdateProgressStages.RolledBack, clock);
             WriteResultLog(journal, sourceName, ServiceUpdateJournalStages.RolledBack,
-                ServiceUpdateOutcomes.RolledBack, reason, clock.ElapsedMilliseconds);
+                ServiceUpdateOutcomes.RolledBack, reason, detail, clock.ElapsedMilliseconds);
             ServiceUpdateFiles.CleanupBackup(_paths, journal);
             return ServiceUpdateOutcomes.RolledBack;
         }
@@ -327,11 +345,13 @@ public sealed class ServiceUpdateWorker
         }
         catch (Exception error) when (ServiceUpdateFiles.IsExpectedError(error) || error is OperationCanceledException)
         {
+            var failureDetail = UpdateDetail.Error(error);
             try
             {
                 ServiceUpdateFiles.TryWriteProgress(journal.InstallDirectory, journal.OperationId,
                     journal.ReleaseId, ServiceUpdateProgressStages.Rollback,
-                    ServiceUpdateOutcomes.Failed, journal.CloseClient);
+                    ServiceUpdateOutcomes.Failed, journal.CloseClient,
+                    ServiceUpdateReasons.RollbackFailed, failureDetail);
                 ServiceUpdateFiles.WriteJournal(_paths,
                     journal with { Stage = ServiceUpdateJournalStages.Failed,
                         Reason = ServiceUpdateReasons.RollbackFailed });
@@ -339,8 +359,10 @@ public sealed class ServiceUpdateWorker
             catch (Exception writeError) when (ServiceUpdateFiles.IsExpectedError(writeError))
             {
             }
+            WriteStageLog(journal, sourceName, "failed", clock);
             WriteResultLog(journal, sourceName, ServiceUpdateJournalStages.Failed,
-                ServiceUpdateOutcomes.Failed, ServiceUpdateReasons.RollbackFailed, clock.ElapsedMilliseconds);
+                ServiceUpdateOutcomes.Failed, ServiceUpdateReasons.RollbackFailed, failureDetail,
+                clock.ElapsedMilliseconds);
             return ServiceUpdateOutcomes.Failed;
         }
     }
@@ -370,7 +392,9 @@ public sealed class ServiceUpdateWorker
         }
     }
 
-    private async Task<string?> StopServiceAndWaitAsync(CancellationToken cancellationToken)
+    private readonly record struct ServiceFailure(string Reason, string? Detail);
+
+    private async Task<ServiceFailure?> StopServiceAndWaitAsync(CancellationToken cancellationToken)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(ServiceTimeout);
@@ -392,15 +416,15 @@ public sealed class ServiceUpdateWorker
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return ServiceUpdateReasons.StopTimeout;
+            return new(ServiceUpdateReasons.StopTimeout, UpdateDetail.Timeout);
         }
         catch (Exception error) when (IsServiceError(error))
         {
-            return ServiceUpdateReasons.StopFailed;
+            return new(ServiceUpdateReasons.StopFailed, UpdateDetail.FromException(error));
         }
     }
 
-    private async Task<string?> StartServiceAndWaitRunningAsync(CancellationToken cancellationToken)
+    private async Task<ServiceFailure?> StartServiceAndWaitRunningAsync(CancellationToken cancellationToken)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(ServiceTimeout);
@@ -422,11 +446,11 @@ public sealed class ServiceUpdateWorker
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return ServiceUpdateReasons.StartTimeout;
+            return new(ServiceUpdateReasons.StartTimeout, UpdateDetail.Timeout);
         }
         catch (Exception error) when (IsServiceError(error))
         {
-            return ServiceUpdateReasons.StartFailed;
+            return new(ServiceUpdateReasons.StartFailed, UpdateDetail.FromException(error));
         }
     }
 
@@ -496,11 +520,22 @@ public sealed class ServiceUpdateWorker
         error is Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException
             or TimeoutException;
 
-    private void WriteResultLog(ServiceUpdateJournal journal, string sourceName, string stage,
-        string result, string reason, long elapsedMs)
+    private void WriteStageLog(ServiceUpdateJournal journal, string sourceName, string stage, Stopwatch clock)
     {
-        var line = FormattableString.Invariant(
-            $"update_result attempt_id={journal.OperationId:N} watchdog={ServiceUpdateLog.SafeRelease(journal.OldWatchdogReleaseId)} target={ServiceUpdateLog.SafeRelease(journal.ReleaseId)} source={sourceName} stage={stage} result={result} reason={reason} elapsed_ms={elapsedMs}");
+        var line = ServiceUpdateLog.FormatStage(journal.OperationId, journal.OldWatchdogReleaseId, null,
+            journal.ReleaseId, sourceName, stage, clock.ElapsedMilliseconds);
+        try { _log?.Invoke(line); }
+        catch
+        {
+            // Event Log failures must not change the update outcome.
+        }
+    }
+
+    private void WriteResultLog(ServiceUpdateJournal journal, string sourceName, string stage,
+        string result, string reason, string? detail, long elapsedMs)
+    {
+        var line = ServiceUpdateLog.FormatResult(journal.OperationId, journal.OldWatchdogReleaseId, null,
+            journal.ReleaseId, sourceName, stage, result, reason, detail, elapsedMs);
         try { _log?.Invoke(line); }
         catch
         {

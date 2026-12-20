@@ -1,5 +1,19 @@
 # Текущее состояние плана 50
 
+### 2026-12-20 — TASK-50: точные причины deferred и логирование обновления
+
+Реализованы точные `reason`/`detail` во всех путях обновления (включая
+`preflight_failed` вместо слепого `reason=deferred`), проброс через exit code,
+preflight JSON, IPC, локальные detail-файлы, heartbeat reason и логи;
+lifecycle `update_stage` + один `update_result` на попытку с `old=`/detail для
+Watchdog/Worker/Updater; UI-подсказки с кодом/действием; обновлены контракты,
+runbook, 8 конфигов Alloy и `check_pipeline.py`. Linux: 462/462 .NET-теста,
+четыре Windows-сборки Release x64 без предупреждений, targeted Vitest 32/32,
+typecheck/build, `py_compile`, `git diff --check`. Не проверены: реальный
+`alloy`/Loki (бинарник отсутствует), браузер, native Windows DPAPI/ACL/SCM/
+named pipe/Event Log и PC9/VIP3 (нужны локальные логи/доступ к ПК; ledger не
+удалялся). Карточка остаётся на проверке на Windows.
+
 ### 2026-12-19 — выпуск после обновления диагностики
 
 В [CI для `a63b115`](https://github.com/DanielBarutov/HubShell/actions/runs/50459449184)

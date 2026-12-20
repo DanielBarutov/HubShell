@@ -199,6 +199,7 @@ public sealed partial class V2GrpcBackendClient :
             {
                 AppliedVersion = windowsRestrictionsReport.AppliedVersion ?? "",
                 FailedVersion = windowsRestrictionsReport.FailedVersion ?? "",
+                FailedReason = windowsRestrictionsReport.FailedReason ?? "",
             };
         }
         DevicesV2.DeviceHeartbeatResponse response;

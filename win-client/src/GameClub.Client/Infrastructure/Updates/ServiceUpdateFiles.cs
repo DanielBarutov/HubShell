@@ -517,12 +517,12 @@ internal static class ServiceUpdateFiles
         }
     }
 
-    internal static void TryWriteStartupResult(string installDirectory, string value)
+    internal static void TryWriteStartupResult(string installDirectory, string value,
+        string? reason = null, string? detail = null, Guid? attemptId = null)
     {
         try
         {
-            var path = Path.Combine(installDirectory, UpdateIpcProtocol.StartupResultFile);
-            ServiceUpdateValidation.WriteAtomic(path, Encoding.UTF8.GetBytes(value), 32);
+            UpdateIpcProtocol.WriteStartupOutcome(installDirectory, value, reason, detail, attemptId);
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
         {
@@ -530,12 +530,12 @@ internal static class ServiceUpdateFiles
     }
 
     internal static void TryWriteProgress(string installDirectory, Guid operationId, string releaseId,
-        string stage, string? result, bool closeClient)
+        string stage, string? result, bool closeClient, string? reason = null, string? detail = null)
     {
         try
         {
             new UpdateProgress(operationId, stage, releaseId, Result: result, CloseClient: closeClient,
-                ServiceUpdate: true).Write(installDirectory);
+                ServiceUpdate: true, Reason: reason, Detail: detail).Write(installDirectory);
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
         {

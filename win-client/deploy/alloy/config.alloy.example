@@ -1,0 +1,10 @@
+import.http "hubshell" {
+  url            = "http://192.168.0.21:8443/alloy/hubshell.alloy"
+  poll_frequency = "5m"
+}
+
+hubshell.hubshell "default" {
+  host             = sys.env("COMPUTERNAME")
+  client_log_path  = sys.env("HUBSHELL_ALLOY_CLIENT_LOG_PATH")
+  startup_log_path = sys.env("HUBSHELL_ALLOY_STARTUP_LOG_PATH")
+}

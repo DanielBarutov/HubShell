@@ -2,7 +2,6 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
-using System.Text.RegularExpressions;
 using GameClub.Client.Infrastructure.Updates;
 using GameClub.Client.Windows;
 
@@ -19,10 +18,21 @@ internal static class WindowsStartupUpdate
             var request = await pipe.RequestAsync(checked((int)session),
                 new("manual-request", Guid.Empty, Guid.Empty), token);
             if (!request.Ready) return;
+            string? reportedResult = null;
+            string? reportedReason = null;
+            string? reportedDetail = null;
             var result = await StartupClientUpdate.RunWithStartupRetriesAsync(
-                attemptToken => RunAsync(origin, key, session, attemptToken, manual: true, oldRelease: request.ReleaseId),
+                attemptToken => RunAsync(origin, key, session, attemptToken, manual: true,
+                    oldRelease: request.ReleaseId, onOutcome: (outcome, reason, detail) =>
+                    {
+                        reportedResult = outcome;
+                        reportedReason = reason;
+                        reportedDetail = detail;
+                    }),
                 Task.Delay, token, manual: true);
-            await pipe.RequestAsync(checked((int)session), new("manual-result", Guid.Empty, Guid.Empty, result), token);
+            await pipe.RequestAsync(checked((int)session),
+                new("manual-result", Guid.Empty, Guid.Empty, reportedResult ?? result, reportedReason, reportedDetail),
+                token);
         }
         catch (Exception error) when (error is IOException or TimeoutException or Win32Exception or InvalidOperationException
             || error is OperationCanceledException && !token.IsCancellationRequested)
@@ -32,7 +42,7 @@ internal static class WindowsStartupUpdate
     }
 
     internal static async Task<string> RunAsync(Uri origin, string key, uint session, CancellationToken token,
-        bool manual = false, string? oldRelease = null)
+        bool manual = false, string? oldRelease = null, Action<string, string?, string?>? onOutcome = null)
     {
         using var handler = new HttpClientHandler { AllowAutoRedirect = false };
         using var http = new HttpClient(handler);
@@ -42,26 +52,63 @@ internal static class WindowsStartupUpdate
         var pipe = new WindowsUpdateGuiClient(directory);
         var operation = Guid.NewGuid();
         var clock = Stopwatch.StartNew();
+        var watchdog = UpdateIpcProtocol.ReleaseId(typeof(WindowsStartupUpdate).Assembly);
         var release = "unknown";
         var stage = "discover";
-        var reason = "release_unavailable";
+        var reason = UpdatePreflight.ReleaseUnavailable;
+        string? detail = null;
         var sourceName = manual ? "manual" : "startup";
         var rollback = false;
-        var result = "failed";
-        var exitCode = "";
+        var result = UpdatePreflight.Failed;
+        int? exitCode = null;
         var report = true;
+        var useWatchdogOutcomeReason = false;
+        var lastLoggedStage = "";
+        void LogStage(string nextStage)
+        {
+            if (lastLoggedStage == nextStage) return;
+            lastLoggedStage = nextStage;
+            WriteDiagnostic(ServiceUpdateLog.FormatStage(operation, watchdog, oldRelease, release,
+                sourceName, nextStage, clock.ElapsedMilliseconds));
+        }
+        void SetStage(string next, string? target = null)
+        {
+            if (target is not null) release = target;
+            stage = next;
+            if (next == "recovery") sourceName = "recovery";
+            LogStage(next);
+        }
         void SetDiagnosticStage(string next, string target)
         {
             release = target;
             stage = next;
-            if (next == "recovery") sourceName = "recovery";
-            reason = next switch
+            if (next == "recovery")
             {
-                "preflight" => "deferred",
-                "replace" => "replace_failed",
-                "recovery" => "interrupted_update",
-                _ => "release_unavailable",
-            };
+                sourceName = "recovery";
+                reason = UpdatePreflight.InterruptedUpdate;
+                detail = null;
+            }
+            else if (next is "download" or "verify")
+            {
+                if (!useWatchdogOutcomeReason)
+                {
+                    reason = UpdatePreflight.ReleaseUnavailable;
+                    detail = null;
+                }
+            }
+            else if (next == "preflight")
+            {
+                useWatchdogOutcomeReason = false;
+                reason = UpdatePreflight.GuiNotReady;
+                detail = null;
+            }
+            else if (next == "replace")
+            {
+                useWatchdogOutcomeReason = false;
+                reason = UpdatePreflight.ReplaceFailed;
+                detail = null;
+            }
+            LogStage(next);
         }
         UpdateProgress? lastProgress = null;
         var progressAttempted = false;
@@ -84,24 +131,55 @@ internal static class WindowsStartupUpdate
             }
         }
         Process? candidate = null;
-        string? refusal = null;
         try
         {
             var outcome = await updater.RunAsync(async cancellation =>
             {
                 if (manual)
                 {
-                    reason = "pipe_unavailable";
-                    var status = await pipe.RequestAsync(checked((int)session),
-                        new("manual-ready", Guid.Empty, Guid.Empty), cancellation);
-                    if (status.Ready && !status.ActiveSession && status.PendingFacts == 0) return true;
-                    refusal = UpdatePreflight.RefusalFromGui(status.ErrorCode);
-                    reason = refusal;
-                    return false;
+                    useWatchdogOutcomeReason = true;
+                    reason = UpdatePreflight.PipeUnavailable;
+                    detail = null;
+                    try
+                    {
+                        var status = await pipe.RequestAsync(checked((int)session),
+                            new("manual-ready", Guid.Empty, Guid.Empty), cancellation);
+                        if (status.Ready && !status.ActiveSession && status.PendingFacts == 0)
+                        {
+                            useWatchdogOutcomeReason = false;
+                            return true;
+                        }
+                        reason = UpdatePreflight.RefusalFromGui(status.ErrorCode);
+                        detail = UpdatePreflight.NormalizeDetail(status.ErrorDetail);
+                        return false;
+                    }
+                    catch (Exception error) when (error is IOException or TimeoutException or Win32Exception
+                        or InvalidOperationException || error is OperationCanceledException && !cancellation.IsCancellationRequested)
+                    {
+                        reason = UpdatePreflight.PipeUnavailable;
+                        detail = UpdateDetail.FromException(error);
+                        return false;
+                    }
                 }
                 try
                 {
-                    using var probe = ClientWatchdogService.StartUpdateProcess(session, "--update-preflight");
+                    var probeId = Guid.NewGuid();
+                    try
+                    {
+                        var preflightPath = Path.Combine(directory, UpdateIpcProtocol.PreflightFile);
+                        if (File.Exists(preflightPath))
+                        {
+                            if ((File.GetAttributes(preflightPath) & FileAttributes.ReparsePoint) != 0)
+                                throw new InvalidDataException("Preflight result cannot be a link");
+                            File.Delete(preflightPath);
+                        }
+                    }
+                    catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
+                    {
+                        Trace.TraceWarning("Could not clear the old update preflight result: {0}", error.GetType().Name);
+                    }
+                    using var probe = ClientWatchdogService.StartUpdateProcess(session,
+                        $"--update-preflight {probeId:N}");
                     using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
                     deadline.CancelAfter(TimeSpan.FromSeconds(20));
                     try
@@ -114,25 +192,51 @@ internal static class WindowsStartupUpdate
                         catch (Exception error) when (error is InvalidOperationException or Win32Exception)
                         { Trace.TraceWarning("Could not stop the update probe: {0}", error.GetType().Name); }
                         cancellation.ThrowIfCancellationRequested();
-                        reason = "probe_timeout";
+                        useWatchdogOutcomeReason = true;
+                        reason = UpdatePreflight.ProbeTimeout;
+                        detail = null;
                         return false;
                     }
-                    refusal = UpdatePreflight.FromExitCode(probe.ExitCode);
-                    reason = refusal ?? "deferred";
-                    return refusal is null;
+                    var reply = UpdateIpcProtocol.ReadPreflight(directory, probeId);
+                    string? refusal;
+                    string? refusalDetail;
+                    if (reply is not null && UpdatePreflight.ToExitCode(reply.Reason) == probe.ExitCode)
+                    {
+                        refusal = reply.Reason;
+                        refusalDetail = reply.Detail;
+                    }
+                    else
+                    {
+                        refusal = UpdatePreflight.FromExitCode(probe.ExitCode);
+                        refusalDetail = UpdatePreflight.ExitCodeDetail(probe.ExitCode);
+                    }
+                    if (refusal is null)
+                    {
+                        useWatchdogOutcomeReason = false;
+                        return true;
+                    }
+                    useWatchdogOutcomeReason = true;
+                    reason = refusal;
+                    detail = UpdatePreflight.NormalizeDetail(refusalDetail);
+                    return false;
                 }
                 catch (Exception error) when (error is Win32Exception or ArgumentException or InvalidOperationException)
                 {
-                    reason = "process_start_failed";
+                    useWatchdogOutcomeReason = true;
+                    reason = UpdatePreflight.ProcessStartFailed;
+                    detail = UpdateDetail.FromException(error);
                     return false;
                 }
             }, async (manifest, cancellation) =>
             {
-                stage = "launch";
-                reason = "process_start_failed";
+                useWatchdogOutcomeReason = true;
+                SetStage("launch", manifest.ReleaseId);
+                reason = UpdatePreflight.ProcessStartFailed;
+                detail = null;
                 candidate = ClientWatchdogService.StartUpdateProcess(session);
-                stage = "readiness";
-                reason = "pipe_unavailable";
+                SetStage("readiness", manifest.ReleaseId);
+                reason = UpdatePreflight.PipeUnavailable;
+                detail = null;
                 var state = new ClientUpdateStateStore(directory).Read()!;
                 try
                 {
@@ -144,10 +248,20 @@ internal static class WindowsStartupUpdate
                                 new("status", state.DeploymentId, state.RoundId), cancellation);
                             if (status.Ready && status.Blocked && status.ReleaseId == manifest.ReleaseId)
                             {
-                                reason = "confirmation_failed";
+                                useWatchdogOutcomeReason = false;
                                 return true;
                             }
-                            reason = status.ReleaseId != manifest.ReleaseId ? "version_mismatch" : "gui_not_ready";
+                            if (status.ReleaseId != manifest.ReleaseId)
+                            {
+                                reason = UpdatePreflight.VersionMismatch;
+                                detail = UpdateDetail.GuiNotReady(status.ActiveSession, status.PendingFacts, null);
+                            }
+                            else
+                            {
+                                reason = UpdatePreflight.GuiNotReady;
+                                detail = UpdatePreflight.NormalizeDetail(status.ErrorDetail)
+                                    ?? UpdateDetail.GuiNotReady(status.ActiveSession, status.PendingFacts, null);
+                            }
                         }
                         catch (Exception error) when (error is IOException or TimeoutException or Win32Exception
                             or InvalidOperationException || error is OperationCanceledException && !cancellation.IsCancellationRequested)
@@ -159,11 +273,17 @@ internal static class WindowsStartupUpdate
                 }
                 catch (OperationCanceledException) when (!token.IsCancellationRequested && cancellation.IsCancellationRequested)
                 {
-                    stage = "readiness_timeout";
+                    SetStage("readiness_timeout", manifest.ReleaseId);
+                    useWatchdogOutcomeReason = true;
+                    if (reason is UpdatePreflight.PipeUnavailable or UpdatePreflight.ProcessStartFailed)
+                        reason = UpdatePreflight.GuiNotReady;
+                    detail ??= UpdateDetail.GuiNotReady(false, 0, null);
                     throw;
                 }
-                reason = "gui_exited";
-                exitCode = FormattableString.Invariant($" exit_code={candidate.ExitCode}");
+                reason = UpdatePreflight.GuiExited;
+                detail = null;
+                exitCode = candidate.ExitCode;
+                useWatchdogOutcomeReason = true;
                 return false;
             }, async cancellation =>
             {
@@ -172,28 +292,52 @@ internal static class WindowsStartupUpdate
                 await candidate.WaitForExitAsync(cancellation);
             }, token, manual ? async (journal, cancellation) =>
             {
-                stage = "preflight";
-                reason = "pipe_unavailable";
+                useWatchdogOutcomeReason = true;
+                SetStage("close");
+                reason = UpdatePreflight.PipeUnavailable;
+                detail = null;
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
                 deadline.CancelAfter(TimeSpan.FromSeconds(15));
-                var request = new UpdateIpcRequest("close", journal.DeploymentId, journal.RoundId);
-                var status = await pipe.RequestAsync(checked((int)session), request, deadline.Token);
-                if (!status.Closing || !status.Ready)
+                try
                 {
-                    refusal = UpdatePreflight.RefusalFromGui(status.ErrorCode);
-                    reason = refusal;
-                    return false;
-                }
-                reason = "close_failed";
-                foreach (var process in Process.GetProcessesByName("HubShell"))
-                {
-                    using (process)
+                    var request = new UpdateIpcRequest("close", journal.DeploymentId, journal.RoundId);
+                    var status = await pipe.RequestAsync(checked((int)session), request, deadline.Token);
+                    if (!status.Closing || !status.Ready)
                     {
-                        if (process.SessionId == session && string.Equals(process.MainModule?.FileName,
-                            Path.Combine(directory, "HubShell.exe"), StringComparison.OrdinalIgnoreCase))
-                            await process.WaitForExitAsync(deadline.Token);
+                        reason = UpdatePreflight.RefusalFromGui(status.ErrorCode);
+                        detail = UpdatePreflight.NormalizeDetail(status.ErrorDetail);
+                        return false;
                     }
                 }
+                catch (Exception error) when (error is IOException or TimeoutException or Win32Exception
+                    or InvalidOperationException || error is OperationCanceledException && !cancellation.IsCancellationRequested)
+                {
+                    reason = UpdatePreflight.CloseFailed;
+                    detail = UpdateDetail.FromException(error);
+                    return false;
+                }
+                reason = UpdatePreflight.CloseFailed;
+                detail = null;
+                try
+                {
+                    foreach (var process in Process.GetProcessesByName("HubShell"))
+                    {
+                        using (process)
+                        {
+                            if (process.SessionId == session && string.Equals(process.MainModule?.FileName,
+                                Path.Combine(directory, "HubShell.exe"), StringComparison.OrdinalIgnoreCase))
+                                await process.WaitForExitAsync(deadline.Token);
+                        }
+                    }
+                }
+                catch (Exception error) when (error is IOException or TimeoutException or Win32Exception
+                    or InvalidOperationException || error is OperationCanceledException && !cancellation.IsCancellationRequested)
+                {
+                    reason = UpdatePreflight.CloseFailed;
+                    detail = UpdateDetail.FromException(error);
+                    return false;
+                }
+                useWatchdogOutcomeReason = false;
                 return true;
             } : null, serviceProgress: (progressStage, target, bytes, total, serviceUpdate) =>
             {
@@ -202,11 +346,21 @@ internal static class WindowsStartupUpdate
                     case "download":
                         SetDiagnosticStage("download", target);
                         break;
+                    case "verify":
+                        SetDiagnosticStage("verify", target);
+                        break;
+                    case "close":
+                        SetStage("close", target);
+                        break;
                     case "install":
                         SetDiagnosticStage("replace", target);
                         break;
+                    case "launch":
+                        SetStage("launch", target);
+                        break;
                     case "rollback":
                         rollback = true;
+                        SetStage("rollback", target);
                         break;
                 }
                 lastProgress = new UpdateProgress(operation, progressStage, target, bytes, total,
@@ -220,51 +374,80 @@ internal static class WindowsStartupUpdate
             operationCallback: id => operation = id);
             result = outcome;
             var workerOwned = updater.WorkerOwnedResult;
-            report = !workerOwned && (outcome is "deferred" or "unavailable" or "updated"
-                || outcome == "rolled_back" && (rollback || stage == "recovery"));
-            if (!workerOwned && outcome == "updated")
+            report = !workerOwned;
+            if (workerOwned)
             {
-                stage = "completed";
-                reason = "client_ready";
+                reason = UpdatePreflight.ServiceUpdateUnavailable;
+                detail = null;
             }
-            var reportedOutcome = outcome;
-            if (outcome == UpdatePreflight.Deferred)
-                outcome = refusal ?? outcome;
-            if (!workerOwned && lastProgress is not null)
-                SaveProgress(lastProgress with { Result = outcome });
-            if (!workerOwned)
+            else
             {
-                var resultPath = Path.Combine(directory, UpdateIpcProtocol.StartupResultFile);
+                if (!useWatchdogOutcomeReason && updater.LastReason is not null)
+                {
+                    reason = updater.LastReason;
+                    detail = updater.LastDetail;
+                }
+                if (outcome == UpdatePreflight.Current)
+                {
+                    stage = "completed";
+                    reason = UpdatePreflight.Current;
+                    detail = null;
+                }
+                else if (outcome == UpdatePreflight.Updated)
+                {
+                    stage = "completed";
+                    reason = UpdatePreflight.ClientReady;
+                    detail = null;
+                }
+                else if (outcome == UpdatePreflight.RolledBack && stage != "recovery")
+                {
+                    stage = "rolled_back";
+                }
+                if (!UpdatePreflight.IsKnownReason(reason))
+                    reason = outcome switch
+                    {
+                        UpdatePreflight.Current => UpdatePreflight.Current,
+                        UpdatePreflight.Updated => UpdatePreflight.ClientReady,
+                        UpdatePreflight.RolledBack => UpdatePreflight.ReplaceFailed,
+                        UpdatePreflight.Deferred => UpdatePreflight.GuiNotReady,
+                        _ => UpdatePreflight.ReleaseUnavailable,
+                    };
+                detail = UpdatePreflight.NormalizeDetail(detail);
+                if (lastProgress is not null)
+                    SaveProgress(lastProgress with { Result = outcome, Reason = reason, Detail = detail });
                 try
                 {
-                    var temporary = resultPath + ".new";
-                    if (File.Exists(temporary) && (File.GetAttributes(temporary) & FileAttributes.ReparsePoint) != 0)
-                        throw new InvalidDataException("Update result cannot be written through a link");
-                    // Heartbeat still reports the existing coarse result; IPC and the local window carry the reason.
-                    File.WriteAllText(temporary, reportedOutcome);
-                    File.Move(temporary, resultPath, overwrite: true);
+                    UpdateIpcProtocol.WriteStartupOutcome(directory, outcome, reason, detail, operation);
                 }
                 catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
                 {
                     Trace.TraceWarning("Could not save update result: {0}", error.GetType().Name);
                 }
             }
-            return outcome;
+            onOutcome?.Invoke(outcome, workerOwned ? null : reason, workerOwned ? null : detail);
+            return outcome == UpdatePreflight.Deferred ? reason : outcome;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
             report = false;
             throw;
         }
-        catch
+        catch (Exception error)
         {
+            report = !updater.WorkerOwnedResult;
             if (rollback || stage == "recovery")
             {
                 stage = "recovery";
-                reason = "restore_failed";
+                reason = UpdatePreflight.RestoreFailed;
             }
+            else
+            {
+                stage = "failed";
+            }
+            detail = UpdateDetail.Error(error);
+            result = UpdatePreflight.Failed;
             if (!updater.WorkerOwnedResult && lastProgress is not null)
-                SaveProgress(lastProgress with { Result = "failed" });
+                SaveProgress(lastProgress with { Result = result, Reason = reason, Detail = detail });
             throw;
         }
         finally
@@ -272,18 +455,12 @@ internal static class WindowsStartupUpdate
             candidate?.Dispose();
             if (report)
             {
-                var elapsed = clock.ElapsedMilliseconds;
-                var watchdog = UpdateIpcProtocol.ReleaseId(typeof(WindowsStartupUpdate).Assembly);
-                WriteDiagnostic(FormattableString.Invariant(
-                    $"update_result attempt_id={operation:N} watchdog={SafeRelease(watchdog)} old={SafeRelease(oldRelease)} target={SafeRelease(release)} source={sourceName} stage={stage} result={result} reason={reason} elapsed_ms={elapsed}{exitCode}"));
+                if (lastLoggedStage != stage) LogStage(stage);
+                WriteDiagnostic(ServiceUpdateLog.FormatResult(operation, watchdog, oldRelease, release,
+                    sourceName, stage, result, reason, detail, clock.ElapsedMilliseconds, exitCode));
             }
         }
     }
-
-    // shortcut: known release naming only; extend with the Alloy allowlist if the release workflow adds formats.
-    private static string SafeRelease(string? release) =>
-        Regex.IsMatch(release ?? "", @"\A(?:commit-[0-9a-f]{7,40}|v?[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}(?:-(?:alpha|beta|rc)\.?[0-9]{0,6})?|development)\z")
-            ? release! : "unknown";
 
     private static void WriteDiagnostic(string line)
     {

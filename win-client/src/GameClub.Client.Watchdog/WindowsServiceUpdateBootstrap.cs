@@ -67,12 +67,12 @@ internal static class WindowsServiceUpdateBootstrap
                     DateTimeOffset.UtcNow, out var failure))
                 return;
             if (failure is not null)
-                Log($"Update ack: result=failed reason={failure}");
+                Log("ack", "failed", failure);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException
             or InvalidDataException or SecurityException or ArgumentException)
         {
-            Log($"Update ack: result=failed reason={Reason(error)}");
+            Log("ack", "failed", Reason(error), error);
         }
     }
 
@@ -88,7 +88,7 @@ internal static class WindowsServiceUpdateBootstrap
                 .GetManifestResourceStream(ServiceUpdateBootstrap.WorkerResourceName);
             if (resource is null)
             {
-                Log("Update bootstrap: worker=failed reason=resource_missing");
+                Log("worker", "failed", "resource_missing");
                 return;
             }
             var workerOk = false;
@@ -97,19 +97,19 @@ internal static class WindowsServiceUpdateBootstrap
                 if (ServiceUpdateBootstrap.EnsureEmbeddedWorker(resource, paths.WorkerExecutablePath, SecureFile))
                     workerOk = true;
                 else
-                    Log("Update bootstrap: worker=failed reason=resource_missing");
+                    Log("worker", "failed", "resource_missing");
             }
             catch (Exception error) when (ServiceUpdateFiles.IsExpectedError(error) || error is SecurityException)
             {
                 if (ExistingWorkerUsable(paths.WorkerExecutablePath))
                 {
                     workerOk = true;
-                    Log($"Update bootstrap: worker=failed reason={Reason(error)} fallback=existing");
+                    Log("worker", "fallback_existing", Reason(error), error);
                     ScheduleWorkerRetry(paths);
                 }
                 else
                 {
-                    Log($"Update bootstrap: worker=failed reason={Reason(error)}");
+                    Log("worker", "failed", Reason(error), error);
                 }
             }
             if (!workerOk) return;
@@ -122,16 +122,17 @@ internal static class WindowsServiceUpdateBootstrap
             catch (Exception error) when (error is Win32Exception or InvalidOperationException or IOException
                 or TimeoutException or UnauthorizedAccessException or SecurityException)
             {
-                Log($"Update bootstrap: task=failed reason={Reason(error)}");
+                Log("task", "failed", Reason(error), error);
             }
             _ready = taskOk;
-            Log($"Update bootstrap: worker=ok task={(taskOk ? "ok" : "failed")}");
+            Log("prepare", taskOk ? "ready" : "failed",
+                taskOk ? "worker_and_task_ready" : "worker_ready_task_failed");
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException
             or SecurityException or InvalidOperationException or ArgumentException)
         {
             _ready = false;
-            Log($"Update bootstrap: failed reason={Reason(error)}");
+            Log("prepare", "failed", Reason(error), error);
         }
     }
 
@@ -151,7 +152,7 @@ internal static class WindowsServiceUpdateBootstrap
                         if (resource is null) return;
                         ServiceUpdateBootstrap.EnsureEmbeddedWorker(resource, paths.WorkerExecutablePath, SecureFile);
                     }
-                    Log("Update bootstrap: worker=updated_deferred");
+                    Log("worker_retry", "updated", "updated_deferred");
                     return;
                 }
                 catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
@@ -160,7 +161,7 @@ internal static class WindowsServiceUpdateBootstrap
                 }
                 catch (Exception error)
                 {
-                    Trace.TraceWarning("Update bootstrap retry failed: {0}", error.GetType().Name);
+                    Log("worker_retry", "failed", Reason(error), error);
                     return;
                 }
             }
@@ -269,15 +270,20 @@ internal static class WindowsServiceUpdateBootstrap
         _ => "operation_failed",
     };
 
-    private static void Log(string message)
+    private static string Event(string stage, string result, string reason, Exception? error) =>
+        $"hubshell_event area=bootstrap stage={stage} result={result} reason={reason}"
+        + WindowsDiagnosticFields.Format(error);
+
+    private static void Log(string stage, string result, string reason, Exception? error = null)
     {
         try
         {
-            EventLog.WriteEntry("HubShell.Watchdog", message, EventLogEntryType.Warning, BootstrapEventId);
+            EventLog.WriteEntry("HubShell.Watchdog", Event(stage, result, reason, error),
+                EventLogEntryType.Warning, BootstrapEventId);
         }
-        catch (Exception error)
+        catch (Exception logError)
         {
-            Trace.TraceWarning("Update bootstrap Event Log unavailable: {0}", error.GetType().Name);
+            Trace.TraceWarning(Event("event_log", "failed", "write_failed", logError));
         }
     }
 }

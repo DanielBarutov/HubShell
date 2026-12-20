@@ -1,0 +1,281 @@
+declare "hubshell" {
+  argument "host" {}
+  argument "client_log_path" {}
+  argument "startup_log_path" {}
+
+  declare "update_allowlist" {
+    export "reason" {
+      value = `(?:none|current|updated|client_ready|service_ready|ledger_active|ledger_needs_review|pending_facts|service_update_pending|service_update_unavailable|preflight_unavailable|preflight_rejected|preflight_failed|checkpoint_unconfirmed|ledger_unreadable|gui_not_ready|update_state_fault|server_address_missing|device_unbound|device_token_unavailable|device_not_enrolled|legacy_update_pending|release_unavailable|probe_timeout|process_start_failed|pipe_unavailable|close_failed|gui_exited|version_mismatch|confirmation_failed|interrupted_update|restore_failed|replace_failed|stop_failed|stop_timeout|backup_failed|start_failed|start_timeout|ready_timeout|finalize_failed|target_mismatch|rollback_failed|unexpected_error|unavailable|rolled_back|failed)`
+    }
+
+    export "release" {
+      value = `(?:v?[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}(?:-(?:alpha|beta|rc)\.?[0-9]{0,6})?|development|unknown)`
+    }
+
+    export "error_type" {
+      value = `(?:unknown|Exception|ArgumentException|ArgumentNullException|ArgumentOutOfRangeException|AggregateException|COMException|CryptographicException|DirectoryNotFoundException|EndOfStreamException|FileNotFoundException|FormatException|HttpRequestException|InvalidDataException|InvalidOperationException|IOException|JsonException|KeyNotFoundException|NotSupportedException|ObjectDisposedException|OperationCanceledException|OverflowException|PathTooLongException|PlatformNotSupportedException|RpcException|SecurityException|SocketException|TaskCanceledException|TimeoutException|TypeInitializationException|UnauthorizedAccessException|Win32Exception)`
+    }
+
+    // Match every key AND value before formatting; no raw detail reaches the output.
+    export "detail" {
+      value = `(?:ledger_status=(?:none|Active|NeedsReview)|(?:pending|outbox|server_events)=[0-9]{1,10}|(?:portal|transfer|minute)=[01]|(?:active|confirmed|timeout)=(?:true|false)|enrollment=(?:Pending|Disabled|Rejected)|http_status=[1-5][0-9]{2}|http_error=(?:NameResolutionError|ConnectionError|SecureConnectionError|HttpProtocolError|ExtendedConnectNotSupported|VersionNegotiationError|UserAuthenticationError|ProxyTunnelError|InvalidResponse|ResponseEnded|ConfigurationLimitExceeded)|grpc_status=(?:[0-9]|1[0-6]|OK|Cancelled|Unknown|InvalidArgument|DeadlineExceeded|NotFound|AlreadyExists|PermissionDenied|ResourceExhausted|FailedPrecondition|Aborted|OutOfRange|Unimplemented|Internal|Unavailable|DataLoss|Unauthenticated)|hresult=0x[0-9A-F]{8}|(?:exit_code|win32)=-?[0-9]{1,10}|stage=(?:prepared|backup|stopping|replacing|starting|verifying|completed|rolling_back|rolled_back|failed|closing|deferred|installing|installed))`
+    }
+
+    export "logfmt" {
+      value = `{{- if .detail -}}
+        {{- $seen := dict -}}
+        {{- if .exit_code -}}{{- $_ := set $seen "exit_code" true -}}{{- end -}}
+        {{- range $part := splitList "," .detail -}}
+          {{- $key := index (splitList "=" $part) 0 -}}
+          {{- if not (hasKey $seen $key) -}}
+            {{- $_ := set $seen $key true -}}
+            {{- if eq $key "stage" }} journal_{{ $part }}{{ else }} {{ $part }}{{ end -}}
+          {{- end -}}
+        {{- end -}}
+      {{- end -}}`
+    }
+  }
+
+  update_allowlist "schema" {}
+
+  loki.source.file "pc9" {
+    targets = [
+      {__path__ = argument.client_log_path.value, host = argument.host.value, job = "hubshell-client"},
+      {__path__ = argument.startup_log_path.value, host = argument.host.value, job = "hubshell-startup"},
+    ]
+    tail_from_end = false
+    forward_to    = [loki.process.pc9_files.receiver]
+  }
+
+  loki.process "pc9_files" {
+    forward_to = [loki.write.pc9.receiver]
+
+    stage.match {
+      selector = "{job=\"hubshell-client\"}"
+
+      stage.regex {
+        expression = `^\d{4}-\d\d-\d\dT[^ ]+ level=(?P<level>INFO|WARN|ERROR) category=(?P<category>startup|bootstrap|connection|enrollment|heartbeat|transport|auth|v2\.(?:guest|ledger|minute|outbox|portal|recovery|server-events|session|transfer|login|password-reset)|time-notification|wallpaper) thread=\d+ (?:(?P<desktop>Desktop wallpaper was not reconciled: )(?:IOException|UnauthorizedAccessException|JsonException|COMException|InvalidOperationException|ArgumentException|AggregateException)\r?$|Wallpaper was not reconciled: (?P<wallpaper_error>InvalidDataException|IOException|UnauthorizedAccessException|JsonException|COMException|InvalidOperationException|ArgumentException|AggregateException|RpcException)\r?$|.*)$`
+      }
+
+      stage.regex {
+        expression = `^\d{4}-\d\d-\d\dT[^ ]+ level=INFO category=wallpaper thread=\d+ (?P<diagnostic>outcome=(?:assigned|unassigned|applied|desktop_unavailable|unsupported_background|background_changed|hash_mismatch|desktop_failed|validation_failed|reconcile_failed)(?: stage=(?:state_clear|state_read|state_pending|state_reset|asset|access_gate|state_intent|desktop_apply|state_commit)(?: exception=(?:WallpaperHashMismatchException|InvalidDataException|IOException|FileNotFoundException|DirectoryNotFoundException|PathTooLongException|UnauthorizedAccessException|JsonException|COMException|InvalidOperationException|ArgumentException|ArgumentNullException|ArgumentOutOfRangeException|AggregateException|RpcException|OtherException)(?: hresult=0x[0-9A-F]{8})?)?)?)\r?$`
+      }
+
+      stage.regex {
+        expression = `^\d{4}-\d\d-\d\dT[^ ]+ level=INFO category=windows-restrictions thread=\d+ (?P<restriction>outcome=(?:failed|retry|applied|restored|lifted|recovered) operation=(?:reconcile|lift|prepare_maintenance|save_layout|confirm_restore) stage=(?:complete|state|desktop_acl|public_desktop_acl|user_desktop_acl|shortcut_layout|wallpaper_restore|wallpaper_policy|theme_policy|chrome_process|chrome_cleanup|chrome_profile_policy|chrome_download_policy|refresh_policies)(?: setting=(?:no_changing_wallpaper|no_disp_background_page|no_themes_tab|no_disp_appearance_page|chrome_download_restrictions|chrome_browser_signin|chrome_sync_disabled|chrome_user_data_dir))?(?: settings=(?:none|(?:desktop_acl|shortcut_layout|no_changing_wallpaper|no_disp_background_page|no_themes_tab|no_disp_appearance_page|chrome_download_restrictions|chrome_profile_cleanup|chrome_browser_signin|chrome_sync_disabled|chrome_user_data_dir)(?:,(?:desktop_acl|shortcut_layout|no_changing_wallpaper|no_disp_background_page|no_themes_tab|no_disp_appearance_page|chrome_download_restrictions|chrome_profile_cleanup|chrome_browser_signin|chrome_sync_disabled|chrome_user_data_dir))*))? version=(?:unknown|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?: reason=(?:access_denied|windows_error|protected_state_error|invalid_state|policy_conflict|layout_missing|acl_changed|desktop_writable|redirected_path|io_error|operation_failed|pipe_not_ready|service_starting|timeout) hresult=0x[0-9A-F]{8}(?: win32=-?[0-9]{1,10})?)?)(?: path="(?i:[A-Z]:/Users/[\p{L}\p{N}_. -]{1,64}/Desktop)")?(?P<restriction_attempts> attempts=[0-9]{1,6} elapsed_ms=[0-9]{1,12})?\r?$`
+      }
+
+      stage.regex {
+        expression = `^\d{4}-\d\d-\d\dT[^ ]+ level=WARN category=update\.preflight thread=\d+ deferred reason=(?P<preflight_reason>` + update_allowlist.schema.reason + `)(?: detail=(?P<detail>(?:` + update_allowlist.schema.detail + `|error=` + update_allowlist.schema.error_type + `)(?:,(?:` + update_allowlist.schema.detail + `|error=` + update_allowlist.schema.error_type + `)){0,15}))?\r?$`
+      }
+
+      stage.template {
+        source   = "detail_fields"
+        template = update_allowlist.schema.logfmt
+      }
+
+      stage.regex {
+        expression = `^(?P<client_error_time>\d{4}-\d\d-\d\dT[^ ]+) level=ERROR category=client-diagnostic thread=\d+ (?P<client_error>area=(?:startup|unhandled|auth|bootstrap|connection|enrollment|heartbeat|transport|v2\.(?:guest|ledger|minute|outbox|portal|recovery|server-events|session|transfer)|windows-restrictions) caller=[A-Za-z_][A-Za-z0-9_.]{0,63} errors=[A-Za-z_][A-Za-z0-9_.]{0,63}:0x[0-9A-F]{8}(?:,[A-Za-z_][A-Za-z0-9_.]{0,63}:0x[0-9A-F]{8}){0,2}(?: rpc=(?:[0-9]|1[0-6]))?(?: frames=[A-Za-z_][A-Za-z0-9_.]{1,128}(?:,[A-Za-z_][A-Za-z0-9_.]{1,128}){0,2})?)\r?$`
+      }
+
+      stage.timestamp {
+        source            = "client_error_time"
+        format            = "RFC3339Nano"
+        action_on_failure = "skip"
+      }
+
+      stage.template {
+        source   = "summary"
+        template = `{{ if .client_error }}category=client-diagnostic {{ .client_error }}{{ else if .restriction }}category=windows-restrictions {{ .restriction }}{{ with .restriction_attempts }}{{ . }}{{ end }}{{ else if and .preflight_reason (or (not .detail) (le (len .detail) 200)) }}category=update.preflight stage=preflight result=deferred reason={{ .preflight_reason }}{{ with .detail_fields }}{{ . }}{{ end }}{{ else if eq .category "wallpaper" }}{{ if .diagnostic }}category=wallpaper {{ .diagnostic }}{{ else if .desktop }}category=wallpaper outcome=desktop_failed{{ else if eq .wallpaper_error "InvalidDataException" }}category=wallpaper outcome=validation_failed{{ else if .wallpaper_error }}category=wallpaper outcome=reconcile_failed{{ end }}{{ else if .category }}category={{ .category }} level={{ .level }}{{ end }}`
+      }
+    }
+
+    stage.match {
+      selector = "{job=\"hubshell-startup\"}"
+
+      stage.regex {
+        expression = `^\d{4}-\d\d-\d\dT[^ ]+ \[(?P<level>INFO|ERROR)\] (?:(?P<info>Avalonia Windows startup|Avalonia Windows transparency fallback|HubShell tray registration did not succeed|Avalonia Windows tray message handler initialized)(?:: | \(|$)|(?P<error>Avalonia Windows startup failed|Unhandled AppDomain exception|Unobserved task exception|Desktop foreground tracking failed|Avalonia Windows tray initialization failed|Access-gate keyboard hook failed): )`
+      }
+
+      stage.regex {
+        expression = `^\d{4}-\d\d-\d\dT[^ ]+ \[ERROR\] (?:Avalonia Windows startup failed|Unhandled AppDomain exception|Unobserved task exception|Desktop foreground tracking failed|Avalonia Windows tray initialization failed|Access-gate keyboard hook failed):(?P<startup_codes> type=` + update_allowlist.schema.error_type + ` hresult=0x[0-9A-F]{8}(?: win32=-?[0-9]{1,10})?)\r?$`
+      }
+
+      stage.template {
+        source   = "summary"
+        template = `{{ if and (eq .level "INFO") .info }}level=INFO event={{ .info }}{{ else if and (eq .level "ERROR") .error }}level=ERROR event={{ .error }}{{ with .startup_codes }}{{ . }}{{ end }}{{ end }}`
+      }
+    }
+
+    stage.template {
+      source   = "summary"
+      template = `{{ if .Value }}{{ .Value }}{{ else }}discard{{ end }}`
+    }
+
+    stage.output {
+      source = "summary"
+    }
+
+    stage.match {
+      selector            = `{job=~"hubshell-client|hubshell-startup"} |~ "^discard$"`
+      action              = "drop"
+      drop_counter_reason = "pc9_file_not_allowlisted"
+    }
+
+    stage.label_keep {
+      values = ["host", "job"]
+    }
+  }
+
+  loki.source.windowsevent "application" {
+    eventlog_name          = "Application"
+    xpath_query            = "*[System[(Level=1 or Level=2 or Level=3 or Provider[@Name='HubShell.Watchdog'])]]"
+    use_incoming_timestamp = true
+    exclude_event_data     = false
+    exclude_event_message  = true
+    exclude_user_data      = true
+    labels                 = {host = argument.host.value, job = "windows-event"}
+    forward_to             = [loki.process.pc9_events.receiver]
+  }
+
+  loki.source.windowsevent "system" {
+    eventlog_name          = "System"
+    xpath_query = `
+  <QueryList>
+    <Query Id="0" Path="System">
+      <Select Path="System">*[System[Level=1 or Level=2 or Level=3]]</Select>
+      <Select Path="System">*[System[Provider[@Name='Service Control Manager'] and (EventID=7035 or EventID=7036 or EventID=7040 or EventID=7045)] and EventData[Data='HubShell.Watchdog' or Data='Grafana Alloy' or Data='Alloy']]</Select>
+    </Query>
+  </QueryList>`
+    use_incoming_timestamp = true
+    exclude_event_data     = false
+    exclude_event_message  = true
+    exclude_user_data      = true
+    labels                 = {host = argument.host.value, job = "windows-event"}
+    forward_to             = [loki.process.pc9_events.receiver]
+  }
+
+  loki.source.windowsevent "group_policy" {
+    eventlog_name          = "Microsoft-Windows-GroupPolicy/Operational"
+    use_incoming_timestamp = true
+    exclude_event_data     = false
+    exclude_event_message  = true
+    exclude_user_data      = true
+    labels                 = {host = argument.host.value, job = "windows-event"}
+    forward_to             = [loki.process.pc9_events.receiver]
+  }
+
+  loki.process "pc9_events" {
+    forward_to = [loki.write.pc9.receiver]
+
+    // Alloy's Windows formatter emits EventData.InnerXML as a JSON string; the source sets the channel label.
+    stage.json {
+      expressions    = {provider = "source", event_id = "", level = "", record_id = "eventRecordID"}
+      drop_malformed = true
+    }
+
+    stage.match {
+      selector = `{job="windows-event", channel="Application"}`
+
+      stage.json {
+        expressions = {
+          update_data   = "source == 'HubShell.Watchdog' && to_string(event_id) == '3801' && event_data",
+          watchdog_data = "source == 'HubShell.Watchdog' && (to_string(event_id) == '3802' || to_string(event_id) == '0') && event_data",
+        }
+      }
+
+      stage.regex {
+        source     = "update_data"
+        expression = `^\s*<Data>(?P<update_kind>update_result|update_stage) attempt_id=(?P<attempt_id>[0-9a-f]{32}) watchdog=(?:(?P<watchdog>` + update_allowlist.schema.release + `)|commit-[0-9a-f]{7,40}) old=(?:(?P<old>` + update_allowlist.schema.release + `)|commit-[0-9a-f]{7,40}) target=(?:(?P<target>` + update_allowlist.schema.release + `)|commit-[0-9a-f]{7,40}) (?P<update_state>source=(?:manual|startup|recovery|unknown) stage=(?:discover|prepare|download|verify|preflight|close|replace|install|stop_service|start_service|launch|readiness|readiness_timeout|rollback|rolled_back|recovery|completed|failed) result=(?:current|updated|deferred|unavailable|rolled_back|failed|started) reason=` + update_allowlist.schema.reason + `)(?: detail=(?P<detail>(?:` + update_allowlist.schema.detail + `|error=` + update_allowlist.schema.error_type + `)(?:,(?:` + update_allowlist.schema.detail + `|error=` + update_allowlist.schema.error_type + `)){0,15}))? elapsed_ms=(?P<elapsed_ms>[0-9]{1,16})(?: exit_code=(?P<exit_code>-?[0-9]{1,10}))?</Data>\s*$`
+      }
+
+      stage.template {
+        source   = "detail_fields"
+        template = update_allowlist.schema.logfmt
+      }
+
+      stage.regex {
+        source     = "watchdog_data"
+        expression = `^\s*<Data>(?P<watchdog_event>hubshell_event (?:area=bootstrap stage=(?:ack|worker|worker_retry|task|prepare|service_start) result=(?:failed|fallback_existing|updated|ready) reason=(?:resource_missing|invalid_process|target_mismatch|invalid_data|write_failed|access_denied|io_error|timeout|win32_error|crypto_error|invalid_argument|operation_failed|updated_deferred|worker_and_task_ready|worker_ready_task_failed|unexpected_error)|area=recovery stage=gui result=(?:recovered reason=client_started|failed reason=process_start_failed)|area=update_runtime stage=(?:tick|configuration|recovery) result=failed reason=unexpected_error)(?: hresult=0x[0-9A-F]{8})?(?: win32=-?[0-9]{1,10})?)</Data>\s*$`
+      }
+
+      stage.regex {
+        source     = "watchdog_data"
+        expression = `^\s*<Data>(?P<acl_operation>Desktop ACL: operation=(?:startup|restore|apply|lift|stop) outcome=(?:ok|applied|failed|timeout|retry|recovered|restored|lifted)(?: stage=(?:desktop_acl|public_desktop_acl|user_desktop_acl))?(?: reason=(?:access_denied|windows_error|protected_state_error|invalid_state|policy_conflict|layout_missing|acl_changed|desktop_writable|redirected_path|io_error|operation_failed|pipe_not_ready|service_starting|timeout)(?: hresult=0x[0-9A-F]{8})?(?: win32=-?[0-9]{1,10})?)?)(?: path="(?i:[A-Z]:/Users/[\p{L}\p{N}_. -]{1,64}/Desktop)")?(?P<acl_attempts> attempts=[0-9]{1,6} elapsed_ms=[0-9]{1,12})?</Data>\s*$`
+      }
+
+      stage.regex {
+        source     = "watchdog_data"
+        expression = `^\s*<Data>(?P<acl_diagnostic>Desktop ACL: (?:connection outcome=rejected reason=(?:empty_request|invalid_request)|verify failed target=(?:root|child|unknown) right=[0-9]{1,10} win32=-?[0-9]{1,10}|client check failed reason=(?:no_console_session|client_pid_unavailable|session_mismatch|image_mismatch|process_user_unavailable|console_user_unavailable|user_mismatch|process_error)(?: type=` + update_allowlist.schema.error_type + `(?: hresult=0x[0-9A-F]{8})?(?: win32=-?[0-9]{1,10})?)?|pipe stage=(?:create|connection) outcome=failed reason=(?:access_denied|windows_error|protected_state_error|invalid_state|policy_conflict|layout_missing|acl_changed|desktop_writable|redirected_path|io_error|operation_failed|pipe_not_ready|service_starting|timeout)(?: hresult=0x[0-9A-F]{8})?(?: win32=-?[0-9]{1,10})? type=` + update_allowlist.schema.error_type + `))</Data>\s*$`
+      }
+
+      stage.regex {
+        source     = "watchdog_data"
+        expression = `^\s*<Data>(?P<legacy_bootstrap>Update (?:ack: result=failed reason=(?:invalid_process|target_mismatch|invalid_data|write_failed|access_denied|io_error|timeout|win32_error|crypto_error|invalid_argument|operation_failed)|bootstrap: (?:worker=ok task=(?:ok|failed)|worker=updated_deferred|(?:worker=|task=)?failed reason=(?:resource_missing|invalid_data|access_denied|io_error|timeout|win32_error|crypto_error|invalid_argument|operation_failed)(?: fallback=existing)?)))</Data>\s*$`
+      }
+    }
+
+    // shortcut: known SCM display names only; check local Event Viewer for other names/locales.
+    stage.match {
+      selector = `{job="windows-event", channel="System"}`
+
+      stage.json {
+        expressions = {event_data = "source == 'Service Control Manager' && event_data"}
+      }
+
+      stage.regex {
+        source     = "event_data"
+        expression = `^\s*<Data Name=['"]param1['"]>(?P<service>HubShell\.Watchdog|Grafana Alloy|Alloy|Windows Update|Background Intelligent Transfer Service|Group Policy Client|Print Spooler|Windows Event Log)</Data>`
+      }
+
+      stage.regex {
+        source     = "event_data"
+        expression = `^\s*<Data Name=['"]param1['"]>[^<]*</Data>\s*<Data Name=['"]param2['"]>%%(?P<scm_code>[0-9]{1,10})</Data>`
+      }
+    }
+
+    stage.match {
+      selector = `{job="windows-event", channel="Microsoft-Windows-GroupPolicy/Operational"}`
+
+      stage.json {
+        expressions = {event_data = "source == 'Microsoft-Windows-GroupPolicy' && event_data"}
+      }
+
+      stage.regex {
+        source     = "event_data"
+        expression = `<Data Name=['"]ErrorCode['"]>(?P<gp_code>0x[0-9a-fA-F]{1,8}|[0-9]{1,10})</Data>`
+      }
+    }
+
+    // Only these fields cross the plain-HTTP boundary, never the original JSON or XML.
+    stage.template {
+      source   = "summary"
+      template = `{{ if and .update_kind (or (not .detail) (le (len .detail) 200)) }}{{ .update_kind }} attempt_id={{ .attempt_id }} watchdog={{ default "unknown" .watchdog }} old={{ default "unknown" .old }} target={{ default "unknown" .target }} {{ .update_state }} elapsed_ms={{ .elapsed_ms }}{{ with .exit_code }} exit_code={{ . }}{{ end }}{{ with .detail_fields }}{{ . }}{{ end }}{{ else if .watchdog_event }}{{ .watchdog_event }}{{ else if .acl_operation }}{{ .acl_operation }}{{ with .acl_attempts }}{{ . }}{{ end }}{{ else if .acl_diagnostic }}{{ .acl_diagnostic }}{{ else if .legacy_bootstrap }}{{ .legacy_bootstrap }}{{ else }}source={{ if or (eq .provider "Service Control Manager") (eq .provider "Microsoft-Windows-GroupPolicy") (eq .provider "HubShell.Watchdog") (eq .provider "Application Error") (eq .provider ".NET Runtime") (eq .provider "Windows Error Reporting") }}{{ .provider }}{{ else }}other{{ end }} event_id={{ .event_id }} level={{ if .level }}{{ .level }}{{ else }}0{{ end }} record_id={{ .record_id }}{{ if and (eq .provider "Service Control Manager") (eq .event_id "7023") }}{{ with .service }} service="{{ . }}"{{ end }}{{ with .scm_code }} win32_code={{ . }}{{ end }}{{ else if eq .provider "Microsoft-Windows-GroupPolicy" }}{{ with .gp_code }} error_code={{ . }}{{ end }}{{ else if eq .provider "HubShell.Watchdog" }} body=filtered{{ end }}{{ end }}`
+    }
+
+    stage.output {
+      source = "summary"
+    }
+
+    stage.match {
+      selector            = `{job="windows-event"} !~ "^((update_result|update_stage) attempt_id=[0-9a-f]{32} .+|hubshell_event area=(bootstrap|recovery|update_runtime) .+|Desktop ACL: .+|Update (bootstrap|ack): .+|source=(Service Control Manager|Microsoft-Windows-GroupPolicy|HubShell\\.Watchdog|Application Error|\\.NET Runtime|Windows Error Reporting|other) event_id=[0-9]{1,5} level=[0-5] record_id=[0-9]{1,20}( service=\"(HubShell\\.Watchdog|Grafana Alloy|Alloy|Windows Update|Background Intelligent Transfer Service|Group Policy Client|Print Spooler|Windows Event Log)\")?( win32_code=[0-9]{1,10}| error_code=(0x[0-9a-fA-F]{1,8}|[0-9]{1,10})| body=filtered)?)$"`
+      action              = "drop"
+      drop_counter_reason = "pc9_event_not_allowlisted"
+    }
+
+    stage.label_keep {
+      values = ["host", "job", "channel"]
+    }
+  }
+
+  loki.write "pc9" {
+    endpoint {
+      url        = "http://192.168.0.21:8443/loki/api/v1/push"
+      batch_size = "512KiB"
+    }
+  }
+
+  export "events_input" {
+    value = loki.process.pc9_events.receiver
+  }
+}

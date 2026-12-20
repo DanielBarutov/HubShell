@@ -55,7 +55,10 @@ from gameclub_backend.modules.workstations.domain import (
 from gameclub_backend.modules.workstations.domain_commands import (
     WorkstationCommand,
 )
-from gameclub_backend.modules.workstations.domain_windows import WindowsRestrictionsReport
+from gameclub_backend.modules.workstations.domain_windows import (
+    FAILED_REASON_CODES,
+    WindowsRestrictionsReport,
+)
 
 
 async def require_principal(
@@ -826,6 +829,12 @@ class DeviceControlGrpcService(device_control_service_pb2_grpc.DeviceControlServ
         report = None
         if request.HasField("windows_restrictions_report"):
             status_report = request.windows_restrictions_report
+            failed_reason = status_report.failed_reason or None
+            if failed_reason is not None and failed_reason not in FAILED_REASON_CODES:
+                await context.abort(
+                    grpc.StatusCode.INVALID_ARGUMENT,
+                    "Invalid Windows restrictions failed reason",
+                )
             try:
                 report = WindowsRestrictionsReport(
                     applied_version=str(uuid.UUID(status_report.applied_version))
@@ -834,6 +843,7 @@ class DeviceControlGrpcService(device_control_service_pb2_grpc.DeviceControlServ
                     failed_version=str(uuid.UUID(status_report.failed_version))
                     if status_report.failed_version
                     else None,
+                    failed_reason=failed_reason,
                 )
             except ValueError:
                 await context.abort(

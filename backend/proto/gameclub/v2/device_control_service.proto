@@ -96,6 +96,8 @@ message DeviceMaintenanceRestoreRequest {
 message WindowsRestrictionsReport {
   string applied_version = 1;
   string failed_version = 2;
+  // Безопасный код причины последнего отказа из allowlist; пустая строка - отсутствует.
+  string failed_reason = 3;
 }
 
 message DeviceWallpaperState {

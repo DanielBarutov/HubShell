@@ -54,18 +54,25 @@ public sealed class ServiceUpdateWorkerTests
         Assert.Equal(new InstalledComponentState(gui.Sha256, 1, 1, 1), installedAfter.Gui);
         Assert.Equal(new InstalledComponentState(watchdog.Sha256, 1, 1, 1), installedAfter.Watchdog);
         Assert.Equal("updated", h.ReadStartupResult());
+        var detailRecord = h.ReadStartupDetail()!;
+        Assert.Equal(UpdatePreflight.Updated, detailRecord.Result);
+        Assert.Equal(ServiceUpdateReasons.ServiceReady, detailRecord.Reason);
+        Assert.Equal(h.OperationId.ToString("N"), detailRecord.AttemptId);
         var progress = h.ReadProgress()!;
         Assert.Equal(h.OperationId, progress.OperationId);
         Assert.Equal(ServiceUpdateProgressStages.Completed, progress.Stage);
         Assert.Equal("updated", progress.Result);
+        Assert.Equal(ServiceUpdateReasons.ServiceReady, progress.Reason);
         Assert.Equal(Release, progress.Release);
         Assert.True(progress.ServiceUpdate);
         Assert.True(progress.CloseClient);
         Assert.True(File.Exists(h.Paths.ReadyPath));
-        var log = Assert.Single(h.Logs);
+        var log = Assert.Single(h.ResultLogs);
         Assert.Contains(
-            $"update_result attempt_id={h.OperationId:N} watchdog={OldRelease} target={Release} source=startup stage=completed result=updated reason=service_ready elapsed_ms=",
+            $"update_result attempt_id={h.OperationId:N} watchdog={OldRelease} old=unknown target={Release} source=startup stage=completed result=updated reason=service_ready elapsed_ms=",
             log);
+        Assert.Contains(h.Logs, line => line.StartsWith("update_stage ", StringComparison.Ordinal)
+            && line.Contains("stage=completed result=started reason=none elapsed_ms=", StringComparison.Ordinal));
     }
 
     [Theory]
@@ -94,8 +101,14 @@ public sealed class ServiceUpdateWorkerTests
         Assert.True(progress.ServiceUpdate);
         Assert.True(progress.CloseClient);
         var expectedReason = stuck ? ServiceUpdateReasons.StopTimeout : ServiceUpdateReasons.StopFailed;
-        var log = Assert.Single(h.Logs);
+        var log = Assert.Single(h.ResultLogs);
         Assert.Contains($"source=startup stage=stop_service result=unavailable reason={expectedReason}", log);
+        Assert.Contains("detail=", log);
+        Assert.Equal(expectedReason, progress.Reason);
+        Assert.NotNull(progress.Detail);
+        if (stuck) Assert.Equal(UpdateDetail.Timeout, progress.Detail);
+        Assert.Contains(stuck ? "detail=timeout=true" : "detail=error=InvalidOperationException", log);
+        Assert.Equal(expectedReason, h.ReadStartupDetail()!.Reason);
         Assert.Equal(ServiceUpdateJournalStages.RolledBack, h.ReadJournal().Stage);
         Assert.True(File.Exists(h.Paths.RequestPath(h.OperationId)));
         Assert.True(File.Exists(h.StagedPath("HubShell.Watchdog.exe")));
@@ -128,9 +141,13 @@ public sealed class ServiceUpdateWorkerTests
         Assert.False(progress.CloseClient);
         Assert.Equal(ServiceUpdateJournalStages.RolledBack, h.ReadJournal().Stage);
         Assert.False(Directory.Exists(h.Paths.BackupDirectory(h.OperationId)));
-        var log = Assert.Single(h.Logs);
+        var log = Assert.Single(h.ResultLogs);
+        Assert.Contains("old=unknown", log);
         Assert.Contains("result=rolled_back", log);
         Assert.Contains(mode == "start" ? "reason=start_failed" : "reason=ready_timeout", log);
+        Assert.Equal(mode == "start" ? "start_failed" : "ready_timeout", progress.Reason);
+        Assert.Contains(mode == "start" ? "detail=error=InvalidOperationException" : "detail=timeout=true", log);
+        Assert.Equal(mode == "start" ? "start_failed" : "ready_timeout", h.ReadStartupDetail()!.Reason);
     }
 
     [Fact]
@@ -232,10 +249,10 @@ public sealed class ServiceUpdateWorkerTests
         var result = await h.Worker.ApplyAsync(h.OperationId, CancellationToken.None);
 
         Assert.Equal("updated", result);
-        var log = Assert.Single(h.Logs);
-        Assert.Contains("watchdog=unknown target=unknown", log);
-        Assert.DoesNotContain("custom-release-token", log);
-        Assert.DoesNotContain("another-secret-release", log);
+        var log = Assert.Single(h.ResultLogs);
+        Assert.Contains("watchdog=unknown old=unknown target=unknown", log);
+        Assert.DoesNotContain(h.Logs, line => line.Contains("custom-release-token", StringComparison.Ordinal));
+        Assert.DoesNotContain(h.Logs, line => line.Contains("another-secret-release", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -255,7 +272,7 @@ public sealed class ServiceUpdateWorkerTests
 
         Assert.Equal("rolled_back", result);
         Assert.Equal(oldWatchdog, await File.ReadAllBytesAsync(h.TargetPath("HubShell.Watchdog.exe")));
-        var log = Assert.Single(h.Logs);
+        var log = Assert.Single(h.ResultLogs);
         Assert.Contains("result=rolled_back reason=ready_timeout", log);
     }
 
@@ -373,7 +390,7 @@ public sealed class ServiceUpdateWorkerTests
         Assert.False(File.Exists(h.Paths.RequestPath(h.OperationId)));
         Assert.False(Directory.Exists(h.Paths.BackupDirectory(h.OperationId)));
         Assert.False(File.Exists(h.StagedPath("HubShell.Watchdog.exe")));
-        var log = Assert.Single(h.Logs);
+        var log = Assert.Single(h.ResultLogs);
         Assert.Contains("source=recovery stage=completed result=updated reason=service_ready", log);
     }
 
@@ -398,7 +415,7 @@ public sealed class ServiceUpdateWorkerTests
         Assert.Equal(ServiceUpdateServiceStatus.Running, h.Service.Status);
         Assert.Equal(ServiceUpdateJournalStages.Completed, h.ReadJournal().Stage);
         Assert.Equal("updated", h.ReadStartupResult());
-        Assert.Contains("source=recovery", Assert.Single(h.Logs));
+        Assert.Contains("source=recovery", Assert.Single(h.ResultLogs));
     }
 
     [Fact]
@@ -426,7 +443,7 @@ public sealed class ServiceUpdateWorkerTests
         Assert.True(progress.ServiceUpdate);
         Assert.Equal(ServiceUpdateJournalStages.RolledBack, h.ReadJournal().Stage);
         Assert.False(Directory.Exists(h.Paths.BackupDirectory(h.OperationId)));
-        var log = Assert.Single(h.Logs);
+        var log = Assert.Single(h.ResultLogs);
         Assert.Contains("source=recovery stage=rolled_back result=rolled_back reason=ready_timeout", log);
     }
 
@@ -448,7 +465,7 @@ public sealed class ServiceUpdateWorkerTests
         Assert.Equal(oldWatchdog, await File.ReadAllBytesAsync(h.TargetPath("HubShell.Watchdog.exe")));
         Assert.Equal(1, h.Service.StopCalls);
         Assert.Equal(1, h.Service.StartCalls);
-        var log = Assert.Single(h.Logs);
+        var log = Assert.Single(h.ResultLogs);
         Assert.Contains("source=recovery stage=rolled_back result=rolled_back reason=target_mismatch", log);
     }
 
@@ -477,8 +494,9 @@ public sealed class ServiceUpdateWorkerTests
         Assert.Equal(ServiceUpdateProgressStages.Rollback, progress.Stage);
         Assert.Equal("failed", progress.Result);
         Assert.True(progress.ServiceUpdate);
-        var log = Assert.Single(h.Logs);
+        var log = Assert.Single(h.ResultLogs);
         Assert.Contains("source=recovery stage=failed result=failed reason=rollback_failed", log);
+        Assert.Contains("detail=", log);
     }
 
     [Theory]
@@ -618,6 +636,8 @@ public sealed class ServiceUpdateWorkerTests
         public Guid OperationId { get; } = Guid.NewGuid();
         public FakeService Service { get; } = new();
         public List<string> Logs { get; } = new();
+        public List<string> ResultLogs => Logs.Where(line =>
+            line.StartsWith("update_result ", StringComparison.Ordinal)).ToList();
         public ServiceUpdateWorker Worker { get; }
 
         public string TargetPath(string fileName) => Path.Combine(InstallDirectory, fileName);
@@ -651,6 +671,7 @@ public sealed class ServiceUpdateWorkerTests
             ServiceUpdateFiles.WriteJournal(Paths, journal);
         public UpdateProgress? ReadProgress() => UpdateProgress.Read(InstallDirectory);
         public string? ReadStartupResult() => UpdateIpcProtocol.ReadStartupResult(InstallDirectory);
+        public StartupUpdateDetail? ReadStartupDetail() => UpdateIpcProtocol.ReadStartupDetail(InstallDirectory);
 
         public void Dispose()
         {

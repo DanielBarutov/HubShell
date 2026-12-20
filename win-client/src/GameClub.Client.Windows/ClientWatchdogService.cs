@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.ServiceProcess;
 using System.Text;
+using GameClub.Client.Infrastructure.Updates;
 
 namespace GameClub.Client.Windows;
 
@@ -51,7 +52,8 @@ internal sealed class ClientWatchdogService : ServiceBase
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {
-            WriteRecoveryLog("Ошибка подготовки обновления службы: " + error.GetType().Name, EventLogEntryType.Warning);
+            WriteRecoveryLog("hubshell_event area=bootstrap stage=service_start result=failed reason=unexpected_error"
+                + WindowsDiagnosticFields.Format(error), EventLogEntryType.Warning);
         }
         _checkedSession = null;
         _stop = new CancellationTokenSource();
@@ -95,7 +97,8 @@ internal sealed class ClientWatchdogService : ServiceBase
                     if (await RestoreGuiAsync(cancellationToken))
                     {
                         // shortcut: one local console user, add WTS session enumeration for RDP deployments.
-                        WriteRecoveryLog("Клиент восстановлен в пользовательской сессии.", EventLogEntryType.Information);
+                        WriteRecoveryLog("hubshell_event area=recovery stage=gui result=recovered reason=client_started",
+                            EventLogEntryType.Information);
                         await Task.Delay(TimeSpan.FromSeconds(10), cancellationToken);
                     }
                 }
@@ -105,7 +108,8 @@ internal sealed class ClientWatchdogService : ServiceBase
                 }
                 catch (Exception error) when (error is not OperationCanceledException)
                 {
-                    WriteRecoveryLog($"Не удалось восстановить клиент: {error.Message}", EventLogEntryType.Error);
+                    WriteRecoveryLog("hubshell_event area=recovery stage=gui result=failed reason=process_start_failed"
+                        + WindowsDiagnosticFields.Format(error), EventLogEntryType.Error);
                     await Task.Delay(TimeSpan.FromSeconds(10), cancellationToken);
                 }
             } while (await timer.WaitForNextTickAsync(cancellationToken));
@@ -176,7 +180,9 @@ internal sealed class ClientWatchdogService : ServiceBase
         finally { _recoveryGate.Release(); }
     }
 
-    internal void WriteUpdateLog(string code) => WriteRecoveryLog("Client updater: " + code, EventLogEntryType.Warning);
+    internal void WriteUpdateLog(string stage, Exception error) => WriteRecoveryLog(
+        $"hubshell_event area=update_runtime stage={stage} result=failed reason=unexpected_error"
+        + WindowsDiagnosticFields.Format(error), EventLogEntryType.Warning);
 
     private void WriteRecoveryLog(string message, EventLogEntryType type)
     {
@@ -186,7 +192,7 @@ internal sealed class ClientWatchdogService : ServiceBase
         }
         catch (Exception error)
         {
-            Trace.TraceError($"Watchdog Event Log unavailable: {error.Message}");
+            Trace.TraceError("Watchdog Event Log unavailable:" + WindowsDiagnosticFields.Format(error));
         }
     }
 

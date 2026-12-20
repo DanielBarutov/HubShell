@@ -130,9 +130,11 @@ async def test_windows_restrictions_need_a_current_device_report(api_context) ->
             (await client.get("/api/v1/workstations", headers=headers)).raise_for_status().json()
         )
         row = next(item for item in workstations if item["id"] == pc["id"])
-        return row["windows_restrictions_applied_version"], row[
-            "windows_restrictions_failed_version"
-        ]
+        return (
+            row["windows_restrictions_applied_version"],
+            row["windows_restrictions_failed_version"],
+            row["windows_restrictions_failed_reason"],
+        )
 
     try:
         async with grpc.aio.insecure_channel(f"127.0.0.1:{port}") as channel:
@@ -144,7 +146,7 @@ async def test_windows_restrictions_need_a_current_device_report(api_context) ->
             heartbeat = pb.DeviceHeartbeatRequest(device_id="restricted-pc")
             desired = (await device.Heartbeat(heartbeat, metadata=auth)).windows_restrictions
             assert desired == pb.WindowsRestrictions(version=version, **options)
-            assert await versions() == (None, None)
+            assert await versions() == (None, None, None)
 
             lift = pb.DeviceMaintenanceLiftRequest(device_id="restricted-pc")
             with pytest.raises(grpc.aio.AioRpcError) as denied:
@@ -173,10 +175,10 @@ async def test_windows_restrictions_need_a_current_device_report(api_context) ->
 
             heartbeat.windows_restrictions_report.applied_version = version
             await device.Heartbeat(heartbeat, metadata=auth)
-            assert await versions() == (version, None)
+            assert await versions() == (version, None, None)
             heartbeat.windows_restrictions_report.Clear()
             await device.Heartbeat(heartbeat, metadata=auth)
-            assert await versions() == (None, None)
+            assert await versions() == (None, None, None)
             heartbeat.windows_restrictions_report.applied_version = version
             await device.Heartbeat(heartbeat, metadata=auth)
 
@@ -189,7 +191,7 @@ async def test_windows_restrictions_need_a_current_device_report(api_context) ->
             ).raise_for_status()
             updated = (await device.Heartbeat(heartbeat, metadata=auth)).windows_restrictions
             assert updated.version != version
-            assert await versions() == (version, None)
+            assert await versions() == (version, None, None)
 
             heartbeat.windows_restrictions_report.failed_version = updated.version
             obsolete_token, _ = app.state.jwt_service.issue_access_token(
@@ -205,9 +207,23 @@ async def test_windows_restrictions_need_a_current_device_report(api_context) ->
                 await device.Heartbeat(
                     heartbeat, metadata=(("authorization", f"Bearer {obsolete_token}"),)
                 )
-            assert await versions() == (version, None)
+            assert await versions() == (version, None, None)
             await device.Heartbeat(heartbeat, metadata=auth)
-            assert await versions() == (version, updated.version)
+            assert await versions() == (version, updated.version, None)
+
+            heartbeat.windows_restrictions_report.failed_reason = "access_denied"
+            await device.Heartbeat(heartbeat, metadata=auth)
+            assert await versions() == (version, updated.version, "access_denied")
+
+            heartbeat.windows_restrictions_report.failed_reason = "raw error C:\\secret"
+            with pytest.raises(grpc.aio.AioRpcError) as unsafe_reason:
+                await device.Heartbeat(heartbeat, metadata=auth)
+            assert unsafe_reason.value.code() is grpc.StatusCode.INVALID_ARGUMENT
+            assert await versions() == (version, updated.version, "access_denied")
+
+            heartbeat.windows_restrictions_report.Clear()
+            await device.Heartbeat(heartbeat, metadata=auth)
+            assert await versions() == (None, None, None)
 
             cleared = (
                 (await client.put(settings_url, json=defaults, headers=headers))

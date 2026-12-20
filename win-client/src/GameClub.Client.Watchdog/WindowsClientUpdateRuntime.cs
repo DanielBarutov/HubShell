@@ -44,17 +44,17 @@ internal sealed class WindowsClientUpdateRuntime : IUpdateGuiPlatform
             {
                 try { await agent.TickAsync(token); }
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { break; }
-                catch (Exception error) { service.WriteUpdateLog(error.GetType().Name); }
+                catch (Exception error) { service.WriteUpdateLog("tick", error); }
             } while (await timer.WaitForNextTickAsync(token));
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception error)
         {
-            service.WriteUpdateLog("configuration_" + error.GetType().Name);
+            service.WriteUpdateLog("configuration", error);
             try { await ClientUpdateAgent.RecoverLocalAsync(AppContext.BaseDirectory, new WindowsClientUpdateRuntime(service), token); }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { }
             catch (Exception recoveryError) when (!token.IsCancellationRequested)
-            { service.WriteUpdateLog("recovery_" + recoveryError.GetType().Name); }
+            { service.WriteUpdateLog("recovery", recoveryError); }
         }
     }
 

@@ -1,3 +1,5 @@
+using GameClub.Client.Infrastructure.Updates;
+
 namespace GameClub.Client.Infrastructure;
 
 internal static class StartupDiagnostics
@@ -12,7 +14,7 @@ internal static class StartupDiagnostics
 
     public static void Error(string stage, Exception error) => Write(
         "ERROR",
-        $"{stage}: {error.GetType().FullName}: {error.Message}{Environment.NewLine}{error.StackTrace}");
+        $"{stage}:{WindowsDiagnosticFields.Format(error, includeType: true)}");
 
     private static void Write(string level, string message)
     {

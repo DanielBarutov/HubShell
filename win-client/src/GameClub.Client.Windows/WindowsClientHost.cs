@@ -38,6 +38,7 @@ public sealed class WindowsClientHost : IClientHost
     private bool _started;
     private bool _updateRecoveryCompleted;
     private bool _updateStateFault;
+    private string? _updateStateFaultDetail;
     private bool _releaseAllowed;
     private readonly V2LocalLedgerCoordinator _v2Ledger;
     private readonly ClientUpdateStateStore _updateState = new(AppContext.BaseDirectory);
@@ -206,9 +207,12 @@ public sealed class WindowsClientHost : IClientHost
                 var ok = await _restrictions.ReconcileAsync(ViewModel.IsMaintenanceMode,
                     ViewModel.AccessMode == AccessMode.User, ViewModel.HasActiveGameSession,
                     _wallpaper.ConfirmedDesktopPath, token);
+                var failureReason = _restrictions.FailureReason;
                 PublishRestrictionsState(ok
                     ? _restrictions.LiftActive ? "Ограничения временно сняты." : ""
-                    : "Не удалось применить или восстановить ограничения Windows.");
+                    : failureReason is not null
+                        ? $"Не удалось применить или восстановить ограничения Windows: {failureReason}."
+                        : "Не удалось применить или восстановить ограничения Windows.");
             }
             if (ViewModel.DeviceId is { Length: > 0 } deviceId)
             {
@@ -263,9 +267,10 @@ public sealed class WindowsClientHost : IClientHost
             ViewModel.TrackBackgroundTask(_bootstrapVerifier.LoadAsync(origin, ViewModel.LifetimeToken));
         _releaseAllowed = DeploymentSettings.V2EventsHttpAddress is null;
         try { ViewModel.ApplyDeploymentBlock(!_releaseAllowed || _updateState.Read()?.Blocked == true); }
-        catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException)
+        catch (Exception error) when (error is IOException or InvalidDataException or JsonException or UnauthorizedAccessException)
         {
             _updateStateFault = true;
+            _updateStateFaultDetail = UpdateDetail.Error(error);
             ViewModel.ApplyDeploymentBlock(true);
         }
         var updatePipe = new WindowsGuiUpdatePipe(HandleUpdateRequestAsync, () =>
@@ -366,6 +371,8 @@ public sealed class WindowsClientHost : IClientHost
                 () => ViewModel.LockClient("Место отключено администратором"),
                 readStartupUpdateResult: DeploymentSettings.ServerAddress is null ? null
                     : () => UpdateIpcProtocol.ReadStartupResult(AppContext.BaseDirectory),
+                readStartupUpdateReason: DeploymentSettings.ServerAddress is null ? null
+                    : result => UpdateIpcProtocol.ReadStartupReason(AppContext.BaseDirectory, result),
                 readWindowsRestrictionsReport: () => _restrictions.Report(_wallpaper.FailedRestrictionVersion),
                 onWindowsRestrictionsReceived: heartbeat => DispatchWallpaper(() =>
                 {
@@ -396,30 +403,42 @@ public sealed class WindowsClientHost : IClientHost
             var pendingRequest = request.Command == "manual-request" && _manualUpdate is not null
                 && !_manualUpdateTaken && ViewModel.IsMaintenanceMode && !ViewModel.HasActiveGameSession;
             if (pendingRequest) _manualUpdateTaken = true;
+            string? manualError = null;
+            string? manualDetail = null;
             if (request.Command == "manual-result")
             {
+                var reason = UpdatePreflight.NormalizeReason(request.Reason);
+                var detail = UpdatePreflight.NormalizeDetail(request.Detail);
                 _manualUpdate?.TrySetResult(request.Result switch
                 {
                     "current" => "Установлена актуальная версия.",
                     "updated" => "Обновление установлено.",
                     "rolled_back" => "Восстановлена предыдущая версия.",
-                    _ => UpdatePreflight.Message(request.Result) ?? "Выпуск недоступен. Повторите проверку позже.",
+                    _ => UpdatePreflight.Message(request.Result, reason, detail)
+                        ?? "Выпуск недоступен. Повторите проверку позже.",
                 });
                 try { ViewModel.ApplyDeploymentBlock(!_releaseAllowed || _updateStateFault || _updateState.Read()?.Blocked == true); }
                 catch (Exception error) when (error is IOException or InvalidDataException or JsonException or UnauthorizedAccessException)
                 {
                     _updateStateFault = true;
+                    _updateStateFaultDetail = UpdateDetail.Error(error);
                     ViewModel.ApplyDeploymentBlock(true);
                 }
             }
+            else if (!pendingRequest)
+            {
+                manualError = UpdatePreflight.GuiNotReady;
+                manualDetail = UpdateDetail.GuiNotReady(ViewModel.HasActiveGameSession, 0, null);
+            }
             return new(_enrollment.DeviceId, _enrollment.InstallationId, releaseId, false, 0,
-                pendingRequest, ViewModel.IsDeploymentBlocked);
+                pendingRequest, ViewModel.IsDeploymentBlocked, ErrorCode: manualError, ErrorDetail: manualDetail);
         }
         ClientUpdateJournal? journal;
         try { journal = _updateState.Read(); }
-        catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException)
+        catch (Exception error) when (error is IOException or InvalidDataException or JsonException or UnauthorizedAccessException)
         {
             _updateStateFault = true;
+            _updateStateFaultDetail = UpdateDetail.Error(error);
             journal = null;
             ViewModel.ApplyDeploymentBlock(true);
         }
@@ -434,25 +453,74 @@ public sealed class WindowsClientHost : IClientHost
             || request.Command == "close" && journal?.Startup == true;
         bool active;
         int pending;
+        int pendingOutbox, pendingPortal, pendingTransfer, pendingMinute, pendingServerEvents;
         string? refusal = null;
+        string? refusalDetail = null;
+        string? ledgerStatus = null;
         V2LocalLedgerStorageSnapshot? snapshot = null;
         try
         {
             snapshot = await _v2Ledger.ReadSnapshotAsync(token);
+            ledgerStatus = snapshot?.Ledger.Status.ToString();
             active = ViewModel.HasActiveGameSession || snapshot?.Ledger.Status is
                 V2LocalSessionStatus.Active or V2LocalSessionStatus.NeedsReview;
-            pending = snapshot?.PendingOutbox.Count ?? 0;
-            if (snapshot?.PendingPortalPackagePurchase is not null || snapshot?.PendingSourceTransfer is not null) pending++;
-            if (snapshot?.PendingMinuteBonusRequest is not null || snapshot?.MinuteBonusCancellationPending == true) pending++;
-            pending += snapshot?.ServerEventIssues?.Count ?? 0;
+            pendingOutbox = snapshot?.PendingOutbox.Count ?? 0;
+            pendingPortal = snapshot?.PendingPortalPackagePurchase is not null ? 1 : 0;
+            pendingTransfer = snapshot?.PendingSourceTransfer is not null ? 1 : 0;
+            pendingMinute = snapshot?.PendingMinuteBonusRequest is not null
+                || snapshot?.MinuteBonusCancellationPending == true ? 1 : 0;
+            pendingServerEvents = snapshot?.ServerEventIssues?.Count ?? 0;
+            pending = pendingOutbox + pendingPortal + pendingTransfer + pendingMinute + pendingServerEvents;
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {
             refusal = UpdatePreflight.LedgerUnreadable;
-            if (checkStartupReadiness)
-                ClientLog.Warning("update.preflight", $"deferred reason=ledger_read error={error.GetType().Name}");
+            refusalDetail = UpdateDetail.Error(error);
             active = true;
             pending = 1;
+            pendingOutbox = pendingPortal = pendingTransfer = pendingMinute = pendingServerEvents = 0;
+        }
+        if (refusal is null)
+        {
+            if (_updateStateFault)
+            {
+                refusal = UpdatePreflight.UpdateStateFault;
+                refusalDetail = _updateStateFaultDetail ?? "error=InvalidDataException";
+            }
+            else if (snapshot?.Ledger.Status == V2LocalSessionStatus.Active)
+            {
+                refusal = UpdatePreflight.LedgerActive;
+                refusalDetail = "ledger_status=Active";
+            }
+            else if (snapshot?.Ledger.Status == V2LocalSessionStatus.NeedsReview)
+            {
+                refusal = UpdatePreflight.LedgerNeedsReview;
+                refusalDetail = "ledger_status=NeedsReview";
+            }
+            else if (ViewModel.HasActiveGameSession)
+            {
+                refusal = UpdatePreflight.GuiNotReady;
+                refusalDetail = UpdateDetail.GuiNotReady(true, pending, ledgerStatus);
+            }
+            else if (pending > 0)
+            {
+                refusal = UpdatePreflight.PendingFacts;
+                refusalDetail = UpdateDetail.Pending(pendingOutbox, pendingPortal, pendingTransfer,
+                    pendingMinute, pendingServerEvents);
+            }
+            else if (_v2EventsHttpClient is null)
+            {
+                refusal = UpdatePreflight.ServerAddressMissing;
+            }
+            else if (string.IsNullOrWhiteSpace(_enrollment.DeviceId))
+            {
+                refusal = UpdatePreflight.DeviceUnbound;
+            }
+            else if (!_updateRecoveryCompleted)
+            {
+                refusal = UpdatePreflight.GuiNotReady;
+                refusalDetail = UpdateDetail.GuiNotReady(active, pending, ledgerStatus);
+            }
         }
         var ready = _updateRecoveryCompleted && !_updateStateFault && !active && pending == 0
             && !string.IsNullOrWhiteSpace(_enrollment.DeviceId) && _v2EventsHttpClient is not null;
@@ -460,26 +528,47 @@ public sealed class WindowsClientHost : IClientHost
         {
             if (ready && _manualUpdateTaken && _manualUpdate is not null && ViewModel.IsMaintenanceMode)
             {
-                refusal = await WindowsUpdatePreflight.CheckFactsAsync(snapshot, token);
-                ready = refusal is null && _manualUpdate is not null && ViewModel.IsMaintenanceMode
+                var preflight = await WindowsUpdatePreflight.CheckFactsAsync(snapshot, token);
+                if (preflight.Reason is not null)
+                {
+                    refusal = preflight.Reason;
+                    refusalDetail = preflight.Detail;
+                }
+                ready = preflight.Reason is null && _manualUpdate is not null && ViewModel.IsMaintenanceMode
                     && !ViewModel.HasActiveGameSession;
+                if (!ready && refusal is null)
+                {
+                    refusal = UpdatePreflight.GuiNotReady;
+                    refusalDetail = UpdateDetail.GuiNotReady(ViewModel.HasActiveGameSession, pending, ledgerStatus);
+                }
             }
-            else
+            else if (ready)
             {
-                ClientLog.Warning("update.preflight",
-                    $"deferred reason=gui_not_ready active={active} pending={pending} ledger_status={snapshot?.Ledger.Status}");
+                refusal = UpdatePreflight.GuiNotReady;
+                refusalDetail = UpdateDetail.GuiNotReady(active, pending, ledgerStatus);
                 ready = false;
+            }
+            if (!ready)
+            {
+                refusal ??= UpdatePreflight.GuiNotReady;
+                refusalDetail ??= UpdateDetail.GuiNotReady(active, pending, ledgerStatus);
+                ClientLog.Warning("update.preflight", refusalDetail is null
+                    ? $"deferred reason={refusal}" : $"deferred reason={refusal} detail={refusalDetail}");
             }
         }
         var closing = request.Command == "close" && ready && matches && journal!.Blocked
             && ViewModel.IsDeploymentBlocked;
         if (closing) ViewModel.AuthorizeUpdateShutdown();
+        var errorCode = ready ? null : refusal ?? UpdatePreflight.GuiNotReady;
+        var errorDetail = ready ? null : refusalDetail
+            ?? (errorCode == UpdatePreflight.GuiNotReady
+                ? UpdateDetail.GuiNotReady(active, pending, ledgerStatus) : null);
         return new UpdateIpcStatus(_enrollment.DeviceId, _enrollment.InstallationId,
             UpdateIpcProtocol.ReleaseId(typeof(Program).Assembly), active, pending, ready,
             ViewModel.IsDeploymentBlocked, closing,
-            ready ? null : checkStartupReadiness ? refusal ?? UpdatePreflight.Deferred : "gui_not_ready",
+            errorCode,
             snapshot?.Ledger.SessionId, snapshot?.Ledger.NextSequence - 1 ?? 0,
-            snapshot?.Ledger.PreviousPayloadHash);
+            snapshot?.Ledger.PreviousPayloadHash, ErrorDetail: errorDetail);
     }
 
     private async Task RunGuiUpdateLoopAsync(CancellationToken token)
@@ -501,8 +590,11 @@ public sealed class WindowsClientHost : IClientHost
                 _releaseAllowed = document.RootElement.GetProperty("release_allowed").GetBoolean();
                 var journalBlocked = true;
                 try { journalBlocked = _updateState.Read()?.Blocked == true; }
-                catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException)
-                { _updateStateFault = true; }
+                catch (Exception error) when (error is IOException or InvalidDataException or JsonException or UnauthorizedAccessException)
+                {
+                    _updateStateFault = true;
+                    _updateStateFaultDetail = UpdateDetail.Error(error);
+                }
                 ViewModel.ApplyDeploymentBlock(!_releaseAllowed || _updateStateFault || journalBlocked
                     || (deployment.ValueKind != JsonValueKind.Null && deployment.GetProperty("block_gui").GetBoolean()));
                 if (deployment.ValueKind != JsonValueKind.Null)

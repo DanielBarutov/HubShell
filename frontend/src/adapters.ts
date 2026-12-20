@@ -2,13 +2,185 @@ import { formatMinutes } from "./shared/formatters";
 import type { BackendClient, BackendSession, BackendWorkstation } from "./api";
 import type { Client, Workstation } from "./types";
 
-const startupUpdateResults: Record<string, string> = {
-  "startup-update.result=current": "Установлена актуальная версия",
-  "startup-update.result=updated": "Обновление установлено",
-  "startup-update.result=deferred": "Установка отложена",
-  "startup-update.result=rolled_back": "Восстановлена предыдущая версия",
-  "startup-update.result=unavailable": "Выпуск недоступен или не прошёл проверку",
+const clientUpdateBaseResults: Record<string, string> = {
+  current: "Установлена актуальная версия",
+  updated: "Обновление установлено",
+  deferred: "Установка отложена",
+  rolled_back: "Восстановлена предыдущая версия",
+  unavailable: "Выпуск недоступен или не прошёл проверку",
+  failed: "Обновление не выполнено",
 };
+
+const clientUpdateReasons: Record<string, { text: string; action: string }> = {
+  current: { text: "установлена актуальная версия", action: "" },
+  client_ready: { text: "клиент обновлён и готов к работе", action: "" },
+  service_ready: { text: "служба обновления обновлена", action: "" },
+  ledger_active: {
+    text: "активна локальная смена",
+    action: "Дождитесь завершения смены и повторите обновление.",
+  },
+  ledger_needs_review: {
+    text: "локальный журнал операций требует проверки",
+    action: "Проверьте журнал на ПК и повторите обновление.",
+  },
+  pending_facts: {
+    text: "есть неотправленные локальные операции",
+    action: "Дождитесь синхронизации с сервером и повторите обновление.",
+  },
+  service_update_pending: {
+    text: "служба обновления ещё не завершила обновление",
+    action: "Дождитесь завершения обновления службы.",
+  },
+  service_update_unavailable: {
+    text: "состояние службы обновления недоступно",
+    action: "Проверьте службу Watchdog на ПК и повторите обновление.",
+  },
+  preflight_unavailable: {
+    text: "не удалось проверить готовность к обновлению",
+    action: "Проверьте связь и сервер обновлений, затем повторите.",
+  },
+  preflight_rejected: {
+    text: "предпроверка обновления отклонена",
+    action: "Проверьте доступность выпуска и повторите обновление.",
+  },
+  preflight_failed: {
+    text: "проверка готовности ПК завершилась ошибкой",
+    action: "Повторите проверку; если ошибка сохранится, обратитесь к администратору.",
+  },
+  checkpoint_unconfirmed: {
+    text: "не подтверждена контрольная точка обновления",
+    action: "Повторите обновление.",
+  },
+  ledger_unreadable: {
+    text: "не удалось прочитать локальный журнал операций",
+    action: "Проверьте данные клиента на ПК.",
+  },
+  gui_not_ready: {
+    text: "клиент ещё не готов к обновлению",
+    action: "Дождитесь запуска клиента и повторите обновление.",
+  },
+  update_state_fault: {
+    text: "ошибка локального состояния обновления",
+    action: "Проверьте журнал обновления на ПК и повторите.",
+  },
+  server_address_missing: {
+    text: "не указан адрес сервера обновлений",
+    action: "Проверьте настройки подключения клиента.",
+  },
+  device_unbound: {
+    text: "устройство не привязано к ПК",
+    action: "Привяжите устройство в настройках.",
+  },
+  device_token_unavailable: {
+    text: "недоступен токен устройства",
+    action: "Проверьте регистрацию устройства.",
+  },
+  device_not_enrolled: {
+    text: "устройство не зарегистрировано",
+    action: "Зарегистрируйте устройство.",
+  },
+  legacy_update_pending: {
+    text: "не завершено прежнее обновление",
+    action: "Дождитесь завершения или проверьте журнал обновления.",
+  },
+  release_unavailable: {
+    text: "выпуск недоступен или не прошёл проверку",
+    action: "Проверьте доступность выпуска и повторите.",
+  },
+  probe_timeout: {
+    text: "клиент не ответил на проверку",
+    action: "Проверьте, что клиент запущен, и повторите.",
+  },
+  process_start_failed: {
+    text: "не удалось запустить клиент",
+    action: "Проверьте клиент на ПК и повторите обновление.",
+  },
+  pipe_unavailable: {
+    text: "недоступен канал связи с клиентом",
+    action: "Проверьте, что клиент запущен.",
+  },
+  close_failed: {
+    text: "не удалось закрыть клиент",
+    action: "Закройте клиент вручную и повторите.",
+  },
+  gui_exited: {
+    text: "клиент завершил работу во время обновления",
+    action: "Запустите клиент и повторите обновление.",
+  },
+  version_mismatch: {
+    text: "версия клиента не совпала с ожидаемой",
+    action: "Повторите обновление.",
+  },
+  confirmation_failed: {
+    text: "не удалось подтвердить запуск новой версии",
+    action: "Проверьте версию клиента на ПК и повторите.",
+  },
+  interrupted_update: {
+    text: "обновление было прервано",
+    action: "Повторите обновление.",
+  },
+  restore_failed: {
+    text: "не удалось восстановить файлы клиента",
+    action: "Проверьте установку клиента на ПК.",
+  },
+  replace_failed: {
+    text: "не удалось заменить файл клиента",
+    action: "Проверьте файлы клиента на ПК и повторите.",
+  },
+  stop_failed: {
+    text: "не удалось остановить службу",
+    action: "Проверьте службу Watchdog на ПК.",
+  },
+  stop_timeout: {
+    text: "превышено время остановки службы",
+    action: "Проверьте службу Watchdog на ПК.",
+  },
+  backup_failed: {
+    text: "не удалось создать резервную копию",
+    action: "Проверьте место на диске и права доступа.",
+  },
+  start_failed: {
+    text: "не удалось запустить службу",
+    action: "Проверьте службу Watchdog на ПК.",
+  },
+  start_timeout: {
+    text: "превышено время запуска службы",
+    action: "Проверьте службу Watchdog на ПК.",
+  },
+  ready_timeout: {
+    text: "служба не подтвердила готовность вовремя",
+    action: "Проверьте журнал обновления на ПК.",
+  },
+  finalize_failed: {
+    text: "не удалось завершить обновление",
+    action: "Проверьте журнал обновления на ПК.",
+  },
+  target_mismatch: {
+    text: "цель обновления не совпала с ожидаемой",
+    action: "Повторите обновление.",
+  },
+  rollback_failed: {
+    text: "не удалось выполнить откат",
+    action: "Проверьте установку клиента на ПК вручную.",
+  },
+  unexpected_error: {
+    text: "непредвиденная ошибка обновления",
+    action: "Проверьте журнал обновления на ПК.",
+  },
+};
+
+export function describeClientUpdateReason(reason: string): { text: string; action: string } | undefined {
+  return Object.hasOwn(clientUpdateReasons, reason) ? clientUpdateReasons[reason] : undefined;
+}
+
+function formatClientUpdateResult(result: string, reason?: string): string {
+  const base = clientUpdateBaseResults[result];
+  if (!reason || reason === "current") return base;
+  const info = describeClientUpdateReason(reason);
+  if (!info) return `${base} (код: ${reason})`;
+  const action = info.action ? ` ${info.action}` : "";
+  return `${base} — ${info.text}. Код: ${reason}.${action}`;
+}
 
 export function toUiWorkstation(
   workstation: BackendWorkstation,
@@ -34,7 +206,14 @@ export function toUiWorkstation(
   const effectiveGroupId = workstation.group_id?.trim()
     || (groupName?.toLowerCase().includes("vip") ? "vip" : "main");
 
-  const startupUpdateResult = workstation.capabilities?.find((value) => Object.hasOwn(startupUpdateResults, value));
+  const capabilities = workstation.capabilities ?? [];
+  const resultValue = capabilities.find((value) => value.startsWith("startup-update.result="))
+    ?.slice("startup-update.result=".length);
+  const reasonValue = capabilities.find((value) => value.startsWith("startup-update.reason="))
+    ?.slice("startup-update.reason=".length);
+  const clientUpdateResult = resultValue && Object.hasOwn(clientUpdateBaseResults, resultValue)
+    ? formatClientUpdateResult(resultValue, reasonValue || undefined)
+    : undefined;
   return {
     id: workstation.id,
     name: workstation.name,
@@ -55,7 +234,7 @@ export function toUiWorkstation(
     sessionId: activeSession?.id,
     lastSeen: workstation.last_seen_at ?? undefined,
     clientVersion: workstation.client_version?.trim() || undefined,
-    clientUpdateResult: startupUpdateResult ? startupUpdateResults[startupUpdateResult] : undefined,
+    clientUpdateResult,
     position: workstation.position,
     mapPosition: workstation.map_position,
     groupId: effectiveGroupId,
@@ -66,6 +245,7 @@ export function toUiWorkstation(
       zoneId: workstation.group_id,
       appliedVersion: workstation.windows_restrictions_applied_version,
       failedVersion: workstation.windows_restrictions_failed_version,
+      failedReason: workstation.windows_restrictions_failed_reason,
     },
     sessionSnapshot: workstation.session_snapshot ?? null,
   };

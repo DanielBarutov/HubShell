@@ -145,4 +145,63 @@ describe("панель игрового ПК", () => {
     vi.unstubAllGlobals();
   });
 
+  it.each([
+    ["deferred", "ledger_active", "Установка отложена — активна локальная смена. Код: ledger_active. Дождитесь завершения смены и повторите обновление."],
+    ["deferred", "preflight_failed", "Установка отложена — проверка готовности ПК завершилась ошибкой. Код: preflight_failed. Повторите проверку; если ошибка сохранится, обратитесь к администратору."],
+    ["updated", "client_ready", "Обновление установлено — клиент обновлён и готов к работе. Код: client_ready."],
+    ["deferred", "future_reason", "Установка отложена (код: future_reason)"],
+    ["rolled_back", undefined, "Восстановлена предыдущая версия"],
+    ["current", "current", "Установлена актуальная версия"],
+  ] as const)("сопоставляет результат обновления %s с причиной %s", (result, reason, expected) => {
+    const pc = toUiWorkstation({
+      id: "pc-01",
+      name: "ПК 01",
+      device_id: "device-01",
+      equipment_type: "pc",
+      mac_address: null,
+      installation_bound: true,
+      group_id: null,
+      position: 1,
+      status: "online",
+      last_seen_at: null,
+      client_version: "v2.4.0",
+      capabilities: [
+        `startup-update.result=${result}`,
+        ...(reason ? [`startup-update.reason=${reason}`] : []),
+      ],
+      disabled_reason: null,
+      theme: "standard",
+    });
+
+    expect(pc.clientUpdateResult).toBe(expected);
+  });
+
+  it("показывает причину и действие для отложенного обновления", () => {
+    const pc = toUiWorkstation({
+      id: "pc-01",
+      name: "ПК 01",
+      device_id: "device-01",
+      equipment_type: "pc",
+      mac_address: null,
+      installation_bound: true,
+      group_id: null,
+      position: 1,
+      status: "online",
+      last_seen_at: null,
+      client_version: "v2.4.0",
+      capabilities: [
+        "startup-update.result=deferred",
+        "startup-update.reason=ledger_active",
+      ],
+      disabled_reason: null,
+      theme: "standard",
+    });
+
+    renderPcPanel(pc);
+
+    expect(screen.getByText(
+      "Последняя проверка: Установка отложена — активна локальная смена. Код: ledger_active. Дождитесь завершения смены и повторите обновление.",
+    )).toBeInTheDocument();
+  });
+
 });

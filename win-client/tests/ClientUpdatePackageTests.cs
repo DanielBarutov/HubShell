@@ -271,6 +271,8 @@ public sealed class ClientUpdatePackageTests
             _ => Task.CompletedTask, CancellationToken.None,
             diagnosticStage: (stage, release) => diagnostics.Add((stage, release))));
         Assert.Equal(("recovery", package.Manifest.ReleaseId), Assert.Single(diagnostics));
+        Assert.Equal(UpdatePreflight.InterruptedUpdate, update.LastReason);
+        Assert.Equal("stage=verifying", update.LastDetail);
         Assert.Equal("old binary", await File.ReadAllTextAsync(installer.ExecutablePath));
         Assert.False(state.Read()!.Blocked);
     }

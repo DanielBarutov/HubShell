@@ -239,6 +239,7 @@ services:
       - "${HUBSHELL_CLIENT_LOG_BIND_HOST:-127.0.0.1}:${HUBSHELL_CLIENT_LOG_PORT:-8443}:8443"
     volumes:
       - ./deploy/observability/client-loki-push.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./win-client/deploy/alloy:/usr/share/nginx/alloy:ro
     depends_on:
       loki:
         condition: service_started

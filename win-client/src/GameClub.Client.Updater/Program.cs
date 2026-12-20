@@ -123,11 +123,16 @@ internal sealed class ProgressWindow : Window
             if (snapshot.Result is null && DateTime.UtcNow < idleDeadline) return;
             detail.Text = snapshot.Result switch
             {
-                "updated" => "Новая версия запущена.",
-                "rolled_back" => "Обновление не запустилось. Восстановили предыдущую версию.",
-                "unavailable" => "Не удалось скачать или проверить пакет. HubShell продолжит работу.",
-                "failed" => "Не удалось завершить обновление или откат. Обратитесь к администратору.",
-                _ => UpdatePreflight.Message(snapshot.Result) ?? "Служба не сообщила результат. Проверьте состояние HubShell.",
+                "updated" => UpdatePreflight.Message(snapshot.Result, snapshot.Reason, snapshot.Detail)
+                    ?? "Новая версия запущена.",
+                "rolled_back" => UpdatePreflight.Message(snapshot.Result, snapshot.Reason, snapshot.Detail)
+                    ?? "Обновление не запустилось. Восстановили предыдущую версию.",
+                "unavailable" => UpdatePreflight.Message(snapshot.Result, snapshot.Reason, snapshot.Detail)
+                    ?? "Не удалось скачать или проверить пакет. HubShell продолжит работу.",
+                "failed" => UpdatePreflight.Message(snapshot.Result, snapshot.Reason, snapshot.Detail)
+                    ?? "Не удалось завершить обновление или откат. Обратитесь к администратору.",
+                _ => UpdatePreflight.Message(snapshot.Result, snapshot.Reason, snapshot.Detail)
+                    ?? "Служба не сообщила результат. Проверьте состояние HubShell.",
             };
             bar.IsIndeterminate = false;
             if (snapshot.Result == "updated")

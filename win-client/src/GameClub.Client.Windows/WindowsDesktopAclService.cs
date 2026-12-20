@@ -26,11 +26,12 @@ internal sealed class WindowsDesktopAclService
     private readonly string _statePath;
     private readonly Action<string, EventLogEntryType> _log;
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly WindowsDesktopAclFailureTracker _failures = new();
     private WindowsDesktopAclState? _state;
     private bool _restrictionDirty;
+    private DateTimeOffset _retryNotBefore;
     private string _stage = "desktop_acl";
     private string? _desktopPath;
-    private string? _lastFailure;
     private string? _lastClientCheckFailure;
     private string? _lastPipeDiagnostic;
     private string? _lastVerifyDiagnostic;
@@ -72,11 +73,11 @@ internal sealed class WindowsDesktopAclService
         var state = Load();
         if (state.Desktops.Length == 0)
             return;
+        _failures.BeginAttempt();
         ApplyRestricted(state);
         if (state.LiftUntil is not null)
             Save(state with { LiftUntil = null });
-        _lastFailure = null;
-        LogAudit("startup", "applied", null);
+        LogSuccess("startup", "applied");
     }
 
     private async Task RunLoopAsync(CancellationToken token)
@@ -89,16 +90,19 @@ internal sealed class WindowsDesktopAclService
                 await _gate.WaitAsync(token);
                 try
                 {
+                    if (_restrictionDirty && DateTimeOffset.UtcNow < _retryNotBefore)
+                        continue;
                     var state = Load();
-                    if (_restrictionDirty || WindowsDesktopAclProtocol.ShouldRestoreRestriction(
+                    if ((_restrictionDirty || WindowsDesktopAclProtocol.ShouldRestoreRestriction(
                             state, DateTimeOffset.UtcNow, ClientIsRunning(), serviceStarting: false))
+                        && DateTimeOffset.UtcNow >= _retryNotBefore)
                     {
+                        _failures.BeginAttempt();
                         ApplyRestricted(state);
                         if (state.LiftUntil is not null)
                             Save(state with { LiftUntil = null });
                         _restrictionDirty = false;
-                        _lastFailure = null;
-                        LogAudit("restore", "applied", null);
+                        LogSuccess("restore", "applied");
                     }
                 }
                 catch (Exception error) when (error is not OperationCanceledException)
@@ -200,9 +204,9 @@ internal sealed class WindowsDesktopAclService
         var line = $"Desktop ACL: client check failed reason={reason}";
         if (error is not null)
         {
-            line += $" type={error.GetType().Name}";
-            if (error is Win32Exception windows)
-                line += FormattableString.Invariant($" win32={windows.NativeErrorCode}");
+            var failure = WindowsDesktopAclDiagnostics.Classify(error);
+            line += $" type={error.GetType().Name} " +
+                WindowsDesktopAclDiagnostics.FormatCodes(failure.HResult, failure.Win32);
         }
         if (line != _lastClientCheckFailure)
         {
@@ -223,10 +227,9 @@ internal sealed class WindowsDesktopAclService
 
     private void LogPipeFailure(string stage, Exception error)
     {
-        var reason = error is OperationCanceledException ? "timeout" : ReasonOf(error);
-        var line = $"Desktop ACL: pipe stage={stage} outcome=failed reason={reason} type={error.GetType().Name}";
-        if (error is Win32Exception windows)
-            line += FormattableString.Invariant($" win32={windows.NativeErrorCode}");
+        var failure = WindowsDesktopAclDiagnostics.Classify(error, DesktopAclFailureContext.Channel);
+        var line = $"Desktop ACL: pipe stage={stage} outcome=failed " +
+            $"{WindowsDesktopAclDiagnostics.FormatFailure(failure)} type={error.GetType().Name}";
         if (line == _lastPipeDiagnostic)
             return;
         _lastPipeDiagnostic = line;
@@ -278,14 +281,13 @@ internal sealed class WindowsDesktopAclService
         var operation = !request.ReadOnlyDesktop ? "restore" : liftUntil is not null ? "lift" : "apply";
         try
         {
+            _failures.BeginAttempt();
             var state = Load();
             if (!request.ReadOnlyDesktop)
             {
                 RestoreDesktops(state);
                 Save(new WindowsDesktopAclState([], null));
-                _lastFailure = null;
-                LogAudit(operation, "ok", null);
-                return Success();
+                return Applied(operation);
             }
             if (liftUntil is { } until)
             {
@@ -294,9 +296,7 @@ internal sealed class WindowsDesktopAclService
                     Save(state with { LiftUntil = until });
                     RestoreDesktops(state);
                 }
-                _lastFailure = null;
-                LogAudit(operation, "ok", null);
-                return Success();
+                return Applied(operation);
             }
             if (state.Desktops.Length == 0)
             {
@@ -311,14 +311,14 @@ internal sealed class WindowsDesktopAclService
                 state = state with { LiftUntil = null };
                 Save(state);
             }
-            _lastFailure = null;
-            LogAudit(operation, "ok", null);
-            return Success();
+            return Applied(operation);
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {
-            LogFailure(operation, error);
-            return Failure(error);
+            var failure = WindowsDesktopAclDiagnostics.Classify(error);
+            _restrictionDirty = true;
+            LogFailure(operation, failure);
+            return Failure(failure);
         }
     }
 
@@ -450,42 +450,43 @@ internal sealed class WindowsDesktopAclService
     private DesktopAclResult Success() => new(WindowsDesktopAclProtocol.Version, true,
         _state?.Desktops.Length > 0, null, null, 0, 0, null);
 
-    private DesktopAclResult Failure(Exception error) => new(WindowsDesktopAclProtocol.Version, false,
-        _state?.Desktops.Length > 0,
-        WindowsDesktopAclProtocol.IsKnownStage(_stage) ? _stage : "desktop_acl",
-        ReasonOf(error), error.HResult,
-        error is Win32Exception windows ? windows.NativeErrorCode : 0,
-        _desktopPath);
-
-    private static string ReasonOf(Exception error) => error switch
+    private DesktopAclResult Applied(string operation)
     {
-        UnauthorizedAccessException or System.Security.SecurityException => "access_denied",
-        Win32Exception { NativeErrorCode: 5 } => "access_denied",
-        Win32Exception => "windows_error",
-        CryptographicException => "protected_state_error",
-        JsonException or InvalidDataException => "invalid_state",
-        InvalidOperationException when error.Message == "Desktop permissions were changed outside HubShell" => "acl_changed",
-        InvalidOperationException when error.Message == "The desktop still permits changes" => "desktop_writable",
-        IOException when error.Message.EndsWith(" is redirected", StringComparison.Ordinal) => "redirected_path",
-        IOException => "io_error",
-        _ => "operation_failed",
-    };
-
-    private void LogAudit(string operation, string outcome, string? reason,
-        EventLogEntryType type = EventLogEntryType.Information)
-    {
-        var line = $"Desktop ACL: operation={operation} outcome={outcome}";
-        if (reason is not null)
-            line += $" reason={reason}";
-        _log(line, type);
+        _restrictionDirty = false;
+        LogSuccess(operation, "applied");
+        return Success();
     }
 
-    private void LogFailure(string operation, Exception error)
+    private DesktopAclResult Failure(DesktopAclFailure failure) => new(WindowsDesktopAclProtocol.Version, false,
+        _state?.Desktops.Length > 0, SafeStage, failure.Reason, failure.HResult, failure.Win32 ?? 0, _desktopPath);
+
+    private string SafeStage => WindowsDesktopAclProtocol.IsKnownStage(_stage) ? _stage : "desktop_acl";
+
+    private void LogSuccess(string operation, string outcome)
     {
-        var line = $"Desktop ACL: operation={operation} outcome=failed reason={ReasonOf(error)}";
-        if (line == _lastFailure)
+        var stage = SafeStage;
+        var record = _failures.RecordSuccess(outcome);
+        _retryNotBefore = default;
+        var line = $"Desktop ACL: operation={operation} outcome={record.Outcome} stage={stage}";
+        if (record.LastFailure is { } failure)
+            line += $" {WindowsDesktopAclDiagnostics.FormatFailure(failure)}";
+        line += $" {WindowsDesktopAclDiagnostics.FormatAttempts(record.Attempts, record.ElapsedMs)}";
+        _log(line, EventLogEntryType.Information);
+    }
+
+    private void LogFailure(string operation, Exception error) =>
+        LogFailure(operation, WindowsDesktopAclDiagnostics.Classify(error));
+
+    private void LogFailure(string operation, DesktopAclFailure failure)
+    {
+        var stage = SafeStage;
+        var record = _failures.RecordFailure(operation, stage, failure);
+        _retryNotBefore = DateTimeOffset.UtcNow + _failures.RetryDelay;
+        if (record is null)
             return;
-        _lastFailure = line;
+        var line = $"Desktop ACL: operation={operation} outcome={record.Outcome} stage={stage} " +
+            $"{WindowsDesktopAclDiagnostics.FormatFailure(record.Failure)} " +
+            WindowsDesktopAclDiagnostics.FormatAttempts(record.Attempts, record.ElapsedMs);
         _log(line, EventLogEntryType.Error);
     }
 
@@ -589,14 +590,15 @@ internal sealed class WindowsDesktopAclService
                     var state = Load();
                     if (state.Desktops.Length == 0 || state.LiftUntil is null)
                         return;
+                    _failures.BeginAttempt();
                     ApplyRestricted(state);
                     Save(state with { LiftUntil = null });
-                    LogAudit("stop", "applied", null);
+                    LogSuccess("stop", "applied");
                 }
                 finally { _gate.Release(); }
             });
             if (!restore.Wait(TimeSpan.FromSeconds(10)))
-                LogAudit("stop", "timeout", null, EventLogEntryType.Warning);
+                _log("Desktop ACL: operation=stop outcome=timeout", EventLogEntryType.Warning);
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {

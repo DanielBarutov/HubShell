@@ -1,5 +1,125 @@
 # Verification matrix
 
+### 2026-12-20 — единый модуль Alloy и раздача через import.http (TASK-66)
+
+`win-client/deploy/alloy/hubshell.alloy` собран из финального `pc9.alloy` в
+`declare "hubshell"` с аргументами `host`, `client_log_path`,
+`startup_log_path`, экспортом `events_input` для opt-in MDM и вложенным
+`update_allowlist`. Локальная обёртка `config.alloy.example` импортирует модуль
+по HTTP с `poll_frequency = "5m"`, берёт `host` из `COMPUTERNAME` и передаёт
+пути из env-переменных TASK-63. Все 9 per-PC копий удалены, включая ошибочный
+дубль `vip3.alloy` для PC3. Nginx `client-loki-push` отдаёт только
+`/alloy/hubshell.alloy` из read-only volume каталога: `allow 192.168.0.0/24`,
+`deny all`, только `GET`/`HEAD`, `access_log off`; остальные файлы каталога
+дают 404. `check_pipeline.py` проверяет модуль, обёртку, MDM-пример,
+отсутствие per-PC файлов, `alloy validate` модуля и обёртки с `import.http`
+через локальный HTTP-сервер и прежние тесты конвейера.
+
+Проверено на Linux: `check_pipeline.py` с Alloy v1.23.0 — OK; `alloy validate
+hubshell.alloy` — exit 0; `py_compile` check_pipeline.py, `yaml.safe_load`
+compose.deploy.yml, `nginx -t` с временной обёрткой и `git diff --check` —
+OK. `graphify update .` не запускался: команды нет в PATH.
+
+Не проверено: живая отдача через nginx/Docker, `curl` из LAN и вне LAN,
+обновление файла на NAS без пересоздания контейнера, пилот на PC9/VIP3,
+`COMPUTERNAME`, сброс позиций/закладок `windowsevent`, недоступный и битый
+модуль, живой Loki. Linux-проверки не доказывают работу службы Alloy и
+реальных событий Windows.
+
+### 2026-12-20 — ACL Desktop: классификация сбоев, повтор и восстановление (TASK-62)
+
+Добавлен общий чистый классификатор/трекер `WindowsDesktopAclDiagnostics`:
+причины `pipe_not_ready`/`service_starting` (ожидаемая гонка старта) отделены
+от `access_denied`, `acl_changed`, `desktop_writable`, `redirected_path`,
+`timeout`, `io_error`, `protected_state_error`, `invalid_state`, `windows_error`
+и `operation_failed`; сохраняются `stage`, `hresult`, `win32`; wrapper-ошибки
+канала разворачиваются, внешняя отмена не классифицируется как отказ. Трекер
+ведёт серию до 5 быстрых попыток с backoff `1/2/4/8/30s`, логирует уникальную
+причину один раз, фиксирует `retry`/`recovered`/`failed` с `attempts` и
+`elapsed_ms`, не подавляет новый отказ после успеха. `WindowsDesktopAclService`
+использует трекер для `startup`/`restore`/`apply`/`lift`/`stop`/`Handle`, при
+отказе `Handle` выставляет `_restrictionDirty` и продолжает защиту; проверки
+`VerifyReadOnly`/`TrustedClient` не ослаблены. GUI-клиент
+`WindowsDesktopAclClient` возвращает классифицированный `DesktopAclResult`
+вместо `IOException`, координатор соблюдает backoff, не показывает ожидаемую
+гонку старта как ошибку оператору (вход при этом остаётся заблокирован),
+пишет структурированные `windows-restrictions` строки, а реальный отказ
+передаёт безопасным кодом в GUI-статус и heartbeat
+`WindowsRestrictionsReport.failed_reason`; backend валидирует allowlist и
+отдаёт HTTP `windows_restrictions_failed_reason`, frontend показывает код
+причины. Обновлены контракты, `windows-restrictions`-фильтр и drop-allowlist
+во всех 8 `pc*.alloy`, `check_pipeline.py` и README Alloy.
+
+Проверено на Linux: целевые .NET-тесты ACL/transport — 26/26; полный
+`dotnet test win-client/tests/GameClub.Client.Tests.csproj -p:Platform=x64
+--no-restore` — 462/462; сборка `win-client/GameClub.Client.Windows.sln
+--configuration Release -p:Platform=x64` — 0 предупреждений/ошибок; backend
+`pytest tests/test_zone_wallpaper.py -q` — 7 passed, 3 skipped (PostgreSQL
+без DSN), Ruff check/format изменённых файлов чистые; frontend targeted
+`GroupSettingsPanel` — 6 passed, typecheck и production build прошли;
+`py_compile` и `test_club_bundle_matches_pc9` — ok; `git diff --check` чистый.
+`graphify update .` не выполнен: команда отсутствует в PATH (`exit 127`).
+
+Не проверено: бинарник `alloy` отсутствует — `alloy validate` и реальный
+прогон пайплайна не запускались; живой Loki, PC9/VIP3 и разбор их локальных
+логов/`desktop-acl.json`, нативная гонка старта pipe, рестарт Watchdog,
+реальные отказы ACL/Event Log и приёмка на Windows-ПК остаются открытыми.
+Linux-сборка и unit-тесты не доказывают поведение службы и ACL на Windows.
+
+### 2026-12-20 — точные причины deferred и логирование обновления (TASK-50)
+
+Обновление различает конечный `result` и стабильный `reason` + безопасный `detail`:
+счётчики pending-фактов по типам, `ledger_status`, тип/HRESULT/Win32 ошибки чтения,
+`http_status`/`grpc_status`/`timeout`, `confirmed=false`, `gui_not_ready` с
+active/pending/ledger_status, state fault, привязка/токен/enrollment, незавершённый
+service journal, отсутствие слепого `reason=deferred` (неизвестный exit code →
+`preflight_failed` + `detail=exit_code=...`, GUI без кода → `gui_not_ready`).
+Причины проходят через exit code и `.update-preflight.json`, IPC `ErrorCode`/`ErrorDetail`,
+`.startup-update-detail.json` (совместимый coarse `.startup-update-result` сохранён),
+`UpdateProgress`/HubUpdater, heartbeat `startup-update.reason=` и `client.log`/Event Log.
+Watchdog/Worker/Updater пишут lifecycle `update_stage` и ровно один `update_result`
+на попытку с `attempt_id/watchdog/old/target/source/stage/result/reason[/detail]/elapsed_ms`;
+успех `result=current/updated` с `current`/`client_ready`/`service_ready`, worker-owned
+не дублируется. UI карточки ПК и настроек показывает текст причины, код и действие.
+Контракты `win-client`/`frontend` и `CLIENT-UPDATE-RUNBOOK.md` обновлены; allowlist
+Alloy в 8 конфигах и `check_pipeline.py` принимает новые stage/result/reason/detail,
+`reason=deferred` и неизвестные поля отбрасываются.
+
+Проверено на Linux: `dotnet test win-client/tests/GameClub.Client.Tests.csproj
+-c Release -p:Platform=x64` — 462/462 (первый прогон дал 4 посторонних flaky
+`V2AccessGateTests`/`AccessGateWallpaperTests`, повторный полный — 462/462,
+целевые — 128/128); сборки `GameClub.Client.Windows`, `Watchdog`, `UpdateWorker`,
+`Updater` Release x64 — 0 предупреждений/ошибок; targeted Vitest
+`PcPanel.test.tsx`+`ClientUpdateStatus.test.tsx` — 32/32; frontend typecheck и
+production build прошли; `python3 -m py_compile check_pipeline.py` и
+`git diff --check` чистые. Полный frontend-набор ранее дал 185/187 с двумя
+посторонними падениями (`SaleWorkspace.test.tsx`, `AnalyticsView.test.tsx`).
+
+Не проверено: бинарник `alloy` отсутствует — `alloy validate` и
+`check_pipeline.py` с реальным Alloy не запускались; живой Loki, браузер,
+PC9/VIP3, нативные Windows DPAPI/ACL/SCM/WTS/named pipe/Event Log 3801 и
+реальный запуск/откат обновления на Windows остаются открытыми. Linux-тесты
+не доказывают поведение Windows-службы и реальных ПК.
+
+### 2026-12-20 — диагностика Windows и проверка Alloy (TASK-63)
+
+Bootstrap Watchdog пишет структурированное событие 3802, критичный
+`startup.log` содержит тип и доступные системные коды без текста и стека
+исключения. Linux: `WindowsDiagnosticFieldsTests` — 3/3, Windows-клиент
+и Watchdog Release x64 — без предупреждений и ошибок, `git diff --check`
+по четырём файлам прошёл. После передачи файлов от TASK-50/TASK-62 в
+Watchdog добавлены безопасные события восстановления GUI, ошибок runtime и
+сбоя `worker_retry`. На Linux 462/462 .NET-тестов (после повтора с временным
+каталогом на диске с местом), обе сборки Release x64 без предупреждений и
+ошибок. Alloy v1.23.0 принял 9/9 конфигов, включая VIP3; реальный
+`check_pipeline.py` на loopback подтвердил безопасные поля обновления,
+preflight, ACL, bootstrap и восстановления, видимое отбрасывание и чтение
+после активной ротации и обычного перезапуска без дублей. `git diff --check`
+по затронутым файлам чист, `graphify update .` — код 0.
+[Windows-приёмка](50-cicd-client-updates/TASK-63-DIAGNOSTICS.md#3-приёмка-на-windows-после-локальных-проверок)
+открыта: EventData, фактические пути, права службы, её позиции и живой Loki
+на PC9/VIP3 и остальном парке. Выкладки на ПК не было.
+
 ### 2026-12-20 — сброс цветовых настроек NVIDIA при старте клиента (TASK-61)
 
 Windows-клиент при обычном старте (после `ClientLog.Initialize`, до запуска

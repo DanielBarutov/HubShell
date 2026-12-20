@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Download, Power, RefreshCw } from "lucide-react";
 import { GameClubApi } from "../../api";
 import type { BackendClientUpdateStatus, ClientUpdateDeviceStatus } from "../../api";
+import { describeClientUpdateReason } from "../../adapters";
 import type { Workstation } from "../../types";
 import { generateUUID } from "../../utils/uuid";
 
@@ -168,16 +169,25 @@ export function ClientUpdateStatus({ api, pcs }: { api: GameClubApi; pcs: Workst
               <table className="table table-sm">
                 <caption className="sr-only">Фактические версии клиентов</caption>
                 <thead><tr><th>ПК</th><th>Версия клиента</th><th>Состояние</th><th>Последняя проверка</th><th>Последний ответ</th></tr></thead>
-                <tbody>{devices.map((device) => <tr key={device.device_id}>
-                  <th>{device.pc?.name ?? device.device_id}</th>
-                  <td className="max-w-64 break-all">{device.running_release_id ?? "—"}</td>
-                  <td>{!device.fresh ? "Нет свежего ответа"
-                    : !device.running_release_id ? "Версия неизвестна"
-                    : device.running_release_id === delivery.release_id ? "На текущей версии" : "Другая версия"}
-                    {device.status === "disabled" && <p className="text-xs text-base-content/60">Отключён оператором</p>}</td>
-                  <td>{device.pc?.clientUpdateResult ?? "—"}</td>
-                  <td>{device.received_at ? <time dateTime={device.received_at}>{new Date(device.received_at).toLocaleTimeString("ru-RU")}</time> : "—"}</td>
-                </tr>)}</tbody>
+                <tbody>{devices.map((device) => {
+                  const reasonInfo = device.error_code ? describeClientUpdateReason(device.error_code) : undefined;
+                  return <tr key={device.device_id}>
+                    <th>{device.pc?.name ?? device.device_id}</th>
+                    <td className="max-w-64 break-all">{device.running_release_id ?? "—"}</td>
+                    <td>{!device.fresh ? "Нет свежего ответа"
+                      : !device.running_release_id ? "Версия неизвестна"
+                      : device.running_release_id === delivery.release_id ? "На текущей версии" : "Другая версия"}
+                      {device.status === "disabled" && <p className="text-xs text-base-content/60">Отключён оператором</p>}</td>
+                    <td className="max-w-80">
+                      {device.pc?.clientUpdateResult ?? "—"}
+                      {device.error_code && <p className="text-xs text-error">
+                        Причина: {device.error_code}
+                        {reasonInfo && ` — ${reasonInfo.text}.${reasonInfo.action ? ` ${reasonInfo.action}` : ""}`}
+                      </p>}
+                    </td>
+                    <td>{device.received_at ? <time dateTime={device.received_at}>{new Date(device.received_at).toLocaleTimeString("ru-RU")}</time> : "—"}</td>
+                  </tr>;
+                })}</tbody>
               </table>
             </div>
           </> : <p className="text-sm text-base-content/65">Управляемых ПК пока нет.</p>}

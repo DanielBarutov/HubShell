@@ -112,6 +112,8 @@ public sealed class ServiceUpdateWatchdogTests
             (_, _) => Task.FromResult(false), _ => Task.CompletedTask, CancellationToken.None,
             progress: (stage, target, downloaded, total) => progress.Add((stage, target, downloaded, total)));
         Assert.Equal("deferred", result);
+        Assert.Equal(UpdatePreflight.ServiceUpdatePending, update.LastReason);
+        Assert.Equal("stage=stopping", update.LastDetail);
         Assert.Equal(0, canReplaceCalls);
         Assert.Empty(progress);
         Assert.False(File.Exists(Path.Combine(env.InstallDirectory, UpdateIpcProtocol.StartupResultFile)));
@@ -153,6 +155,7 @@ public sealed class ServiceUpdateWatchdogTests
             ensureWorkerReady: () => false,
             progress: (stage, _, _, _) => progress.Add(stage));
         Assert.Equal("unavailable", result);
+        Assert.Equal(UpdatePreflight.ServiceUpdateUnavailable, update.LastReason);
         Assert.Equal(0, canReplaceCalls);
         Assert.Empty(progress);
         Assert.False(Directory.Exists(Path.Combine(env.InstallDirectory, ".startup-update")));
@@ -196,6 +199,8 @@ public sealed class ServiceUpdateWatchdogTests
             _ => Task.CompletedTask, CancellationToken.None,
             progress: (stage, _, _, _) => progress.Add(stage));
         Assert.Equal("current", result);
+        Assert.Equal(UpdatePreflight.Current, update.LastReason);
+        Assert.Null(update.LastDetail);
         Assert.Empty(progress);
         Assert.Null(new ClientUpdateStateStore(env.InstallDirectory).Read());
         Assert.False(File.Exists(Path.Combine(env.InstallDirectory, ".client-update.json")));

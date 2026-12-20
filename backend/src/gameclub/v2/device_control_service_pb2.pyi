@@ -131,12 +131,14 @@ class DeviceMaintenanceRestoreRequest(_message.Message):
     def __init__(self, device_id: _Optional[str] = ..., restored: _Optional[bool] = ...) -> None: ...
 
 class WindowsRestrictionsReport(_message.Message):
-    __slots__ = ("applied_version", "failed_version")
+    __slots__ = ("applied_version", "failed_version", "failed_reason")
     APPLIED_VERSION_FIELD_NUMBER: _ClassVar[int]
     FAILED_VERSION_FIELD_NUMBER: _ClassVar[int]
+    FAILED_REASON_FIELD_NUMBER: _ClassVar[int]
     applied_version: str
     failed_version: str
-    def __init__(self, applied_version: _Optional[str] = ..., failed_version: _Optional[str] = ...) -> None: ...
+    failed_reason: str
+    def __init__(self, applied_version: _Optional[str] = ..., failed_version: _Optional[str] = ..., failed_reason: _Optional[str] = ...) -> None: ...
 
 class DeviceWallpaperState(_message.Message):
     __slots__ = ("assigned", "unassigned")

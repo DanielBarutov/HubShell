@@ -112,6 +112,19 @@ describe("Статус доставки клиентов", () => {
     expect(screen.queryByText(/задерживает обновление всего парка/)).not.toBeInTheDocument();
   });
 
+  it("в независимой таблице показывает причину и подсказку по коду ошибки ПК", async () => {
+    const { api } = setup({ deployment: { ...delivery, mode: "independent", phase: "failed", devices: [
+      { ...delivery.devices[0], status: "failed", error_code: "preflight_unavailable" },
+      { ...delivery.devices[1], status: "failed", error_code: "legacy_code" },
+    ] } });
+    render(<ClientUpdateStatus api={api} pcs={[]} />);
+    expect(await screen.findByText("1/2 ПК")).toBeInTheDocument();
+    expect(screen.getByText(
+      "Причина: preflight_unavailable — не удалось проверить готовность к обновлению. Проверьте связь и сервер обновлений, затем повторите.",
+    )).toBeInTheDocument();
+    expect(screen.getByText("Причина: legacy_code")).toBeInTheDocument();
+  });
+
   it.each([
     ["2026-10-19T10:00:30Z", "2/2 ПК", false],
     ["2026-10-19T10:00:29Z", "1/2 ПК", true],

@@ -5,6 +5,6 @@ loki.source.windowsevent "mdm_admin" {
   exclude_event_data     = true
   exclude_event_message  = true
   exclude_user_data      = true
-  labels                 = {host = "PC9", job = "windows-event"}
-  forward_to             = [loki.process.pc9_events.receiver]
+  labels                 = {host = sys.env("COMPUTERNAME"), job = "windows-event"}
+  forward_to             = [hubshell.hubshell.default.events_input]
 }

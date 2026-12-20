@@ -7,7 +7,8 @@ using System.Text.RegularExpressions;
 
 namespace GameClub.Client.Infrastructure.Updates;
 
-public sealed record UpdateIpcRequest(string Command, Guid DeploymentId, Guid RoundId, string? Result = null);
+public sealed record UpdateIpcRequest(string Command, Guid DeploymentId, Guid RoundId, string? Result = null,
+    string? Reason = null, string? Detail = null);
 public sealed record UpdateIpcStatus(
     [property: JsonRequired] string? DeviceId,
     [property: JsonRequired] string InstallationId,
@@ -20,7 +21,17 @@ public sealed record UpdateIpcStatus(
     [property: JsonRequired] Guid? SessionId = null,
     [property: JsonRequired] long LastSequence = 0,
     [property: JsonRequired] string? LastPayloadHash = null,
-    [property: JsonRequired] int ProtocolVersion = 1);
+    [property: JsonRequired] int ProtocolVersion = 1,
+    string? ErrorDetail = null);
+
+public sealed record StartupUpdateDetail(string Result, string? Reason = null, string? Detail = null,
+    string? AttemptId = null);
+
+public sealed record PreflightDiagnostics(
+    [property: JsonPropertyName("attempt_id")] string AttemptId,
+    [property: JsonPropertyName("result")] string Result,
+    [property: JsonPropertyName("reason")] string? Reason = null,
+    [property: JsonPropertyName("detail")] string? Detail = null);
 
 
 public static class UpdateIpcProtocol
@@ -32,6 +43,11 @@ public static class UpdateIpcProtocol
         + "." + sessionId;
 
     public const string StartupResultFile = ".startup-update-result";
+    public const string StartupDetailFile = ".startup-update-detail.json";
+    public const string PreflightFile = ".update-preflight.json";
+    internal const int MaxStartupDetailBytes = 1024;
+    internal const int MaxPreflightBytes = 1024;
+    private static readonly Regex AttemptIdPattern = new(@"\A[0-9a-f]{32}\z", RegexOptions.Compiled);
 
     public static string? ReadStartupResult(string directory)
     {
@@ -42,10 +58,92 @@ public static class UpdateIpcProtocol
                 || (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
                 return null;
             var value = File.ReadAllText(path);
-            return value is "current" or "updated" or "deferred" or "rolled_back" or "unavailable"
+            return value is "current" or "updated" or "deferred" or "rolled_back" or "unavailable" or "failed"
                 ? value : null;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    public static void WriteStartupOutcome(string directory, string result, string? reason = null,
+        string? detail = null, Guid? attemptId = null)
+    {
+        if (!UpdatePreflight.IsValidResult(result))
+            throw new InvalidDataException("Invalid startup update result");
+        if (reason is not null && !UpdatePreflight.IsKnownReason(reason))
+            throw new InvalidDataException("Invalid startup update reason");
+        if (detail is not null && UpdatePreflight.NormalizeDetail(detail) is null)
+            throw new InvalidDataException("Invalid startup update detail");
+        ServiceUpdateValidation.WriteAtomic(Path.Combine(directory, StartupResultFile),
+            Encoding.UTF8.GetBytes(result), 32);
+        var value = new StartupUpdateDetail(result, reason, detail, attemptId?.ToString("N"));
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(value, Json);
+        if (bytes.Length > MaxStartupDetailBytes)
+            throw new InvalidDataException("Startup update detail is too large");
+        ServiceUpdateValidation.WriteAtomic(Path.Combine(directory, StartupDetailFile), bytes, MaxStartupDetailBytes);
+    }
+
+    public static StartupUpdateDetail? ReadStartupDetail(string directory)
+    {
+        try
+        {
+            var path = Path.Combine(directory, StartupDetailFile);
+            if (!File.Exists(path) || new FileInfo(path).Length > MaxStartupDetailBytes
+                || (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                return null;
+            var value = JsonSerializer.Deserialize<StartupUpdateDetail>(File.ReadAllBytes(path), Json);
+            if (value is null || !UpdatePreflight.IsValidResult(value.Result)) return null;
+            if (value.Reason is not null && !UpdatePreflight.IsKnownReason(value.Reason)) return null;
+            if (value.Detail is not null && UpdatePreflight.NormalizeDetail(value.Detail) is null) return null;
+            if (value.AttemptId is not null && !AttemptIdPattern.IsMatch(value.AttemptId)) return null;
+            return value;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return null;
+        }
+    }
+
+    public static string? ReadStartupReason(string directory, string? result)
+    {
+        if (result is null) return null;
+        var detail = ReadStartupDetail(directory);
+        return detail is not null && detail.Result == result ? detail.Reason : null;
+    }
+
+    public static void WritePreflight(string directory, PreflightDiagnostics value)
+    {
+        if (!AttemptIdPattern.IsMatch(value.AttemptId)
+            || !UpdatePreflight.IsValidResult(value.Result)
+            || value.Reason is not null && !UpdatePreflight.IsKnownReason(value.Reason)
+            || value.Detail is not null && UpdatePreflight.NormalizeDetail(value.Detail) is null)
+            throw new InvalidDataException("Invalid preflight diagnostics");
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(value, Json);
+        if (bytes.Length > MaxPreflightBytes)
+            throw new InvalidDataException("Preflight diagnostics are too large");
+        ServiceUpdateValidation.WriteAtomic(Path.Combine(directory, PreflightFile), bytes, MaxPreflightBytes);
+    }
+
+    public static PreflightDiagnostics? ReadPreflight(string directory, Guid attemptId)
+    {
+        try
+        {
+            var path = Path.Combine(directory, PreflightFile);
+            if (!File.Exists(path) || new FileInfo(path).Length > MaxPreflightBytes
+                || (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                return null;
+            var value = JsonSerializer.Deserialize<PreflightDiagnostics>(File.ReadAllBytes(path), Json);
+            if (value is null || !AttemptIdPattern.IsMatch(value.AttemptId)
+                || !Guid.TryParseExact(value.AttemptId, "N", out var parsed) || parsed != attemptId
+                || !UpdatePreflight.IsValidResult(value.Result)
+                || value.Reason is not null && !UpdatePreflight.IsKnownReason(value.Reason)
+                || value.Detail is not null && UpdatePreflight.NormalizeDetail(value.Detail) is null)
+                return null;
+            return value;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
         {
             return null;
         }

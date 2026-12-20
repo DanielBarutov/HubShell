@@ -17,12 +17,15 @@ internal static class WindowsDesktopAclClient
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        var connected = false;
         try
         {
             await using var pipe = new NamedPipeClientStream(".", WindowsDesktopAclProtocol.PipeName,
                 PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
             await pipe.ConnectAsync(5000, timeout.Token);
-            VerifyServer(pipe);
+            connected = true;
+            if (VerifyServer(pipe) is { } serverFailure)
+                return Failed(serverFailure);
             using var writer = new StreamWriter(pipe, new System.Text.UTF8Encoding(false),
                 WindowsDesktopAclProtocol.MaxLineLength, leaveOpen: true);
             var request = new DesktopAclRequest(WindowsDesktopAclProtocol.Version, readOnlyDesktop,
@@ -39,24 +42,39 @@ internal static class WindowsDesktopAclClient
         {
             throw;
         }
+        catch (Exception) when (token.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(token);
+        }
         catch (Exception error)
         {
-            throw new IOException("Desktop ACL service is unavailable", error);
+            var failure = WindowsDesktopAclDiagnostics.Classify(error, CancellationToken.None,
+                connected ? DesktopAclFailureContext.Channel : DesktopAclFailureContext.PipeConnect);
+            return Failed(failure);
         }
     }
 
-    private static void VerifyServer(NamedPipeClientStream pipe)
+    private static DesktopAclResult Failed(DesktopAclFailure failure) =>
+        new(WindowsDesktopAclProtocol.Version, false, false, "desktop_acl", failure.Reason,
+            failure.HResult, failure.Win32 ?? 0, null);
+
+    private static DesktopAclFailure? VerifyServer(NamedPipeClientStream pipe)
     {
         if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out var processId))
-            throw new Win32Exception(Marshal.GetLastWin32Error());
+            return WindowsDesktopAclDiagnostics.Classify(new Win32Exception(Marshal.GetLastWin32Error()),
+                DesktopAclFailureContext.Channel, serviceStarting: true);
         if (processId == 0)
-            throw new InvalidOperationException("Desktop ACL pipe is not owned by the watchdog service");
+            return DesktopAclFailure.Create("service_starting");
         if (!GetNamedPipeServerSessionId(pipe.SafePipeHandle, out var sessionId))
-            throw new Win32Exception(Marshal.GetLastWin32Error());
+            return WindowsDesktopAclDiagnostics.Classify(new Win32Exception(Marshal.GetLastWin32Error()),
+                DesktopAclFailureContext.Channel, serviceStarting: true);
         if (sessionId != 0)
-            throw new InvalidOperationException("Desktop ACL pipe is not owned by the watchdog service");
+            return WindowsDesktopAclDiagnostics.Classify(
+                new IOException("Desktop ACL pipe is not owned by the watchdog service"),
+                DesktopAclFailureContext.Channel);
         // The image path is not read: an ordinary user cannot inspect a LocalSystem process's module;
         // the service validates the client identity instead.
+        return null;
     }
 
     [DllImport("kernel32.dll", SetLastError = true)]

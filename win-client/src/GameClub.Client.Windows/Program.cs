@@ -22,17 +22,44 @@ internal static class Program
         if (WindowsClientSetup.HandleStartup(args) || WindowsClientSetup.UseRunningWatchdog(args))
             return;
 
+        var preflight = args.Length is 1 or 2 && args[0] == "--update-preflight";
+        Guid? preflightAttempt = null;
+        if (preflight && args.Length == 2 && Guid.TryParseExact(args[1], "N", out var parsedAttempt))
+            preflightAttempt = parsedAttempt;
         using var instance = new Mutex(true, @"Local\HubShell.Client", out var firstInstance);
         if (!firstInstance)
         {
-            if (args is ["--update-preflight"]) Environment.ExitCode = 1;
+            if (preflight) Environment.ExitCode = 1;
             return;
         }
-        if (args is ["--update-preflight"])
+        if (preflight)
         {
             ClientLog.Initialize("windows-update-preflight");
-            Environment.ExitCode = UpdatePreflight.ToExitCode(
-                WindowsUpdatePreflight.CheckAsync().GetAwaiter().GetResult());
+            UpdatePreflightResult outcome;
+            try
+            {
+                outcome = WindowsUpdatePreflight.CheckAsync().GetAwaiter().GetResult();
+            }
+            catch (Exception error)
+            {
+                ClientLog.Exception("update.preflight", error, "preflight failed");
+                outcome = new(UpdatePreflight.PreflightFailed, UpdateDetail.Error(error));
+            }
+            if (preflightAttempt is { } attemptId)
+            {
+                try
+                {
+                    UpdateIpcProtocol.WritePreflight(AppContext.BaseDirectory, new PreflightDiagnostics(
+                        attemptId.ToString("N"),
+                        outcome.Reason is null ? UpdatePreflight.Current : UpdatePreflight.Deferred,
+                        outcome.Reason, outcome.Detail));
+                }
+                catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
+                {
+                    ClientLog.Warning("update.preflight", $"write_failed error={error.GetType().Name}");
+                }
+            }
+            Environment.ExitCode = UpdatePreflight.ToExitCode(outcome.Reason);
             return;
         }
 

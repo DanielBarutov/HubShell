@@ -30,6 +30,7 @@ export type BackendWorkstation = {
   session_snapshot?: BackendSessionSnapshot | null;
   windows_restrictions_applied_version?: string | null;
   windows_restrictions_failed_version?: string | null;
+  windows_restrictions_failed_reason?: string | null;
 };
 
 export type WindowsRestrictions = {

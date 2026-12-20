@@ -43,10 +43,15 @@ internal static class ServiceUpdatePlanner
         return !string.Equals(ClientExecutableInstaller.Hash(path), component.Sha256, StringComparison.Ordinal);
     }
 
-    internal static bool HasUnfinishedJournal(ServiceUpdatePaths paths)
+    internal static bool HasUnfinishedJournal(ServiceUpdatePaths paths) =>
+        HasUnfinishedJournal(paths, out _);
+
+    internal static bool HasUnfinishedJournal(ServiceUpdatePaths paths, out string stage)
     {
+        stage = string.Empty;
         if (!File.Exists(paths.JournalPath)) return false;
         var journal = ServiceUpdateFiles.ReadJournal(paths);
+        stage = journal.Stage;
         return !ServiceUpdateConfirmation.IsTerminal(journal.Stage);
     }
 

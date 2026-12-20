@@ -29,6 +29,7 @@ export type Workstation = {
     zoneId: string | null;
     appliedVersion?: string | null;
     failedVersion?: string | null;
+    failedReason?: string | null;
   };
   sessionSnapshot?: import("./api/types").BackendSessionSnapshot | null;
 };

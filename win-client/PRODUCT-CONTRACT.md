@@ -713,10 +713,37 @@ IPC завершения установки не снимает несовмес
 не запускает новую попытку. Deployment ID и барьер ПК сохраняются; требуется
 новый раунд готовности/финансовая сверка и двойное подтверждение запуска.
 Здоровые ПК не затрагиваются. Автоматического вытеснения failed задания нет.
+
+2026-12-20 — план 50 (TASK-50): проверка обновления различает конечный `result`
+(`current|updated|deferred|unavailable|rolled_back|failed`) и стабильный
+machine-readable `reason` с безопасным `detail` (типы исключений/HRESULT/Win32,
+HTTP/gRPC status, timeout, счётчики pending outbox/portal/transfer/minute/
+server-events, `ledger_status`, active/pending, стадия service journal,
+enrollment; без секретов, содержимого ledger, хешей, токенов, ПДн и текста
+ошибок). Причины передаются через exit code preflight-процесса и
+`.update-preflight.json`, named-pipe IPC (`ErrorCode`/`ErrorDetail`),
+`.startup-update-detail.json` рядом с совместимым coarse
+`.startup-update-result`, `UpdateProgress` окна HubUpdater и `client.log`/Event
+Log. В heartbeat добавляется capability `startup-update.reason=<reason>`, если
+reason задан и не совпадает с result; локальный `reason=deferred` не
+используется, неизвестное получает конкретный fallback (`preflight_failed`/
+`gui_not_ready`). Watchdog/Worker/Updater пишут lifecycle `update_stage` и ровно
+один итог `update_result` на попытку (`attempt_id/watchdog/old/target/source/
+stage/result/reason[/detail]/elapsed_ms`): успех — `result=current
+reason=current` или `result=updated reason=client_ready|service_ready`;
+worker-owned попытку Watchdog не дублирует; неудачный/откатившийся исход
+содержит stage+reason+detail; неизвестные поля/reason отбрасывает allowlist
+Alloy. Хеши релизов остаются локально: в Loki вместо `commit-…` — `unknown`.
+Операторский web UI показывает понятную причину, код и что делать, а
+неизвестный код — как код без падения; для Xbox поле скрыто. `v2-local-ledger.json`
+и `.tmp` не удаляются, серверная сверка не ослабляется; общий сбор логов и
+Alloy-пути, ACL Desktop — TASK-63/TASK-62; реальная Windows-проверка
+(DPAPI/SCM/WTS/pipe/Event Log) и PC9/VIP3 остаются отдельной проверкой и не
+считаются доказанными Linux-тестами.
 ## Ограничения Windows-клиента (целевое поведение #11)
 
 Alloy передаёт версию настроек, этап и код ошибки ограничений. Для сбоя ACL
-разрешён путь к штатной папке Desktop. Для других ошибок клиента удалённая
+абсолютный путь к Desktop остаётся локально. Для других ошибок клиента удалённая
 диагностика передаёт место сбоя, типы вложенных исключений и коды, без исходного
 текста сетевых ответов, аргументов и токенов.
 
@@ -735,3 +762,18 @@ heartbeat не снимает действующие ограничения. В�
 Временный профиль Chrome в обслуживании отделён от игрового и очищается при выходе.
 Следующий вход ждёт локальной очистки и, после снятия ограничений, подтверждения
 сервером отчёта о возврате. Сам возврат выполняется и без сети.
+
+Ошибки ACL рабочего стола классифицируются по безопасным кодам: ожидаемая гонка
+старта службы (`pipe_not_ready`, `service_starting`) до 5 быстрых попыток с
+backoff 1/2/4/8 секунд остаётся `retry` в логах `windows-restrictions` и не
+показывается оператору как ошибка, но вход заблокирован до успешного применения;
+после исчерпания или для реальной причины (`access_denied`, `acl_changed`,
+`desktop_writable`, `redirected_path`, `timeout`, `io_error`,
+`protected_state_error`, `invalid_state`, `windows_error`, `operation_failed`,
+`policy_conflict`, `layout_missing`) статус показывает безопасный код, а редкие
+повторы продолжаются с задержкой 30 секунд до автоматического восстановления.
+Уникальная причина логируется один раз с `stage`, `hresult`, `win32`, попытками
+и временем; повтор не дублируется, успешное восстановление пишет `recovered` и
+сбрасывает серию. Безопасный код причины передаётся в GUI-статусе и в heartbeat
+`failed_reason` только из общего allowlist. Ошибка ACL никогда не считается
+успешным применением: Desktop остаётся защищённым, пока ACL не подтверждён.

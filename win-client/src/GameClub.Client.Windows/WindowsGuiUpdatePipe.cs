@@ -62,7 +62,9 @@ internal sealed class WindowsGuiUpdatePipe
                     if (request is null || request.Command is not ("status" or "prepare" or "close" or "release"
                         or "manual-request" or "manual-ready" or "manual-result")) continue;
                     var result = await _handle(request, timeout.Token);
-                    await writer.WriteLineAsync(JsonSerializer.Serialize(result, UpdateIpcProtocol.Json).AsMemory(), timeout.Token);
+                    var response = JsonSerializer.Serialize(result, UpdateIpcProtocol.Json);
+                    if (Encoding.UTF8.GetByteCount(response) > 4096) continue;
+                    await writer.WriteLineAsync(response.AsMemory(), timeout.Token);
                     await writer.FlushAsync(timeout.Token);
                     if (result.Closing) _close();
                 }

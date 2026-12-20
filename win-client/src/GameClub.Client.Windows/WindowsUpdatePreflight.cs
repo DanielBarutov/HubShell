@@ -14,7 +14,7 @@ namespace GameClub.Client.Windows;
 [SupportedOSPlatform("windows")]
 internal static class WindowsUpdatePreflight
 {
-    internal static async Task<string?> CheckAsync()
+    internal static async Task<UpdatePreflightResult> CheckAsync()
     {
         V2LocalLedgerStorageSnapshot? snapshot;
         try
@@ -22,36 +22,63 @@ internal static class WindowsUpdatePreflight
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
             snapshot = await new ProtectedV2LocalLedgerStore().ReadAsync(timeout.Token);
         }
-        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or CryptographicException
-            or FormatException or JsonException or OperationCanceledException)
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
+            or CryptographicException or FormatException or JsonException or OperationCanceledException
+            or System.ComponentModel.Win32Exception or System.Security.SecurityException)
         {
-            return Refuse(UpdatePreflight.LedgerUnreadable, error.GetType().Name);
+            return Refuse(UpdatePreflight.LedgerUnreadable, UpdateDetail.Error(error));
         }
         return await CheckFactsAsync(snapshot, CancellationToken.None);
     }
 
-    internal static async Task<string?> CheckFactsAsync(V2LocalLedgerStorageSnapshot? snapshot, CancellationToken token)
+    internal static async Task<UpdatePreflightResult> CheckFactsAsync(V2LocalLedgerStorageSnapshot? snapshot,
+        CancellationToken token)
     {
-        if (snapshot is null) return null;
+        if (snapshot is null) return UpdatePreflightResult.Ready;
         if (snapshot.Ledger.Status is V2LocalSessionStatus.Active or V2LocalSessionStatus.NeedsReview)
-            return Refuse(UpdatePreflight.Deferred, $"ledger_status={snapshot.Ledger.Status}");
-        if (snapshot.PendingOutbox.Count != 0 || snapshot.PendingPortalPackagePurchase is not null
-            || snapshot.PendingSourceTransfer is not null
-            || snapshot.PendingMinuteBonusRequest is not null || snapshot.MinuteBonusCancellationPending
-            || snapshot.ServerEventIssues?.Count > 0)
-            return Refuse(UpdatePreflight.Deferred, "local_pending_facts_or_operations");
+        {
+            var reason = snapshot.Ledger.Status == V2LocalSessionStatus.Active
+                ? UpdatePreflight.LedgerActive : UpdatePreflight.LedgerNeedsReview;
+            return Refuse(reason, $"ledger_status={snapshot.Ledger.Status}");
+        }
+        var outbox = snapshot.PendingOutbox.Count;
+        var portal = snapshot.PendingPortalPackagePurchase is null ? 0 : 1;
+        var transfer = snapshot.PendingSourceTransfer is null ? 0 : 1;
+        var minute = snapshot.PendingMinuteBonusRequest is not null || snapshot.MinuteBonusCancellationPending ? 1 : 0;
+        var serverEvents = snapshot.ServerEventIssues?.Count ?? 0;
+        if (outbox != 0 || portal != 0 || transfer != 0 || minute != 0 || serverEvents != 0)
+            return Refuse(UpdatePreflight.PendingFacts,
+                UpdateDetail.Pending(outbox, portal, transfer, minute, serverEvents));
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(8));
         try
         {
             var origin = DeploymentSettings.V2EventsHttpAddress;
-            if (origin is null) return Refuse(UpdatePreflight.ServerRejected, "server_address_missing");
+            if (origin is null) return Refuse(UpdatePreflight.ServerAddressMissing, null);
             using var enrollment = new V2DeviceEnrollmentTokenProvider(
                 DeploymentSettings.GrpcAddress, DeploymentSettings.EnvironmentName);
-            var accessToken = await enrollment.GetAccessTokenAsync(timeout.Token);
+            string? accessToken;
+            try
+            {
+                accessToken = await enrollment.GetAccessTokenAsync(timeout.Token);
+            }
+            catch (DeviceEnrollmentPendingException)
+            {
+                return Refuse(UpdatePreflight.DeviceNotEnrolled, "enrollment=Pending");
+            }
+            catch (DeviceEnrollmentDisabledException)
+            {
+                return Refuse(UpdatePreflight.DeviceNotEnrolled, "enrollment=Disabled");
+            }
+            catch (DeviceEnrollmentRejectedException)
+            {
+                return Refuse(UpdatePreflight.DeviceNotEnrolled, "enrollment=Rejected");
+            }
             if (string.IsNullOrEmpty(accessToken))
-                return Refuse(UpdatePreflight.ServerRejected, "device_token_unavailable");
+                return Refuse(UpdatePreflight.DeviceTokenUnavailable, null);
+            if (string.IsNullOrWhiteSpace(enrollment.DeviceId))
+                return Refuse(UpdatePreflight.DeviceUnbound, null);
             var endpoint = new Uri(origin, "/api/v1/client-updates/gui/facts-confirmed"
                 + $"?session_id={snapshot.Ledger.SessionId:D}&last_sequence={snapshot.Ledger.NextSequence - 1}");
             if (snapshot.Ledger.PreviousPayloadHash is { } hash)
@@ -64,40 +91,42 @@ internal static class WindowsUpdatePreflight
             var status = (int)response.StatusCode;
             if (!response.IsSuccessStatusCode)
                 return Refuse(status is 408 or 429 or >= 500 ? UpdatePreflight.ServerUnavailable
-                    : UpdatePreflight.ServerRejected, $"http_status={status}");
+                    : UpdatePreflight.ServerRejected, FormattableString.Invariant($"http_status={status}"));
             var body = await response.Content.ReadFromJsonAsync<JsonElement>(timeout.Token);
             return body.GetProperty("confirmed").GetBoolean()
-                ? null : Refuse(UpdatePreflight.CheckpointUnconfirmed, "confirmed=false");
+                ? UpdatePreflightResult.Ready
+                : Refuse(UpdatePreflight.CheckpointUnconfirmed, "confirmed=false");
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         {
-            return Refuse(UpdatePreflight.ServerUnavailable, "timeout");
+            return Refuse(UpdatePreflight.ServerUnavailable, UpdateDetail.Timeout);
         }
         catch (RpcException error)
         {
             token.ThrowIfCancellationRequested();
-            return Refuse(timeout.IsCancellationRequested || error.StatusCode is StatusCode.Unavailable or StatusCode.DeadlineExceeded
-                or StatusCode.ResourceExhausted ? UpdatePreflight.ServerUnavailable : UpdatePreflight.ServerRejected,
+            return Refuse(timeout.IsCancellationRequested || error.StatusCode is StatusCode.Unavailable
+                    or StatusCode.DeadlineExceeded or StatusCode.ResourceExhausted
+                    ? UpdatePreflight.ServerUnavailable : UpdatePreflight.ServerRejected,
                 $"grpc_status={error.StatusCode}");
         }
         catch (HttpRequestException error)
         {
             return Refuse(error.HttpRequestError is HttpRequestError.NameResolutionError
-                or HttpRequestError.ConnectionError or HttpRequestError.ResponseEnded
-                ? UpdatePreflight.ServerUnavailable : UpdatePreflight.ServerRejected,
-                error.HttpRequestError.ToString());
+                    or HttpRequestError.ConnectionError or HttpRequestError.ResponseEnded
+                    ? UpdatePreflight.ServerUnavailable : UpdatePreflight.ServerRejected,
+                UpdateDetail.FromException(error));
         }
         catch (Exception error) when (error is ArgumentException or JsonException or InvalidOperationException
-            or KeyNotFoundException or DeviceEnrollmentPendingException or DeviceEnrollmentDisabledException
-            or DeviceEnrollmentRejectedException)
+            or KeyNotFoundException)
         {
-            return Refuse(UpdatePreflight.ServerRejected, error.GetType().Name);
+            return Refuse(UpdatePreflight.ServerRejected, $"error={error.GetType().Name}");
         }
     }
 
-    private static string Refuse(string reason, string detail)
+    private static UpdatePreflightResult Refuse(string reason, string? detail)
     {
-        ClientLog.Warning("update.preflight", $"deferred reason={reason} detail={detail}");
-        return reason;
+        ClientLog.Warning("update.preflight", detail is null
+            ? $"deferred reason={reason}" : $"deferred reason={reason} detail={detail}");
+        return new(reason, UpdatePreflight.NormalizeDetail(detail));
     }
 }

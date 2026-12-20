@@ -107,10 +107,13 @@ it("сохраняет независимые ограничения и пока
       { ...pc, id: "2", name: "Второй", windowsRestrictions: { zoneId: "vip", appliedVersion: "previous" } },
       { ...pc, id: "3", name: "Третий", windowsRestrictions: { zoneId: "vip", failedVersion: version } },
       { ...pc, id: "4", name: "Xbox", equipmentType: "xbox", windowsRestrictions: { zoneId: "vip" } },
+      { ...pc, id: "5", name: "Четвёртый", windowsRestrictions: { zoneId: "vip", failedVersion: version, failedReason: "access_denied" } },
     ]} />);
   expect(screen.getByText(/^Применено/).closest("li")).toHaveTextContent("Первый");
   expect(screen.getByText(/^Ожидает применения/).closest("li")).toHaveTextContent("Второй");
   expect(screen.getByText("Ошибка").closest("li")).toHaveTextContent("Третий");
+  expect(screen.getByText("Ошибка · access_denied").closest("li")).toHaveTextContent("Четвёртый");
+  expect(screen.getByText("Ошибка · access_denied")).toHaveAttribute("title", "access_denied");
   expect(screen.queryByText("Xbox")).not.toBeInTheDocument();
 
   const controls = within(screen.getByRole("group", { name: "Ограничения Windows-клиента" }));

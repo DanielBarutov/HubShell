@@ -9,6 +9,9 @@ Watchdog и Group Policy. Для диагностики обоев клиент 
 Интеграция в Git-стек проверена, ревью `APPROVED`. Профиль `client-logs`,
 сервис `client-loki-push`. В будущий коммит включить конфиг
 `deploy/observability/client-loki-push.conf`. Production не менялся.
+Тот же сервис отдаёт единый модуль `/alloy/hubshell.alloy` из read-only
+volume каталога `win-client/deploy/alloy`; локальный `config.alloy` на ПК
+импортирует его через `import.http` (см. `win-client/deploy/alloy/README.md`).
 
 Цель: читать логи HubShell и события применения политик из Grafana,
 не открывая Loki напрямую и не меняя поведение клиента.

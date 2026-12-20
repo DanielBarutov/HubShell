@@ -171,7 +171,8 @@ public sealed class ClientSessionCoordinator
         Func<string?>? readStartupUpdateResult = null,
         Action<WorkstationWallpaperSnapshot?>? onWallpaperReceived = null,
         Func<WindowsRestrictionsReportSnapshot?>? readWindowsRestrictionsReport = null,
-        Action<WorkstationHeartbeatSnapshot>? onWindowsRestrictionsReceived = null)
+        Action<WorkstationHeartbeatSnapshot>? onWindowsRestrictionsReceived = null,
+        Func<string?, string?>? readStartupUpdateReason = null)
     {
         ClientConnectionState? lastLoggedHeartbeatState = null;
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(10));
@@ -180,9 +181,16 @@ public sealed class ClientSessionCoordinator
             try
             {
                 var updateResult = readStartupUpdateResult?.Invoke();
-                var reportedCapabilities = updateResult is null
-                    ? capabilities
-                    : capabilities.Append("startup-update.result=" + updateResult).ToArray();
+                var updateReason = updateResult is null ? null : readStartupUpdateReason?.Invoke(updateResult);
+                IReadOnlyCollection<string> reportedCapabilities = capabilities;
+                if (updateResult is not null)
+                {
+                    var list = capabilities.ToList();
+                    list.Add("startup-update.result=" + updateResult);
+                    if (!string.IsNullOrWhiteSpace(updateReason) && updateReason != updateResult)
+                        list.Add("startup-update.reason=" + updateReason);
+                    reportedCapabilities = list;
+                }
                 var heartbeat = await _backendClient.SendHeartbeatAsync(
                     deviceId,
                     clientVersion,

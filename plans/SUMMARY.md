@@ -1,5 +1,47 @@
 # GameClub / HubShell — сводка проекта
 
+### 2026-12-20 — ACL Desktop: классификация сбоев, повтор и восстановление (TASK-62)
+
+Ожидаемая гонка старта (`pipe_not_ready`/`service_starting`) отделена от
+реальных отказов ACL (`access_denied`, `acl_changed`, `desktop_writable`,
+`redirected_path`, `timeout`, `io_error`, `protected_state_error`,
+`invalid_state`, `windows_error` и др.) общим классификатором с `stage`,
+`hresult`, `win32` и без сырых сообщений исключений. Трекер попыток ведёт
+серию до 5 быстрых попыток с backoff `1/2/4/8/30s`, пишет уникальную причину
+один раз, `retry`/`recovered`/`failed` с `attempts`/`elapsed_ms`, не
+подавляет новый отказ после успеха. Watchdog повторяет защиту при отказе
+`Handle` (`_restrictionDirty`); GUI-координатор не показывает гонку старта
+ошибкой оператору, блокирует вход до подтверждённого ACL и передаёт безопасный
+`failed_reason` в статус и heartbeat; backend валидирует allowlist и отдаёт
+его в HTTP, frontend показывает код причины. Обновлены proto, контракты,
+8 Alloy-конфигов, `check_pipeline.py` и README.
+
+Проверено на Linux: 462/462 .NET-тестов, сборка Windows solution Release x64
+без предупреждений/ошибок, backend targeted 7 passed/3 skipped (нет DSN),
+Ruff/format, frontend targeted 6 passed + typecheck/build, `py_compile` и
+`test_club_bundle_matches_pc9`, `git diff --check`. `alloy` и `graphify`
+недоступны в PATH; живой Loki, PC9/VIP3, локальные логи и нативная проверка
+ACL/pipe/Watchdog на Windows остаются открытыми.
+
+### 2026-12-20 — точные причины deferred и полное логирование обновления (TASK-50)
+
+Введены стабильные `reason` + безопасный `detail` для всех исходов обновления;
+`deferred` больше не blind (ledger active/needs_review, pending facts по типам,
+ledger read/DPAPI с типом/HRESULT, сеть/сервер, checkpoint, gui_not_ready, state
+fault, привязка/токен, service journal, `preflight_failed`). Причины передаются
+через exit code/файл preflight, IPC `ErrorCode`/`ErrorDetail`, `.startup-update-detail.json`,
+`UpdateProgress`/HubUpdater, heartbeat `startup-update.reason=` и логи. Watchdog,
+ServiceUpdateWorker и UpdateWorker пишут `update_stage` и ровно один `update_result`
+с `old=`, `reason`, `detail`, успех `current/updated` с причиной; worker-owned не
+дублируется. UI показывает причину, код и действие в карточке ПК и настройках;
+обновлены контракты, runbook, 8 конфигов Alloy и `check_pipeline.py`.
+
+Проверено на Linux: 462/462 .NET-тестов (целевые 128/128), четыре Windows-сборки
+Release x64 без предупреждений, targeted Vitest 32/32, frontend typecheck/build,
+`py_compile`, `git diff --check`; полный frontend набор 185/187 с двумя посторонними
+падениями. `alloy`/живой Loki, браузер, PC9/VIP3 и native Windows (DPAPI/ACL/SCM/
+named pipe/Event Log) не проверены; PC9/VIP3 требуют локальных логов/доступа к ПК.
+
 ### 2026-12-20 — сброс цветовых настроек NVIDIA при старте клиента (TASK-61)
 
 Windows-клиент при обычном старте до запуска Avalonia/показа access-gate

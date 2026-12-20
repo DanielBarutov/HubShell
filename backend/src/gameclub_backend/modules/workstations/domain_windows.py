@@ -4,6 +4,25 @@ import uuid
 
 MAINTENANCE_LIFT_MINUTES = 30
 
+FAILED_REASON_CODES = frozenset(
+    {
+        "access_denied",
+        "windows_error",
+        "protected_state_error",
+        "invalid_state",
+        "policy_conflict",
+        "layout_missing",
+        "acl_changed",
+        "desktop_writable",
+        "redirected_path",
+        "io_error",
+        "operation_failed",
+        "timeout",
+        "pipe_not_ready",
+        "service_starting",
+    }
+)
+
 
 @dataclasses.dataclass(frozen=True)
 class WindowsRestrictions:
@@ -30,3 +49,4 @@ class WindowsRestrictions:
 class WindowsRestrictionsReport:
     applied_version: str | None = None
     failed_version: str | None = None
+    failed_reason: str | None = None

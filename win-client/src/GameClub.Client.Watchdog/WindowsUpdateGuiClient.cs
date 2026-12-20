@@ -37,7 +37,7 @@ internal sealed class WindowsUpdateGuiClient
         await writer.WriteLineAsync(JsonSerializer.Serialize(request, UpdateIpcProtocol.Json).AsMemory(), timeout.Token);
         await writer.FlushAsync(timeout.Token);
         var line = await reader.ReadLineAsync(timeout.Token);
-        if (line is null || line.Length > 16384) throw new InvalidDataException("Invalid GUI update reply");
+        if (line is null || Encoding.UTF8.GetByteCount(line) > 4096) throw new InvalidDataException("Invalid GUI update reply");
         var result = JsonSerializer.Deserialize<UpdateIpcStatus>(line, UpdateIpcProtocol.Json)
             ?? throw new InvalidDataException("Missing GUI update reply");
         if (result.ProtocolVersion != 1 || result.PendingFacts < 0 || result.LastSequence < 0)
