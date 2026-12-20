@@ -54,6 +54,61 @@ function renderSale() {
 }
 
 describe("Окно продажи", () => {
+  it("убирает прежнюю подсказку сразу после изменения поиска покупателя", async () => {
+    // Пока новый поиск не ответил, оператор не может выбрать результат старого.
+    const client = { id: "client-1", nickname: "NightFox", phone: "+79990000000", balance: 0, bonus: 0, category: "Обычная" };
+    render(
+      <SaleWorkspace pc={pc} initialClient={null} initialProduct={null}
+        clients={[client]} cashShifts={[]} tariffs={tariffs} products={products}
+        categories={categories} onClose={vi.fn()} onSaved={vi.fn()} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Зарегистрированный клиент/ }));
+    const search = screen.getByRole("textbox", { name: "Клиент для продажи" });
+    fireEvent.change(search, { target: { value: "Night" } });
+    await screen.findByRole("button", { name: /NightFox/ });
+
+    fireEvent.change(search, { target: { value: "Other" } });
+    expect(screen.queryByRole("button", { name: /NightFox/ })).not.toBeInTheDocument();
+  });
+
+  it.each(["товар", "пакет времени"])("не оформляет %s без выбранного зарегистрированного клиента", (item) => {
+    // Проверяет, что поиск без выбора покупателя не приводит к оплате или успеху.
+    const sellProduct = vi.fn().mockResolvedValue({ status: "completed" });
+    const purchaseEntitlement = vi.fn().mockResolvedValue({ settlement_status: "settled" });
+    const onSaved = vi.fn();
+    render(
+      <SaleWorkspace
+        api={{ sellProduct, purchaseEntitlement } as unknown as GameClubApi}
+        pc={pc}
+        initialClient={null}
+        initialProduct={null}
+        clients={[]}
+        cashShifts={[]}
+        tariffs={tariffs}
+        products={products}
+        categories={categories}
+        onClose={vi.fn()}
+        onSaved={onSaved}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Зарегистрированный клиент/ }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Клиент для продажи" }), { target: { value: "Ni" } });
+    if (item === "товар") {
+      fireEvent.click(screen.getByRole("tab", { name: /Товары и напитки/ }));
+    }
+    fireEvent.click(screen.getByRole("button", { name: item === "товар" ? /Вода/ : /Общий час/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Перевод/ }));
+    const submitButton = screen.getByRole("button", { name: /Оформить продажу/ });
+    fireEvent.submit(submitButton.closest("form")!);
+
+    expect(sellProduct).not.toHaveBeenCalled();
+    expect(purchaseEntitlement).not.toHaveBeenCalled();
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent("Выберите зарегистрированного клиента");
+    expect(submitButton).toBeDisabled();
+  });
+
   it.each(["cash", "balance", "mixed"])("повторяет только неподтверждённый пакет с прежней оплатой: %s", async (payment) => {
     const purchase = vi.fn()
       .mockResolvedValueOnce({ id: "first", settlement_status: "settled" })

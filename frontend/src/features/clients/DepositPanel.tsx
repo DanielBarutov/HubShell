@@ -38,9 +38,9 @@ export function DepositPanel({
   const [depositPaymentMethod, setDepositPaymentMethod] = useState<"cash" | "transfer" | "mixed">("cash");
   const [cashPartAmount, setCashPartAmount] = useState("");
   const [transferPartAmount, setTransferPartAmount] = useState("");
-  const [liveResult, setLiveResult] = useState<Client | undefined>(initialClient);
+  const [liveResult, setLiveResult] = useState<{ query: string; client?: Client }>();
   const [selectedSessionId, setSelectedV2SessionId] = useState(target?.sessionId ?? "");
-  const [recipientChangeConfirmed, setRecipientChangeConfirmed] = useState(false);
+  const [confirmedRecipientId, setConfirmedRecipientId] = useState<string>();
   const [searchError, setSearchError] = useState<string | null>(null);
   const [deliveryMessage, setDeliveryMessage] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -53,31 +53,22 @@ export function DepositPanel({
   const normalizedDigits = normalized.replace(/\D/g, "");
   const searchField = getSearchField(normalized);
   const ready = searchField !== null;
+  const usesInitialClient = initialClient != null
+    && (target != null || normalized === initialClient.nickname.trim().toLowerCase());
 
   useEffect(() => {
-    if (pendingBonusAdjustment || pendingDeposit) return undefined;
-    if (target) {
-      setLiveResult(initialClient);
-      return undefined;
-    }
-    if (!api) {
-      setLiveResult(undefined);
-      return undefined;
-    }
-    if (!searchField) {
-      setLiveResult(undefined);
-      return undefined;
-    }
+    if (pendingBonusAdjustment || pendingDeposit || target || usesInitialClient || !api || !searchField) return undefined;
     let active = true;
     const timer = window.setTimeout(async () => {
       try {
         const found = await api.searchClients(normalized, searchField);
         if (active) {
-          setLiveResult(found[0] ? toUiClient(found[0]) : undefined);
+          setLiveResult({ query: normalized, client: found[0] ? toUiClient(found[0]) : undefined });
           setSearchError(null);
         }
       } catch (error) {
         if (active) {
+          setLiveResult(undefined);
           setSearchError(error instanceof ApiError ? error.message : "Не удалось выполнить поиск");
         }
       }
@@ -86,13 +77,15 @@ export function DepositPanel({
       active = false;
       window.clearTimeout(timer);
     };
-  }, [api, initialClient, normalized, searchField, target, pendingBonusAdjustment, pendingDeposit]);
+  }, [api, normalized, searchField, target, usesInitialClient, pendingBonusAdjustment, pendingDeposit]);
 
-  const result = api
-    ? liveResult
-    : ready
-      ? clientList.find((client) => client.nickname.toLowerCase().includes(normalized) || (normalizedDigits.length > 0 && client.phone.replace(/\D/g, "").includes(normalizedDigits)))
-      : undefined;
+  const result = usesInitialClient
+    ? initialClient
+    : target || !ready
+      ? undefined
+      : api
+        ? liveResult?.query === normalized ? liveResult.client : undefined
+        : clientList.find((client) => client.nickname.toLowerCase().includes(normalized) || (normalizedDigits.length > 0 && client.phone.replace(/\D/g, "").includes(normalizedDigits)));
   const activeTargets = bonusOnly || !result
     ? []
     : findActiveDepositTargets(result.id, workstations);
@@ -116,7 +109,8 @@ export function DepositPanel({
     }
   }, [selectedInitialClient, bonusOnly]);
 
-  const recipientChanged = !depositTarget && Boolean(initialClient && result && result.id !== initialClient.id);
+  const recipientChanged = Boolean(initialClient && result && result.id !== initialClient.id);
+  const recipientChangeConfirmed = confirmedRecipientId === result?.id;
 
   const submit = async () => {
     if (!result || submitInFlight.current || deliveryMessage) {
@@ -294,10 +288,19 @@ export function DepositPanel({
       {requiresTargetSelection && <p>У клиента открыто несколько игр. Выберите компьютер для зачисления.</p>}
       <label className="search-field input input-sm w-full border-base-300 bg-base-200">
         <Search size={16} aria-hidden="true" />
-        <input aria-label="Ник или номер телефона" autoFocus={!initialClient && !depositTarget} value={query} disabled={Boolean(depositTarget || pendingBonusAdjustment || pendingDeposit)} onChange={(event) => { setQuery(event.target.value); setRecipientChangeConfirmed(false); }} placeholder="Ник или номер телефона" />
+        <input aria-label="Ник или номер телефона" autoFocus={!initialClient && !target} value={query} disabled={Boolean(target || pendingBonusAdjustment || pendingDeposit)} onChange={(event) => {
+          const value = event.target.value;
+          setQuery(value);
+          if (value.trim().toLowerCase() !== normalized) {
+            setLiveResult(undefined);
+            setSearchError(null);
+            setConfirmedRecipientId(undefined);
+            setSelectedV2SessionId("");
+          }
+        }} placeholder="Ник или номер телефона" />
       </label>
-      {ready && result && <div className="client-result flex items-center gap-3 rounded-lg border border-primary/20! bg-base-200/55! p-3"><div className="client-avatar grid h-9 w-9 shrink-0 place-items-center rounded-full bg-primary! text-sm font-bold text-primary-content!">{result.nickname.slice(0, 2).toUpperCase()}</div><div><strong>{result.nickname}</strong><span>{formatRussianPhone(result.phone)}</span></div></div>}
-      {ready && !result && <div className="empty-result rounded-lg border border-primary/20! bg-base-200/55! p-3 text-sm text-base-content/60!" role="status" aria-live="polite">{searchError || "Клиент не найден"}</div>}
+      {result && <div className="client-result flex items-center gap-3 rounded-lg border border-primary/20! bg-base-200/55! p-3"><div className="client-avatar grid h-9 w-9 shrink-0 place-items-center rounded-full bg-primary! text-sm font-bold text-primary-content!">{result.nickname.slice(0, 2).toUpperCase()}</div><div><strong>{result.nickname}</strong><span>{formatRussianPhone(result.phone)}</span></div></div>}
+      {ready && !result && <div className="empty-result rounded-lg border border-primary/20! bg-base-200/55! p-3 text-sm text-base-content/60!" role="status" aria-live="polite">{searchError || (api && !target && liveResult?.query !== normalized ? "Ищем клиента…" : "Клиент не найден")}</div>}
     </section>
     {!target && activeTargets.length > 1 && <label className="amount-field deposit-target-field">Игровое место
         <select className="select select-sm"
@@ -315,7 +318,7 @@ export function DepositPanel({
       </select>
     </label>}
     {depositTarget && (target || activeTargets.length === 1) && <div className="deposit-session-route flex items-center justify-between gap-3 rounded-lg border border-primary/15! bg-base-200/55! p-3 text-xs text-base-content/60!"><span>Игровое место</span><strong>{depositTarget.workstationName}</strong></div>}
-    {recipientChanged && <label className="settings-checkbox mt-2 flex cursor-pointer items-center gap-3 text-sm"><input className="toggle toggle-primary toggle-sm" type="checkbox" disabled={Boolean(pendingDeposit)} checked={recipientChangeConfirmed} onChange={(event) => setRecipientChangeConfirmed(event.target.checked)} /> Подтверждаю смену получателя с «{initialClient?.nickname}» на «{result?.nickname}»</label>}
+    {recipientChanged && <label className="settings-checkbox mt-2 flex cursor-pointer items-center gap-3 text-sm"><input className="toggle toggle-primary toggle-sm" type="checkbox" disabled={Boolean(pendingBonusAdjustment || pendingDeposit)} checked={recipientChangeConfirmed} onChange={(event) => setConfirmedRecipientId(event.target.checked ? result?.id : undefined)} /> Подтверждаю смену получателя с «{initialClient?.nickname}» на «{result?.nickname}»</label>}
     {result && !deliveryMessage && <div className="deposit-fields flex flex-col gap-3 border-t border-primary/15! pt-4">
       {!bonusOnly && <>
         <label className="amount-field flex flex-col gap-1 text-xs text-base-content/60!">Сумма пополнения<input className="input input-sm" aria-label="Сумма пополнения в рублях" ref={amountInput} inputMode="decimal" disabled={Boolean(pendingDeposit)} value={amount} onChange={(event) => setAmount(event.target.value)} /> <span>₽</span></label>

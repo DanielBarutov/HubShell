@@ -41,6 +41,7 @@ import { DateTimePicker } from "../../shared/components/DateTimePicker";
 import { MetricCard } from "../../shared/components/MetricCard";
 import { Segmented } from "../../shared/components/Segmented";
 import {
+  ANALYTICS_TIME_ZONE,
   getAnalyticsDataState,
   getAnalyticsDateInputValue,
   getAnalyticsPeriodBounds,
@@ -1377,7 +1378,8 @@ export function Dashboard({
       >
         <div className="relative z-10">
           <p className="mb-1 text-sm text-base-content/65!">
-            {new Date(2026, 9, 3).toLocaleDateString("ru-RU", {
+            {new Date().toLocaleDateString("ru-RU", {
+              timeZone: ANALYTICS_TIME_ZONE,
               weekday: "long",
               day: "numeric",
               month: "long",

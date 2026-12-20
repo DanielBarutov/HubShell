@@ -186,7 +186,11 @@ export function BookingPanel({
           <span className="field-hint text-xs text-base-content/60!">
             необязательно
           </span>
-          <div className="input input-sm flex items-center gap-2"><Search size={16} className="shrink-0 text-base-content/60!" /><input className="min-w-0 grow bg-transparent outline-none" aria-label="Клиент" value={clientQuery} onChange={(event) => { setClientQuery(event.target.value); setClientId(undefined); }} placeholder="Введите 3 буквы или 4 цифры" /></div>
+          <div className="input input-sm flex items-center gap-2"><Search size={16} className="shrink-0 text-base-content/60!" /><input className="min-w-0 grow bg-transparent outline-none" aria-label="Клиент" value={clientQuery} onChange={(event) => {
+            setClientQuery(event.target.value);
+            setClientId(undefined);
+            setClientCandidate(undefined);
+          }} placeholder="Введите 3 буквы или 4 цифры" /></div>
         </label>
         {clientCandidate && !clientId && (
           <button
@@ -279,7 +283,7 @@ export function BookingEditPanel({
   const clientName = reservation.client_id
     ? (clients.find((client) => client.id === reservation.client_id)
         ?.nickname ?? "Клиент")
-    : "Гость";
+    : reservation.guest_name || "Гость";
 
   const submit = async () => {
     if (!canEdit) {
@@ -311,7 +315,7 @@ export function BookingEditPanel({
             : [workstationId],
         client_id: reservation.client_id,
         guest_id: reservation.guest_id,
-        guest_name: reservation.client_id ? null : "Гость",
+        guest_name: reservation.guest_name,
         start_at: start.toISOString(),
         end_at: end.toISOString(),
         notes: notes.trim() || null,

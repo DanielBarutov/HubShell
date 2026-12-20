@@ -81,6 +81,24 @@ describe("Карта игровых мест", () => {
     expect(onSalePc).not.toHaveBeenCalled();
   });
 
+  it("переводит фокус в меню, пропускает недоступные действия и возвращает фокус по Escape", () => {
+    render(<MapView onPc={vi.fn()} onSalePc={vi.fn()} onBookPc={vi.fn()} onEditPc={vi.fn()} pcs={workstations} />);
+    const trigger = screen.getByRole("button", { name: "Действия: Main-02" });
+    trigger.focus();
+    fireEvent.click(trigger);
+
+    const details = screen.getByRole("menuitem", { name: "Открыть карточку" });
+    const settings = screen.getByRole("menuitem", { name: "Настройки места" });
+    expect(details).toHaveFocus();
+    fireEvent.keyDown(details, { key: "ArrowDown" });
+    expect(settings).toHaveFocus();
+    fireEvent.keyDown(settings, { key: "ArrowUp" });
+    expect(details).toHaveFocus();
+    fireEvent.keyDown(details, { key: "Escape" });
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+  });
+
   it("открывает продажу товара верхней кнопкой карты", () => {
     const onSellProduct = vi.fn();
 

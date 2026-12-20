@@ -2,6 +2,7 @@ import { createSlice, type PayloadAction } from "@reduxjs/toolkit";
 import type { BackendCashShift, BackendPaymentMethod, BackendProduct, BackendWorkstationGroup, Reservation } from "../../api";
 import type { Section } from "../../types";
 import type { RootState } from "../../app/store";
+import { clearWorkspace } from "./workspaceSlice";
 
 export type Panel = "pc" | "client" | "new-client" | "deposit" | "booking" | "booking-edit" | "tariff" | "product" | "sale" | "discount" | "workstation" | "group" | "payment-method" | "cash-open" | "cash-movement" | "cash-close" | null;
 
@@ -78,6 +79,9 @@ const uiSlice = createSlice({
     selectPaymentMethod(state, action: PayloadAction<BackendPaymentMethod | null>) { state.selectedPaymentMethod = action.payload; state.panel = "payment-method"; },
     selectProduct(state, action: PayloadAction<BackendProduct | null>) { state.selectedProduct = action.payload; state.panel = "product"; },
     bumpBookingRefresh(state) { state.bookingRefreshKey += 1; },
+  },
+  extraReducers: (builder) => {
+    builder.addCase(clearWorkspace, () => initialState);
   },
 });
 

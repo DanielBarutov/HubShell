@@ -89,6 +89,7 @@ export function LiveBookingsView({
   const [actionError, setActionError] = useState<string | null>(null);
   const error = actionError ?? bookingError;
   const [transitioningId, setTransitioningId] = useState<string | null>(null);
+  const [transitionRefreshKey, setTransitionRefreshKey] = useState(0);
   const [bookingGroup, setBookingGroup] = useState("Все зоны");
   const [selectedDate, setSelectedDate] = useState(() => new Date());
   const hours = Array.from(
@@ -106,7 +107,7 @@ export function LiveBookingsView({
   useEffect(() => {
     void dispatch(refreshBookings(reservationRange(selectedDate)));
     return undefined;
-  }, [dispatch, refreshKey, selectedDate]);
+  }, [dispatch, refreshKey, selectedDate, transitionRefreshKey]);
 
   const resources = pcs.filter(
     (pc) => bookingGroup === "Все зоны" || pc.group === bookingGroup,
@@ -180,7 +181,7 @@ export function LiveBookingsView({
         : action === "complete"
           ? api.completeReservation(reservation.id)
           : api.cancelReservation(reservation.id));
-      dispatch(refreshBookings(reservationRange(selectedDate)));
+      setTransitionRefreshKey((key) => key + 1);
     } catch (requestError) {
       setActionError(
         requestError instanceof ApiError
@@ -284,7 +285,7 @@ export function LiveBookingsView({
                   aria-label={`Открыть бронь ${clientLabel(reservation)}`}
                   onClick={() => onEditBooking(reservation)}
                   onKeyDown={(event) => {
-                    if (event.key === "Enter" || event.key === " ") {
+                    if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
                       event.preventDefault();
                       onEditBooking(reservation);
                     }

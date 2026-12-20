@@ -154,6 +154,9 @@ describe("Статус доставки клиентов", () => {
     fireEvent.click(button);
     expect(await screen.findByRole("alert")).toHaveTextContent("Ответ потерян");
     expect(screen.getByText("1/2 ПК")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Обновить статус доставки" }));
+    await screen.findByText("1/2 ПК");
+    expect(screen.getByRole("alert")).toHaveTextContent("Ответ потерян");
     read.mockResolvedValueOnce({ deployment: { ...failed, phase: "preparing", devices: [
       delivery.devices[0], { ...failed.devices[1], status: "ready" },
     ] } });
@@ -221,7 +224,7 @@ describe("Статус доставки клиентов", () => {
     const dispatch = vi.spyOn(api, "dispatchDeviceCommand");
     render(<ClientUpdateStatus api={api} pcs={restartPcs} />);
     await screen.findByText("1/2 ПК");
-    fireEvent.click(screen.getByRole("button", { name: "Перезагрузить все ПК" }));
+    fireEvent.click(screen.getByRole("button", { name: "Перезагрузить доступные ПК" }));
     expect(confirm).toHaveBeenCalledTimes(1);
     expect(confirm.mock.calls[0][0]).toContain("3 ПК");
     expect(confirm.mock.calls[0][0]).toContain("5 секунд");
@@ -235,7 +238,7 @@ describe("Статус доставки клиентов", () => {
     const dispatch = vi.spyOn(api, "dispatchDeviceCommand").mockResolvedValue({} as never);
     render(<ClientUpdateStatus api={api} pcs={restartPcs} />);
     await screen.findByText("1/2 ПК");
-    fireEvent.click(screen.getByRole("button", { name: "Перезагрузить все ПК" }));
+    fireEvent.click(screen.getByRole("button", { name: "Перезагрузить доступные ПК" }));
     expect(await screen.findByRole("status")).toHaveTextContent("Команда перезапуска отправлена: 3 из 3 ПК");
     expect(dispatch.mock.calls.map((call) => call[0])).toEqual(["pc-online", "pc-busy", "pc-stale"]);
     expect(dispatch.mock.calls.every((call) => call[1] === "system.restart")).toBe(true);
@@ -251,11 +254,11 @@ describe("Статус доставки клиентов", () => {
       id === "pc-busy" ? Promise.reject(new Error("ПК не на связи")) : Promise.resolve({} as never));
     render(<ClientUpdateStatus api={api} pcs={restartPcs} />);
     await screen.findByText("1/2 ПК");
-    fireEvent.click(screen.getByRole("button", { name: "Перезагрузить все ПК" }));
+    fireEvent.click(screen.getByRole("button", { name: "Перезагрузить доступные ПК" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("PC Busy: ПК не на связи");
     expect(screen.getByRole("status")).toHaveTextContent("Команда перезапуска отправлена: 2 из 3 ПК");
     dispatch.mockImplementation(() => Promise.resolve({} as never));
-    fireEvent.click(screen.getByRole("button", { name: "Перезагрузить все ПК" }));
+    fireEvent.click(screen.getByRole("button", { name: "Перезагрузить доступные ПК" }));
     expect(await screen.findByRole("status")).toHaveTextContent("Команда перезапуска отправлена: 3 из 3 ПК");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
@@ -266,7 +269,7 @@ describe("Статус доставки клиентов", () => {
     const view = render(<ClientUpdateStatus api={api} pcs={restartPcs.filter((pc) =>
       pc.status === "offline" || pc.status === "maintenance" || pc.equipmentType === "xbox")} />);
     await screen.findByText("1/2 ПК");
-    expect(screen.getByRole("button", { name: "Перезагрузить все ПК" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Перезагрузить доступные ПК" })).toBeDisabled();
     view.unmount();
 
     const second = setup();
@@ -276,7 +279,7 @@ describe("Статус доставки клиентов", () => {
     }));
     render(<ClientUpdateStatus api={second.api} pcs={restartPcs} />);
     await screen.findByText("1/2 ПК");
-    fireEvent.click(screen.getByRole("button", { name: "Перезагрузить все ПК" }));
+    fireEvent.click(screen.getByRole("button", { name: "Перезагрузить доступные ПК" }));
     const button = screen.getByRole("button", { name: "Отправляем…" });
     expect(button).toBeDisabled();
     fireEvent.click(button);

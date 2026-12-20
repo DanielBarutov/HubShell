@@ -20,6 +20,18 @@ const otherClient: Client = {
   nickname: "OtherFox",
 };
 
+const backendOtherClient: BackendClient = {
+  id: otherClient.id,
+  nickname: otherClient.nickname,
+  phone: otherClient.phone,
+  discount_category: null,
+  balance_cents: 200,
+  balance_bonus: 0,
+  client_group_id: null,
+  created_at: "2026-10-01T00:00:00Z",
+  updated_at: "2026-10-01T00:00:00Z",
+};
+
 function renderBonusAdjustment(adjust = vi.fn().mockResolvedValue({ id: "operation" })) {
   const topUp = vi.fn();
   const createV2Deposit = vi.fn();
@@ -113,6 +125,29 @@ describe("Пополнение депозита", () => {
     expect(screen.getByRole("button", { name: "Зачислить депозит" })).toBeDisabled();
     fireEvent.click(screen.getByRole("checkbox"));
     expect(screen.getByRole("button", { name: "Зачислить депозит" })).toBeEnabled();
+  });
+
+  it("не даёт пополнить предыдущего клиента во время нового поиска и после его ошибки", async () => {
+    /** После смены запроса прежний получатель недоступен даже при ошибке поиска. */
+    const topUp = vi.fn();
+    const searchClients = vi.fn().mockResolvedValueOnce([backendOtherClient])
+      .mockRejectedValueOnce(new ApiError(503, "Поиск недоступен"));
+    render(<DepositPanel api={{ searchClients, topUp } as unknown as GameClubApi}
+      clients={[otherClient]} workstations={[]} onClose={vi.fn()} onCompleted={vi.fn()} />);
+    const search = screen.getByRole("textbox", { name: "Ник или номер телефона" });
+    fireEvent.change(search, { target: { value: "OtherFox" } });
+    await screen.findByText("OtherFox");
+    const submit = screen.getByRole("button", { name: "Зачислить депозит" });
+    expect(submit).toBeEnabled();
+
+    fireEvent.change(search, { target: { value: "NightFox" } });
+    expect(submit).toBeDisabled();
+    expect(screen.queryByText("OtherFox")).not.toBeInTheDocument();
+
+    expect(await screen.findByText("Поиск недоступен")).toBeInTheDocument();
+    expect(submit).toBeDisabled();
+    fireEvent.click(submit);
+    expect(topUp).not.toHaveBeenCalled();
   });
 
   it("из V2-сессии отправляет пополнение только в её session и device", async () => {
@@ -216,51 +251,47 @@ describe("Пополнение депозита", () => {
     expect(createV2Deposit).not.toHaveBeenCalled();
   });
 
-  it("routes a client search to that client's active V2 session", async () => {
+  it("зачисляет в единственную активную сессию другого клиента только после подтверждения", async () => {
+    /** Автоматический выбор ПК не заменяет подтверждение нового получателя. */
     const createV2Deposit = vi.fn().mockResolvedValue({
       delivery_status: "pending_delivery",
       is_duplicate: false,
     });
-    const backendClient: BackendClient = {
-      id: client.id,
-      nickname: client.nickname,
-      phone: client.phone,
-      discount_category: null,
-      balance_cents: 200,
-      balance_bonus: 0,
-      client_group_id: null,
-      created_at: "2026-10-01T00:00:00Z",
-      updated_at: "2026-10-01T00:00:00Z",
-    };
-    const searchClients = vi.fn().mockResolvedValue([backendClient]);
+    const searchClients = vi.fn().mockResolvedValue([backendOtherClient]);
     const api = { searchClients, createV2Deposit, getV2DepositDelivery: vi.fn().mockResolvedValue({ acknowledged: true }) } as unknown as GameClubApi;
     const activeWorkstation: Workstation = {
       id: "pc-1",
       name: "VIP-07",
       group: "VIP",
       status: "busy",
-      clientId: client.id,
+      clientId: otherClient.id,
       sessionId: "session-v2-1",
       deviceId: "device-v2-1",
     };
 
     render(<DepositPanel
+      initialClient={client}
       onClose={vi.fn()}
       onCompleted={vi.fn()}
-      clients={[client]}
+      clients={[client, otherClient]}
       workstations={[activeWorkstation]}
       cashShiftId="cash-shift-1"
       api={api}
     />);
 
     fireEvent.change(screen.getByRole("textbox", { name: "Ник или номер телефона" }), {
-      target: { value: "NightFox" },
+      target: { value: "OtherFox" },
     });
     expect(await screen.findByText("Игровое место")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Зачислить депозит" }));
+    const submit = screen.getByRole("button", { name: "Зачислить депозит" });
+    expect(submit).toBeDisabled();
+    fireEvent.click(submit);
+    expect(createV2Deposit).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("checkbox", { name: /Подтверждаю смену получателя с «NightFox» на «OtherFox»/ }));
+    fireEvent.click(submit);
 
     await waitFor(() => expect(createV2Deposit).toHaveBeenCalledWith(
-      client.id,
+      otherClient.id,
       expect.objectContaining({
         session_id: "session-v2-1",
         device_id: "device-v2-1",

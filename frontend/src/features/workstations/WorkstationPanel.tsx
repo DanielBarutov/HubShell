@@ -74,6 +74,9 @@ export function WorkstationPanel({
           ...groups,
         ]
     : [];
+  const selectedGroupId = availableGroups.some((item) => item.id === groupId)
+    ? groupId
+    : (availableGroups[0]?.id ?? groupId);
 
   const submit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -98,7 +101,7 @@ export function WorkstationPanel({
         await api.updateWorkstation(workstation.id, {
           name: name.trim(),
           mac_address: macAddress.trim() || null,
-          group_id: groupId || null,
+          group_id: selectedGroupId || null,
           position: parsedPosition,
           ...(equipmentType === "xbox" ? {relay_settings: relaySettings} : {}),
         });
@@ -109,7 +112,7 @@ export function WorkstationPanel({
           relay_settings: relaySettings,
           mac_address: equipmentType === "pc" ? macAddress.trim() : undefined,
           name: name.trim(),
-          group_id: groupId || null,
+          group_id: selectedGroupId || null,
           position: parsedPosition,
           capabilities: equipmentType === "xbox" ? [] : [
             "display-lock.v2",
@@ -221,7 +224,7 @@ export function WorkstationPanel({
           Зона
           <select
             className="select select-sm"
-            value={groupId}
+            value={selectedGroupId}
             onChange={(event) => setGroupId(event.target.value)}
           >
             {availableGroups.length ? (

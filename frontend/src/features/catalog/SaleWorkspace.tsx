@@ -193,6 +193,7 @@ export function SaleWorkspace({
   );
   const [clientQuery, setClientQuery] = useState("");
   const [client, setClient] = useState<Client | null>(null);
+  const missingClient = buyerMode === "client" && !client;
   const [availableTariffs, setAvailableTariffs] = useState<
     BackendTariff[] | null
   >(null);
@@ -521,6 +522,10 @@ export function SaleWorkspace({
     setSuccess(null);
     if (!lines.length) {
       setError("Добавьте в продажу хотя бы одну позицию");
+      return;
+    }
+    if (missingClient) {
+      setError("Выберите зарегистрированного клиента");
       return;
     }
     if (mixedTariffs) {
@@ -948,6 +953,7 @@ export function SaleWorkspace({
                     onChange={(event) => {
                       setClientQuery(event.target.value);
                       setClient(null);
+                      setSearchResults([]);
                     }}
                     placeholder="Введите от 3 букв ника или 4 цифр телефона"
                   />
@@ -959,6 +965,7 @@ export function SaleWorkspace({
                       onClick={() => {
                         setClient(null);
                         setClientQuery("");
+                        setSearchResults([]);
                       }}
                     >
                       ×
@@ -1149,7 +1156,7 @@ export function SaleWorkspace({
                 <div>
                   <h2>Заказ</h2>
                   <p className="text-xs text-base-content/40!">
-                    {client?.nickname ?? "Гость"} · {pc?.name ?? "без ПК"}
+                    {buyerMode === "client" ? (client?.nickname ?? "Клиент не выбран") : "Гость"} · {pc?.name ?? "без ПК"}
                   </p>
                 </div>
               </div>
@@ -1377,7 +1384,7 @@ export function SaleWorkspace({
             )}
             <button
               className="sale-submit-button btn btn-primary w-full bg-primary! text-primary-content! mt-3"
-              disabled={submitting || !lines.length || mixedTariffs}
+              disabled={submitting || !lines.length || mixedTariffs || missingClient}
             >
               {submitting
                 ? "Проводим заказ…"

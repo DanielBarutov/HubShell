@@ -65,6 +65,21 @@ describe("Xbox", () => {
     await waitFor(() => expect(updateWorkstation).toHaveBeenCalledWith("xbox-1", expect.objectContaining({relay_settings: null})));
   });
 
+  it("отправляет показанную зону, если список зон загрузился после открытия формы", async () => {
+    const registerWorkstation = vi.fn().mockResolvedValue({});
+    const props = { api: { registerWorkstation } as unknown as GameClubApi, onClose: vi.fn(), onSaved: vi.fn() };
+    const { rerender } = render(<WorkstationPanel {...props} groups={[]} />);
+    rerender(<WorkstationPanel {...props} groups={[{ id: "hall-a", name: "Зал А", theme: "standard", per_minute_price_cents: 500, updated_at: null }]} />);
+
+    expect(screen.getByRole("combobox", { name: "Зона" })).toHaveDisplayValue("Зал А");
+    fireEvent.change(screen.getByLabelText("MAC-адрес игрового ПК"), { target: { value: "AA:BB:CC:DD:EE:FF" } });
+    fireEvent.change(screen.getByLabelText("Название"), { target: { value: "PC-01" } });
+    fireEvent.click(screen.getByRole("button", { name: "Добавить место" }));
+
+    expect(registerWorkstation).toHaveBeenCalledWith(expect.objectContaining({ group_id: "hall-a" }));
+    await waitFor(() => expect(props.onSaved).toHaveBeenCalledOnce());
+  });
+
   it("создаёт место без MAC, клиента и возможностей ПК", async () => {
     const registerWorkstation = vi.fn().mockResolvedValue({});
     render(<WorkstationPanel api={{registerWorkstation} as unknown as GameClubApi} groups={[]} onClose={vi.fn()} onSaved={vi.fn()} />);

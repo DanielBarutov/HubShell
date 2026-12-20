@@ -2,7 +2,6 @@ import { createAsyncThunk, createSlice } from "@reduxjs/toolkit";
 import type { RootState } from "../../app/store";
 import { api } from "../../app/api";
 import { clearWorkspace } from "../workspace/workspaceSlice";
-import { closePanel } from "../workspace/uiSlice";
 
 type AuthState = {
   isAuthenticated: boolean;
@@ -35,7 +34,6 @@ export const logout = createAsyncThunk("auth/logout", async (_, { dispatch }) =>
   try {
     await api.logout();
   } finally {
-    dispatch(closePanel());
     dispatch(clearWorkspace());
   }
 });

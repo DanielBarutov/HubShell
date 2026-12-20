@@ -35,6 +35,7 @@ const overlaps = (a: MapPosition, b: MapPosition) =>
   Math.abs(a.x - b.x) < seatUnits && Math.abs(a.y - b.y) < seatUnits;
 
 const samePosition = (a: MapPosition, b: MapPosition) => a.x === b.x && a.y === b.y;
+const enabledMenuItem = 'button[role="menuitem"]:not(:disabled)';
 
 function placeWorkstations(pcs: Workstation[], columns: number) {
   const placed = pcs.flatMap((pc) => pc.mapPosition ? [{ pc, point: pc.mapPosition }] : []);
@@ -127,6 +128,7 @@ export function MapView({
   const contextMenuRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (context === null) return;
+    contextMenuRef.current?.querySelector<HTMLButtonElement>(enabledMenuItem)?.focus();
     const closeOutside = (event: PointerEvent) => {
       if (event.target instanceof Node
         && !contextMenuRef.current?.contains(event.target)
@@ -410,11 +412,21 @@ export function MapView({
             role="menu"
             ref={contextMenuRef}
             onClick={(event) => event.stopPropagation()}
+            onKeyDown={(event) => {
+              const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
+              if (!step) return;
+              const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>(enabledMenuItem));
+              if (!items.length) return;
+              event.preventDefault();
+              const index = items.findIndex((item) => item === document.activeElement);
+              items[(index + step + items.length) % items.length]?.focus();
+            }}
           >
             <strong>{pc.name}</strong>
             <button
               className="btn btn-ghost btn-sm justify-start"
               role="menuitem"
+              tabIndex={-1}
               disabled={pc.transferReserved || (pc.status !== "online" && !(pc.equipmentType === "xbox" && pc.status === "busy"))}
               onClick={() => {
                 setContext(null);
@@ -426,6 +438,7 @@ export function MapView({
             <button
               className="btn btn-ghost btn-sm justify-start"
               role="menuitem"
+              tabIndex={-1}
               onClick={() => {
                 setContext(null);
                 onPc(pc);
@@ -436,6 +449,7 @@ export function MapView({
             {pc.equipmentType !== "xbox" && <button
               className="btn btn-ghost btn-sm justify-start"
               role="menuitem"
+              tabIndex={-1}
               disabled={pc.transferReserved || pc.status !== "online"}
               onClick={() => {
                 setContext(null);
@@ -447,6 +461,7 @@ export function MapView({
             <button
               className="btn btn-ghost btn-sm justify-start"
               role="menuitem"
+              tabIndex={-1}
               onClick={() => {
                 setContext(null);
                 onEditPc(pc);

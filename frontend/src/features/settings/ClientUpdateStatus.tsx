@@ -47,7 +47,7 @@ export function ClientUpdateStatus({ api, pcs }: { api: GameClubApi; pcs: Workst
       const deadline = setTimeout(() => request.abort(), 10000);
       try {
         const current = await api.getClientUpdateStatus(request.signal);
-        if (active) { setData(current); setError(null); setRetryError(null); }
+        if (active) { setData(current); setError(null); }
       } catch (reason) {
         if (active) {
           setData(null);
@@ -146,7 +146,7 @@ export function ClientUpdateStatus({ api, pcs }: { api: GameClubApi; pcs: Workst
           <button type="button" className="btn btn-sm btn-ghost"
             disabled={restartTargets.length === 0 || restartingAll}
             onClick={() => void restartAll()}>
-            <Power size={14} aria-hidden="true" />{restartingAll ? "Отправляем…" : "Перезагрузить все ПК"}
+            <Power size={14} aria-hidden="true" />{restartingAll ? "Отправляем…" : "Перезагрузить доступные ПК"}
           </button>
         </div>
       </div>
