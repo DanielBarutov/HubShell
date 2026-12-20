@@ -1,93 +1,95 @@
 ## graphify
 
-This project has a knowledge graph at graphify-out/ with god nodes, community structure, and cross-file relationships.
+- For `/graphify`, use the installed graphify skill/instructions before anything else.
+- For codebase questions, when `graphify-out/graph.json` exists, run `graphify query "<question>"` first; for relationships use `graphify path "<A>" "<B>"`, for a concept use `graphify explain "<concept>"`. Read `GRAPH_REPORT.md` only for architecture overview or when query/path/explain lack context.
+- Dirty `graphify-out/` after hooks/update is expected and not a reason to skip graphify; exception: the task is about stale/incorrect graph output or the user explicitly forbids it.
+- If `graphify-out/wiki/index.md` exists, use it for broad navigation instead of raw search.
+- After code changes, run `graphify update .` (AST-only, no API cost).
 
-When the user types `/graphify`, use the installed graphify skill or instructions before doing anything else.
+Use the ponytail plugin for all work, without exception.
 
-Rules:
+## Environment and replies
 
-- For codebase questions, first run `graphify query "<question>"` when graphify-out/graph.json exists. Use `graphify path "<A>" "<B>"` for relationships and `graphify explain "<concept>"` for focused concepts. These return a scoped subgraph, usually much smaller than GRAPH_REPORT.md or raw grep output.
-- Dirty graphify-out/ files are expected after hooks or incremental updates; dirty graph files are not a reason to skip graphify. Only skip graphify if the task is about stale or incorrect graph output, or the user explicitly says not to use it.
-- If graphify-out/wiki/index.md exists, use it for broad navigation instead of raw source browsing.
-- Read graphify-out/GRAPH_REPORT.md only for broad architecture review or when query/path/explain do not surface enough context.
-- After modifying code, run `graphify update .` to keep the graph current (AST-only, no API cost).
+- All development, app launch, and manual checks happen on Linux; do not assume a Windows machine for smoke tests — use the Linux dev/test host for the client (native Windows verification remains separate).
+- Reply briefly and dryly: result, important reasons, concrete next steps; at the end — what changed, what was actually verified, and what remains to verify, with the reason why current checks do not prove it. Avoid unnecessary jargon.
 
-Используй плагин ponytail для всех видов работ, без исключения
+## YouGile task tracker
 
-## Рабочая среда и ответы
+- Any new task is first recorded in YouGile via MCP `yougile` (HubShell project/board, `PRI`): create the card and move it to `В работе`, then start changes. All work must be reflected in YouGile.
+- Use `<type>(<scope>): <description>` for new YouGile card and GitHub issue titles (scope required), e.g. `fix(updater): explain rollback`. Do not rename existing cards or issues.
+- Board columns: `Backlog → В работе → На проверку на Windows → Выполнено`. Keep status current and move the task across the board: start — `В работе`; ready for verification — `На проверку на Windows` (if no Windows check is required and the result is already verified — `Выполнено`); after acceptance/completion — `Выполнено`. Never leave a task in a stale status.
+- If a task sent to `На проверку на Windows` is taken back into work, move it back to `В работе` first, then continue working on it.
+- Keep the card current: subtasks, checklists, GitHub issue links, verification results, and blockers. Split large tasks (>~500 lines or multiple PRs) into an epic and subtasks. At the end, status and checklists must match reality.
+- Updating statuses, checklists, and subtasks for the current task is part of the work and needs no separate confirmation. Deleting or overwriting others' data requires explicit consent.
 
-- Вся разработка, запуск приложения и ручная проверка выполняются на Linux-устройстве. Не предполагать наличие Windows-машины для ручных smoke-тестов; для клиента использовать Linux developer/test host.
-- Отвечать коротко и сухо: только результат, важные причины и конкретные следующие шаги; без воды и лишних подробностей.
+## Requirement sources
 
-## Основные правила
+- Before a task, check `plans/README.md`, `plans/SUMMARY.md`, the relevant plan, and working tree state.
+- Feature details, statuses, and checks live in `plans/<module>/`, `backend/PLAN.md`, `frontend/PLAN.md`, `win-client/PLAN.md`, `plans/VERIFICATION.md`; do not duplicate them here. Read only task-relevant documents.
+- Before changing product behavior, check `backend/PRODUCT-CONTRACT.md`, `frontend/PRODUCT-CONTRACT.md`, `win-client/PRODUCT-CONTRACT.md`. Do not invent missing business rules: clarify the decision and update the contract.
+- If a decision conflicts with requirements/plan, agree and fix the contract/plan first, then code. Never present intent or description as implementation.
+- In a brief delegated to a subagent, Lead checks `plans/README.md`, `plans/SUMMARY.md`, contracts, and `graphify-out`. The subagent does not repeat this check or search the whole repository: it works only with files/excerpts from the brief; if data is missing, it returns a question or blocker. Lead owns brief completeness.
 
-1. Источники требований
+## Repository work
 
-- Перед задачей проверь plans/README.md, plans/SUMMARY.md, относящийся к задаче план и текущее состояние рабочего дерева.
-- Перед изменением продуктового поведения сверяй backend/PRODUCT-CONTRACT.md, frontend/PRODUCT-CONTRACT.md и win-client/PRODUCT-CONTRACT.md. Не придумывай отсутствующие бизнес-правила: уточни решение и обнови контракт.
-- Подробности функций, текущие статусы и проверки хранятся в plans/<module>/, а не в этом файле. plans/VERIFICATION.md — сведения о проверках; backend/PLAN.md, frontend/PLAN.md, win-client/PLAN.md — общие планы компонентов.
-- Если новое решение противоречит требованиям, сначала согласуй и исправь контракт/план, потом код. Не выдавай намерение или описание за готовую реализацию.
-- Читай только документы, относящиеся к задаче; не загружай весь plans/ без необходимости.
+- Run all commands from the HubShell root: Python — `uv run --directory ./backend ...`, web — `npm --prefix ./frontend ...`, Windows scripts — `./win-client/scripts/...` (PowerShell: build paths from `$PSScriptRoot`).
+- All commit messages must follow Conventional Commits: `<type>(<scope>): <description>` (scope required), e.g. `fix(updater): handle rollback`.
+- First study existing code, interfaces, and Git changes. Do not overwrite others' work or refactor neighboring modules without a task.
+- Make small, verifiable changes. Do not add "for future" services, dependencies, abstraction layers, or screens.
+- Accompany behavior changes with contracts, plans, migrations, and tests. Keep shared protobuf schemas in one place.
 
-2. Работа в репозитории
+## Backend and architecture
 
-- Все команды выполняй из корня HubShell, без cd в подпроекты: Python — uv run --directory ./backend ..., web — npm --prefix ./frontend ..., Windows-скрипты — ./win-client/scripts/... (PowerShell: .\win-client\scripts\...). В PowerShell пути внутри скриптов строй от $PSScriptRoot.
-- Сначала изучи существующий код, интерфейсы и изменения в Git. Не перезаписывай чужую работу и не рефактори соседние модули без задачи.
-- Делай небольшие, проверяемые изменения. Не добавляй «на будущее» сервисы, зависимости, уровни абстракции и экраны.
-- Изменения поведения сопровождай обновлением соответствующих контрактов, планов, миграций и тестов. Общие protobuf-схемы храни в одном месте.
+- Backend is a modular monolith; microservices only with justified need and a separate plan.
+- Module boundaries are mandatory: never access neighbors' internal tables/classes, import their implementation, or pass ORM models across public boundaries. Interact only via explicit ports, DTOs, commands, and events.
+- Clean Architecture: Presentation (HTTP/gRPC), Application (use cases and transactions), Domain (rules without infrastructure), Infrastructure (DB, brokers, adapters); dependencies point inward, ports prefer `typing.Protocol`. Business rules and price calculation live in Domain/Application, not React, SQL, or transport. SOLID/DRY/KISS without extra factories or inheritance.
+- Async I/O must not block the event loop; isolate blocking code. Background jobs — Dramatiq with retries, timeouts, and idempotency.
+- Money — integer kopecks, never float. Financial operations go to a journal with reason, author, and unique key; protect against duplicates/races with transactions and DB constraints.
 
-3. Backend и архитектура
+Data ownership:
+- Workstations — PCs, device identity, zones, heartbeat, state, and safe commands.
+- Clients/Guests — profiles, balance and bonuses, money journal; guest profile is not a client account.
+- Catalog — products/stock, tariffs, prices, discounts, and package-time entitlements.
+- Reservations — bookings, conflicts, entry rules, and server-side EntryDecision.
+- Sessions — actual game lifecycle; at most one active session per PC and client.
+- Billing — single charge per session, immutable charge snapshot, crash recovery; balance belongs to Clients.
+- Cash Shifts — cash shifts and cash movements; does not change client balance. Integrations via `plans/09-cash-shifts/PRODUCER-CONTRACT.md`.
+- Product Sales — completed sales and price/cost snapshots; stock reserve via Catalog, payment via owners of corresponding accounts.
+- Analytics — read-only confirmed historical facts (Sessions, Billing, Product Sales), no changes to business entities.
+- Exact states, fields, constraints, and new modules — in the relevant plan/contract.
 
-- Backend — модульный монолит. Разделение на микросервисы допустимо только по обоснованной необходимости и отдельному плану.
-- Границы модулей обязательны: нельзя обращаться к внутренним таблицам/классам соседей, импортировать их реализацию или передавать ORM-модели через публичные границы. Взаимодействие — через явные порты, DTO, команды и события.
-- Соблюдай слои Clean Architecture: Presentation (HTTP/gRPC), Application (сценарии и транзакции), Domain (правила без инфраструктуры), Infrastructure (БД, брокеры, внешние адаптеры). Зависимости направлены внутрь; для портов предпочитай typing.Protocol.
-- Бизнес-правила и расчёт цены — в Domain/Application, не в React, SQL или обработчиках транспорта. SOLID/DRY/KISS применяй без лишних фабрик и наследования.
-- Асинхронный I/O не должен блокировать event loop; блокирующий код изолируй. Фоновые задачи — Dramatiq с определёнными повторными попытками, таймаутами и идемпотентностью.
-- Для денег используй целые копейки, не float. Финансовые операции записывай в журнал с причиной, автором и уникальным ключом; от повторов и гонок защищайся также транзакциями/ограничениями БД.
-  Владение данными
-- Workstations — ПК, идентичность устройства, зоны, heartbeat, состояние и безопасные команды.
-- Clients/Guests — профили, баланс и бонусы, денежный журнал; гостевой профиль не равен клиентскому счёту.
-- Catalog — товары/остатки, тарифы, цены, скидки и права на пакетное время.
-- Reservations — брони, конфликты, правила входа и серверное EntryDecision.
-- Sessions — жизненный цикл фактической игры; не более одной активной сессии на ПК и клиента.
-- Billing — единственное списание за сессию, неизменяемый снимок начисления, восстановление после сбоев; баланс принадлежит Clients.
-- Cash Shifts — кассовые смены и наличные движения; не изменяет баланс клиента. Интеграции — через plans/09-cash-shifts/PRODUCER-CONTRACT.md.
-- Product Sales — завершённые продажи и снимки цен/себестоимости; резерв остатков через Catalog, оплата через владельцев соответствующих счетов.
-- Analytics — только чтение подтверждённых исторических фактов (Sessions, Billing, Product Sales), без изменений бизнес-сущностей.
-- Для точных состояний, полей, ограничений и новых модулей обращайся к профильному плану и контракту.
+## API and Windows V2
 
-4. API и Windows V2
+- Protocol Buffers is the source of truth for gRPC. Version contracts, preserve compatibility, define errors, timeouts, and operation IDs; never transmit secrets.
+- Web UI talks to backend only through the agreed gateway/BFF, not directly to PostgreSQL, Redis, or internal services.
+- Target shipped Windows client is V2-only. Session events go through Kafka; V1 gRPC runtime, fallback, and mode switching are forbidden. Legacy V1 code is not an active contract.
+- Kafka is at-least-once: use durable inbox/outbox, operation_id, ordering, and payload checks. Duplicate events must not repeat financial effects.
+- A signed server snapshot may let the client locally account for known entitlements/packages and store facts for later server confirmation. Server remains owner of the session, balance, and final decision; heartbeat is not financial confirmation.
+- Commands to a device go through an allowlist and device identity check; arbitrary shell commands from the network are forbidden.
 
-- Protocol Buffers — источник истины для gRPC. Версионируй контракты, сохраняй совместимость, определяй ошибки, таймауты и идентификаторы операций; не передавай секреты.
-- Web-интерфейс обращается к backend через согласованный gateway/BFF, а не к PostgreSQL, Redis и внутренним сервисам напрямую.
-- Целевой поставляемый Windows-клиент — V2-only. События сессий передаются через Kafka; V1 gRPC runtime, fallback и переключение режимов в поставляемом V2 запрещены. Старый V1-код не считается действующим контрактом.
-- Kafka обеспечивает доставку «как минимум один раз»: используй постоянные inbox/outbox, operation_id, порядок и проверку содержимого. Повторные события не должны повторять финансовый эффект.
-- Подписанный серверный snapshot может разрешать клиенту локально учитывать известные права/пакеты и сохранять факты для последующего подтверждения сервером. Сервер остаётся владельцем сессии, баланса и окончательного решения; heartbeat не является финансовым подтверждением.
-- Изменяющие команды устройству проходят через разрешённый перечень и проверку device identity; произвольные shell-команды из сети запрещены.
+## Security
 
-5. Безопасность
+- For protected actions, verify JWT (signature, expiry, issuer, audience), identity, and permissions at use-case level, not only UI/handler.
+- Keep secrets and keys outside Git only (env/secret storage); never expose them in logs, errors, schemas, web bundle, or client files. Refresh tokens — hashing, rotation, revocation per contract.
+- Audit author, time, request/correlation ID, and result of mutating/money operations; risky cash corrections and closing with discrepancy require separate confirmation and audit.
+- In a closed trusted LAN, HTTP/insecure gRPC on loopback/private IP is allowed per approved contour; external access requires TLS and a protected entry point.
+- Never mix dev fallback with production guarantees. Window restrictions are not OS security.
 
-- Для защищённых действий проверяй JWT (подпись, срок, issuer, audience), идентичность и права на уровне use case, не только в UI/обработчике.
-- Храни секреты и ключи только вне Git (окружение/secret storage); не выводи их в логи, ошибки, схемы, web bundle или файлы клиента. Для refresh-токенов используй хеширование, ротацию и отзыв по контракту.
-- Записывай автора, время, request/correlation ID и результат изменяющих/денежных операций; рискованные кассовые исправления и закрытие с расхождением требуют отдельного подтверждения и аудита.
-- В закрытой доверенной LAN допускается HTTP/insecure gRPC на loopback/private IP по утверждённому контуру; при внешнем доступе обязательны TLS и защищённая точка входа.
-- Не смешивай dev fallback с production-гарантиями. Ограничения Windows-окна не равны безопасности операционной системы.
+## Frontend and Windows client
 
-6. Frontend и Windows-клиент
+- Frontend: React/Tailwind, Lucide icons, compact operator workspace. Main scenario — PC map and right context panel; handle loading/empty/error/disabled/success explicitly, confirm destructive actions, support keyboard. Business logic stays on server.
+- Windows: Avalonia only, target OS Windows. Before server auth — fullscreen Topmost access-gate; after login — normal desktop and compact borderless widget with tray minimize.
+- Manager maintenance — separate password and permission check without starting a game session. Global keyboard hooks are forbidden except the agreed 2026-10-11 exception for Win/Win+D/Win+R only in Locked access-gate (must be removed in User/Maintenance); BlockInput and Ctrl+Alt+Del interception are forbidden. App-level lock does not replace Assigned Access/Shell Launcher.
+- Config and themes come from backend; client survives brief connection loss, shows status, and stores prescribed V2 events. Never store plaintext passwords or extra personal data.
+- Linux is suitable for builds and some tests; window behavior, tray, DPAPI, autostart, and restrictions must be verified on a real Windows PC.
 
-- Frontend: React/Tailwind, иконки Lucide, компактное рабочее место оператора. Главный сценарий — карта ПК и правая контекстная панель; явно обрабатывай loading/empty/error/disabled/success, подтверждай опасные действия, поддерживай клавиатуру. Бизнес-логику оставляй на сервере.
-- Windows: только Avalonia, целевая ОС — Windows. До серверной авторизации — полноэкранный Topmost access-gate; после входа — обычный рабочий стол и компактный borderless-виджет с возможностью скрыть его в трей.
-- Manager maintenance — отдельная проверка пароля и прав без запуска игровой сессии. Не используй глобальные keyboard hooks (исключение, согласованное пользователем 2026-10-11: Windows hook клавиш Win/Win+D/Win+R только в Locked access-gate, обязательно снимается в User/Maintenance), BlockInput и перехват Ctrl+Alt+Del; app-level lock не заменяет Assigned Access/Shell Launcher.
-- Конфигурация и темы приходят с backend; клиент переживает краткий обрыв связи, показывает статус и сохраняет предусмотренные V2 события. Не сохраняй plaintext-пароли и лишние персональные данные.
-- Linux пригоден для сборки и части тестов; поведение окон, трей, DPAPI, автозапуск и ограничения обязательно проверяются на реальном Windows-ПК.
+## Quality and checks
 
-7. Качество и проверка
+- Python: Ruff (format/lint/imports), explicit types for public methods, clear domain errors, boundary validation, UTC/timezone clarity, structured logs without secrets; comments explain "why", not repeat code.
+- Test the changed layer: Domain — unit, Application — scenarios, DB/brokers — integration, API/gRPC — contracts, frontend — scenarios and production build, Windows — build, unit, and target-OS check.
+- Base backend commands from root: `uv run --directory ./backend ruff check .`, `uv run --directory ./backend ruff format --check .`, `uv run --directory ./backend pytest` (confirm actual commands in README/Makefile).
+- Import checks, Linux builds, or mock tests do not prove correct operation of the system, PostgreSQL, browser, or Windows.
 
-- Python: Ruff для форматирования, проверки и импортов; явные типы публичных методов; внятные доменные ошибки; валидация на границах; UTC/часовой пояс без двусмысленности; структурированные логи без секретов. Комментарии объясняют почему, а не повторяют код.
-- Тестируй изменённый уровень: Domain — unit; Application — сценарии; БД/брокеры — integration; API/gRPC — контракты; frontend — сценарии и production build; Windows — сборка, unit и проверка на целевой ОС.
-- Базовые команды backend из корня репозитория: uv run --directory ./backend ruff check ., uv run --directory ./backend ruff format --check ., uv run --directory ./backend pytest (проверь фактические команды в README/Makefile).
-- Не считай проверку импорта, Linux-сборку или мок-тест подтверждением корректной работы системы, PostgreSQL, браузера либо Windows.
-- В конце кратко напиши: что изменено; что реально проверено; что осталось проверить. Для непроверенного укажи где, как и почему текущие проверки этого не доказывают. Пиши простым русским языком, без непояснённого жаргона.
+## Priorities
 
-8. Приоритеты
-   При конфликте: безопасность и деньги → явное требование пользователя → совместимость контрактов → границы модулей → простота поддержки → удобство реализации. Неоднозначное требование не реализуй как утверждённое правило: зафиксируй вопрос и минимальное безопасное временное решение в плане.
+On conflict: security and money → explicit user requirement → contract compatibility → module boundaries → maintainability → implementation convenience. Do not implement an ambiguous requirement as an established rule: record the question and a minimal safe temporary solution in the plan.
