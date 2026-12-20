@@ -114,6 +114,7 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
                 wallpaper = state.WallpaperPath;
             }
             var appliedInThisPass = false;
+            string? settings = null;
             if (idle && target is not null && (state.Applied != target.Version || !_initialized && state.Target is not null))
             {
                 _diagnosticVersion = target.Version;
@@ -123,6 +124,8 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
                     RestoreWallpaper(target);
                 await ApplyAsync(target, lifted: inLift, maintenance, token);
                 appliedInThisPass = true;
+                if (!inLift)
+                    settings = SettingsList(target);
                 _stage = "state";
                 _setting = null;
                 Save(_state! with { Applied = target.Version });
@@ -132,6 +135,7 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
                 RestoreWallpaper(applied);
                 await ApplyAsync(applied, lifted: false, maintenance, token);
                 appliedInThisPass = true;
+                settings = SettingsList(applied);
             }
 
             if (idle && _state!.Target is { } current)
@@ -162,7 +166,8 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
             }
             _initialized = true;
             if (appliedInThisPass)
-                WriteDiagnostic(returning ? "restored" : "applied", "reconcile", "complete", _diagnosticVersion);
+                WriteDiagnostic(returning ? "restored" : "applied", "reconcile", "complete", _diagnosticVersion,
+                    settings: settings);
         }, "reconcile");
     }
 
@@ -432,11 +437,43 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
         }
     }
 
-    private void WriteDiagnostic(string outcome, string operation, string stage, Guid? version, Exception? error = null)
+    private static string SettingsList(WindowsRestrictionsSnapshot target)
+    {
+        var settings = new List<string>();
+        if (target.ReadOnlyDesktop)
+            settings.Add("desktop_acl");
+        if (target.RestoreShortcutLayout)
+            settings.Add("shortcut_layout");
+        if (target.LockWallpaper)
+        {
+            settings.Add("no_changing_wallpaper");
+            settings.Add("no_disp_background_page");
+        }
+        if (target.LockTheme)
+        {
+            settings.Add("no_themes_tab");
+            settings.Add("no_disp_appearance_page");
+        }
+        if (target.BlockChromeDownloads)
+            settings.Add("chrome_download_restrictions");
+        if (target.CleanChromeProfile)
+        {
+            settings.Add("chrome_profile_cleanup");
+            settings.Add("chrome_browser_signin");
+            settings.Add("chrome_sync_disabled");
+            settings.Add("chrome_user_data_dir");
+        }
+        return settings.Count == 0 ? "none" : string.Join(",", settings);
+    }
+
+    private void WriteDiagnostic(string outcome, string operation, string stage, Guid? version,
+        Exception? error = null, string? settings = null)
     {
         var line = $"outcome={outcome} operation={operation} stage={stage}";
         if (_setting is not null)
             line += $" setting={_setting}";
+        if (settings is not null)
+            line += $" settings={settings}";
         line += $" version={version?.ToString("D") ?? "unknown"}";
         if (error is not null)
         {

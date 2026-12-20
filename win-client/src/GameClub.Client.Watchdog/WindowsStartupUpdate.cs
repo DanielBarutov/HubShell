@@ -220,8 +220,13 @@ internal static class WindowsStartupUpdate
             operationCallback: id => operation = id);
             result = outcome;
             var workerOwned = updater.WorkerOwnedResult;
-            report = !workerOwned && (outcome is "deferred" or "unavailable"
+            report = !workerOwned && (outcome is "deferred" or "unavailable" or "updated"
                 || outcome == "rolled_back" && (rollback || stage == "recovery"));
+            if (!workerOwned && outcome == "updated")
+            {
+                stage = "completed";
+                reason = "client_ready";
+            }
             var reportedOutcome = outcome;
             if (outcome == UpdatePreflight.Deferred)
                 outcome = refusal ?? outcome;

@@ -242,6 +242,10 @@ def test_restrictions(alloy):
         f"outcome=failed operation=reconcile stage=wallpaper_policy setting=no_changing_wallpaper "
         f"version={version} reason=access_denied hresult=0x80070005 win32=5"
     )
+    applied_settings = (
+        f"outcome=applied operation=reconcile stage=complete "
+        f"settings=desktop_acl,no_changing_wallpaper version={version}"
+    )
     check(
         alloy,
         "pc9_files",
@@ -256,13 +260,21 @@ def test_restrictions(alloy):
                     "category=windows-restrictions " + failed + " token=SECRET",
                     header.replace("INFO", "ERROR") + "local policy reconciliation message=SECRET",
                     header + setting_failed.replace("no_changing_wallpaper", "SECRET"),
+                    header + applied_settings.replace("settings=desktop_acl,no_changing_wallpaper", "settings=SECRET"),
+                    header + applied_settings.replace(
+                        "settings=desktop_acl,no_changing_wallpaper", "settings=none,SECRET"
+                    ),
                     header + failed,
                     header + applied,
                     header + setting_failed,
+                    header + applied_settings,
                 ],
             ),
         ],
-        [f"category=windows-restrictions {line}" for line in (failed, applied, setting_failed)],
+        [
+            f"category=windows-restrictions {line}"
+            for line in (failed, applied, setting_failed, applied_settings)
+        ],
     )
 
 
@@ -342,11 +354,20 @@ def test_update_results(alloy):
         "old=unknown target=commit-56ee8e5 source=startup stage=readiness result=rolled_back "
         "reason=gui_exited elapsed_ms=1200 exit_code=-1"
     )
+    updated_service = line.replace(
+        "stage=readiness result=rolled_back reason=gui_exited elapsed_ms=1200 exit_code=-1",
+        "stage=completed result=updated reason=service_ready elapsed_ms=1200",
+    )
+    updated_client = line.replace(
+        "stage=readiness result=rolled_back reason=gui_exited elapsed_ms=1200 exit_code=-1",
+        "stage=completed result=updated reason=client_ready elapsed_ms=1200",
+    )
     rejected = [
         f"<Data>{line} token=SECRET</Data>",
         f"<Data>{line}</Data><Data>player</Data>",
         f"<Data>{line.replace('gui_exited', 'OTHER')}</Data>",
         f"<Data>{line.replace('commit-56ee8e5', 'SECRET')}</Data>",
+        f"<Data>{updated_client.replace('client_ready', 'SECRET')}</Data>",
     ]
     check(
         alloy,
@@ -361,10 +382,12 @@ def test_update_results(alloy):
                         dict(event, event_data=f"\n<Data>{line}</Data>\n",
                              message=r"token=SECRET C:\Users\Player data=player")
                     ),
+                    json.dumps(dict(event, event_data=f"<Data>{updated_service}</Data>")),
+                    json.dumps(dict(event, event_data=f"<Data>{updated_client}</Data>")),
                 ],
             ),
         ],
-        ["source=other event_id=3801 level=3 record_id=1", line],
+        ["source=other event_id=3801 level=3 record_id=1", line, updated_service, updated_client],
     )
 
 

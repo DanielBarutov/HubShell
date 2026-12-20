@@ -64,7 +64,7 @@
   Windows по-прежнему используют время события. Произвольные сообщения
   исключений и тела запросов не передаются. Старые записи не пересылаются
   задним числом.
-- Итог отказа или отката новой службы: `{job="windows-event",channel="Application"} |= "update_result attempt_id="`.
+- Итог обновления (успех, отказ или откат): `{job="windows-event",channel="Application"} |= "update_result attempt_id="`; успех приходит с `stage=completed result=updated` и причиной `service_ready` или `client_ready`.
   Для проверки скачайте JSON из Explore: в нём должна быть строка
   `update_result`, без токенов, путей и данных игроков. `host` — метка агента,
   `attempt_id` — поле строки. В старом входе `Application` Alloy исключал и
