@@ -154,10 +154,10 @@ describe("Окно продажи", () => {
     fireEvent.click(screen.getByRole("button", { name: "Рассчитать оплату пакетов" }));
     await screen.findByText("Час в основном зале · пакет 1 из 2");
     expect(purchase).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Подтвердить покупку пакета" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Подтвердить покупку пакета" }));
     await screen.findByText("Час в основном зале · пакет 2 из 2");
     expect(purchase).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByRole("button", { name: "Подтвердить покупку пакета" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Подтвердить покупку пакета" }));
     await waitFor(() => expect(saved).toHaveBeenCalledOnce());
     expect(quote).toHaveBeenCalledTimes(2);
     expect(purchase).toHaveBeenCalledTimes(2);
