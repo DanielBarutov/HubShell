@@ -50,15 +50,17 @@ internal static class WindowsRestrictionsPlatform
         if (apply && ReadValue(machine, policy.Name) is { } machineValue &&
             !Matches(machineValue, policy.Desired))
             throw new InvalidOperationException($"Conflicting machine policy: {policy.Name}");
-        using var key = Registry.CurrentUser.CreateSubKey(policy.Key);
+        using var key = Registry.CurrentUser.OpenSubKey(policy.Key);
         var current = ReadValue(key, policy.Name);
         var target = apply ? policy.Desired : policy.Original;
         if (Matches(current, target))
             return;
         if (!Matches(current, apply ? policy.Original : policy.Desired))
             throw new InvalidOperationException($"Policy was changed outside HubShell: {policy.Name}");
-        WriteValue(key, policy.Name, target);
-        key.Flush();
+        if (target is null)
+            WindowsRestrictionPolicyClient.Delete(policy.Key, policy.Name);
+        else
+            WindowsRestrictionPolicyClient.Set(policy.Key, policy.Name, target);
     }
 
     internal static Dictionary<string, Value> CaptureLayout()

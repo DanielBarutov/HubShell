@@ -30,5 +30,7 @@
     <Compile Include="../GameClub.Client.Windows/WindowsDesktopAclPlatform.cs" Link="WindowsDesktopAclPlatform.cs" />
     <Compile Include="../GameClub.Client.Windows/WindowsDesktopAclService.cs" Link="WindowsDesktopAclService.cs" />
     <Compile Include="../GameClub.Client.Windows/WindowsDesktopAclSddl.cs" Link="WindowsDesktopAclSddl.cs" />
+    <Compile Include="../GameClub.Client.Windows/WindowsRestrictionPolicyProtocol.cs" Link="WindowsRestrictionPolicyProtocol.cs" />
+    <Compile Include="../GameClub.Client.Windows/WindowsRestrictionPolicyService.cs" Link="WindowsRestrictionPolicyService.cs" />
   </ItemGroup>
 </Project>

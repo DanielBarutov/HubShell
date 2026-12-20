@@ -238,6 +238,10 @@ def test_restrictions(alloy):
         f"outcome=failed operation=reconcile stage=public_desktop_acl version={version}"
         ' reason=access_denied hresult=0x80070005 win32=5 path="C:/Users/Public/Desktop"'
     )
+    setting_failed = (
+        f"outcome=failed operation=reconcile stage=wallpaper_policy setting=no_changing_wallpaper "
+        f"version={version} reason=access_denied hresult=0x80070005 win32=5"
+    )
     check(
         alloy,
         "pc9_files",
@@ -251,12 +255,14 @@ def test_restrictions(alloy):
                     header + failed.replace("C:/Users/Public/Desktop", "//server/private"),
                     "category=windows-restrictions " + failed + " token=SECRET",
                     header.replace("INFO", "ERROR") + "local policy reconciliation message=SECRET",
+                    header + setting_failed.replace("no_changing_wallpaper", "SECRET"),
                     header + failed,
                     header + applied,
+                    header + setting_failed,
                 ],
             ),
         ],
-        [f"category=windows-restrictions {line}" for line in (failed, applied)],
+        [f"category=windows-restrictions {line}" for line in (failed, applied, setting_failed)],
     )
 
 

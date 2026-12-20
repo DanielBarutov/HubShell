@@ -14,7 +14,9 @@ internal sealed class ClientWatchdogService : ServiceBase
     private Task? _loop;
     private Task? _updates;
     private Task? _desktopAcl;
+    private Task? _restrictionPolicies;
     private readonly WindowsDesktopAclService _desktopAclService;
+    private readonly WindowsRestrictionPolicyService _restrictionPolicyService;
     private readonly Func<ClientWatchdogService, CancellationToken, Task>? _updateWorker;
     private readonly SemaphoreSlim _recoveryGate = new(1, 1);
     private volatile bool _paused;
@@ -34,6 +36,7 @@ internal sealed class ClientWatchdogService : ServiceBase
         _onStart = onStart;
         _paused = startPaused;
         _desktopAclService = new WindowsDesktopAclService(WriteRecoveryLog);
+        _restrictionPolicyService = new WindowsRestrictionPolicyService(WriteRecoveryLog);
         ServiceName = "HubShell.Watchdog";
         CanShutdown = true;
         CanHandleSessionChangeEvent = beforeFirstLaunch is not null;
@@ -55,18 +58,20 @@ internal sealed class ClientWatchdogService : ServiceBase
         _loop = Task.Run(() => WatchAsync(_stop.Token));
         _updates = _updateWorker is null ? Task.CompletedTask : Task.Run(() => _updateWorker(this, _stop.Token));
         _desktopAcl = Task.Run(() => _desktopAclService.RunAsync(_stop.Token));
+        _restrictionPolicies = Task.Run(() => _restrictionPolicyService.RunAsync(_stop.Token));
     }
 
     protected override void OnStop()
     {
         _stop?.Cancel();
         Task.WhenAll(_loop ?? Task.CompletedTask, _updates ?? Task.CompletedTask,
-            _desktopAcl ?? Task.CompletedTask).GetAwaiter().GetResult();
+            _desktopAcl ?? Task.CompletedTask, _restrictionPolicies ?? Task.CompletedTask).GetAwaiter().GetResult();
         _stop?.Dispose();
         _stop = null;
         _loop = null;
         _updates = null;
         _desktopAcl = null;
+        _restrictionPolicies = null;
     }
 
     protected override void OnShutdown() => OnStop();

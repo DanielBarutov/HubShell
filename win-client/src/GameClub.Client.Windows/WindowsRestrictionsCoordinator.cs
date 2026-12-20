@@ -41,6 +41,7 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
     private string? _lastDiagnostic;
     private Guid? _diagnosticVersion;
     private string _stage = "state";
+    private string? _setting;
     private string? _desktopPath;
     private string? _reasonOverride;
     private int? _hresultOverride;
@@ -123,6 +124,7 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
                 await ApplyAsync(target, lifted: inLift, maintenance, token);
                 appliedInThisPass = true;
                 _stage = "state";
+                _setting = null;
                 Save(_state! with { Applied = target.Version });
             }
             else if (returning && state.Target is { } applied)
@@ -142,6 +144,7 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
                     (returning || _desktopExposed || _maintenanceWasOpen || !_initialized || _failedLocally))
                 {
                     _stage = "shortcut_layout";
+                    _setting = null;
                     if (current.RestoreShortcutLayout && _state.Layout is { } layout)
                         RestoreLayout(layout);
                     Save(_state with { RestoreLayoutPending = false });
@@ -191,6 +194,7 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
     {
         var version = StoredVersion;
         _stage = "shortcut_layout";
+        _setting = null;
         try
         {
             Save(_state! with { Layout = CaptureLayout() });
@@ -209,6 +213,7 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
     private void RestoreWallpaper(WindowsRestrictionsSnapshot target)
     {
         _stage = "wallpaper_restore";
+        _setting = null;
         if (target.LockWallpaper && (_state!.WallpaperPath is not { } path ||
             !new WindowsDesktopWallpaper().TryApply(path, static () => { })))
             throw new InvalidOperationException("The assigned wallpaper could not be restored");
@@ -218,9 +223,11 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
         CancellationToken token)
     {
         _stage = "desktop_acl";
+        _setting = null;
         var acl = await WindowsDesktopAclClient.SyncAsync(target.ReadOnlyDesktop, lifted,
             lifted ? _state!.LiftUntil : null, token);
         _stage = acl.Stage ?? "desktop_acl";
+        _setting = null;
         _desktopPath = acl.Path;
         if (!acl.Ok)
         {
@@ -231,10 +238,12 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
         }
         _desktopPath = null;
         _stage = "desktop_acl";
+        _setting = null;
         if (_state!.DesktopAclActive != acl.Active)
             Save(_state with { DesktopAclActive = acl.Active });
 
         _stage = "shortcut_layout";
+        _setting = null;
         if (target.RestoreShortcutLayout && _state.Layout is null)
             Save(_state with { Layout = CaptureLayout(), RestoreLayoutPending = true });
         if (target.CleanChromeProfile || _state.Profile is not null)
@@ -242,6 +251,7 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
         else if (target.BlockChromeDownloads || _state.Policies?.Any(policy => policy.Key == Chrome) == true)
         {
             _stage = "chrome_process";
+            _setting = null;
             CloseProcesses("chrome");
         }
 
@@ -249,15 +259,26 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
         const string display = @"Software\Microsoft\Windows\CurrentVersion\Policies\System";
         const string explorer = @"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer";
         _stage = "wallpaper_policy";
+        _setting = "no_changing_wallpaper";
         ReconcilePolicy(wallpaper, "NoChangingWallPaper", !lifted && target.LockWallpaper ? 1 : null);
+        _setting = null;
+        _setting = "no_disp_background_page";
         ReconcilePolicy(display, "NoDispBackgroundPage", !lifted && target.LockWallpaper ? 1 : null);
+        _setting = null;
         _stage = "theme_policy";
+        _setting = "no_themes_tab";
         ReconcilePolicy(explorer, "NoThemesTab", !lifted && target.LockTheme ? 1 : null);
+        _setting = null;
+        _setting = "no_disp_appearance_page";
         ReconcilePolicy(display, "NoDispAppearancePage", !lifted && target.LockTheme ? 1 : null);
+        _setting = null;
         _stage = "chrome_download_policy";
+        _setting = "chrome_download_restrictions";
         ReconcilePolicy(Chrome, "DownloadRestrictions", !lifted && target.BlockChromeDownloads ? 3 : null);
+        _setting = null;
 
         _stage = "refresh_policies";
+        _setting = null;
         RefreshPolicies();
     }
 
@@ -267,16 +288,24 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
             _state.Policies?.Any(policy => policy.Key == Chrome && policy.Name == "UserDataDir") != true)
             return;
         _stage = "chrome_process";
+        _setting = null;
         CloseProcesses("chrome");
         _stage = "chrome_cleanup";
+        _setting = null;
         if (_state.Profile is { } previous)
             DeleteProfile(previous);
         if (profile is not null && profile != _state.Profile)
             DeleteProfile(profile);
         _stage = "chrome_profile_policy";
+        _setting = "chrome_browser_signin";
         ReconcilePolicy(Chrome, "BrowserSignin", profile is null ? null : 0);
+        _setting = null;
+        _setting = "chrome_sync_disabled";
         ReconcilePolicy(Chrome, "SyncDisabled", profile is null ? null : 1);
+        _setting = null;
+        _setting = "chrome_user_data_dir";
         ReconcilePolicy(Chrome, "UserDataDir", profile is null ? null : Path.Combine(_profiles, profile));
+        _setting = null;
         Save(_state with { Profile = profile });
     }
 
@@ -345,7 +374,9 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
     private void Save(State state)
     {
         var previousStage = _stage;
+        var previousSetting = _setting;
         _stage = "state";
+        _setting = null;
         Directory.CreateDirectory(directory);
         var temporary = _path + ".tmp";
         var bytes = ProtectedData.Protect(JsonSerializer.SerializeToUtf8Bytes(state), null, DataProtectionScope.CurrentUser);
@@ -357,6 +388,7 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
         File.Move(temporary, _path, overwrite: true);
         _state = state;
         _stage = previousStage;
+        _setting = previousSetting;
     }
 
     private bool Run(Action action, string operation, bool clearErrors = true) =>
@@ -370,6 +402,7 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
     {
         _diagnosticVersion = StoredVersion;
         _stage = "state";
+        _setting = null;
         _desktopPath = null;
         _reasonOverride = null;
         _hresultOverride = null;
@@ -401,7 +434,10 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
 
     private void WriteDiagnostic(string outcome, string operation, string stage, Guid? version, Exception? error = null)
     {
-        var line = $"outcome={outcome} operation={operation} stage={stage} version={version?.ToString("D") ?? "unknown"}";
+        var line = $"outcome={outcome} operation={operation} stage={stage}";
+        if (_setting is not null)
+            line += $" setting={_setting}";
+        line += $" version={version?.ToString("D") ?? "unknown"}";
         if (error is not null)
         {
             // Never copy exception messages to the transport record.
