@@ -224,38 +224,40 @@ class CatalogService:
                 or billing_mode is not BillingMode.BLOCK
                 or price_per_minute_cents
                 or free_minutes
-                or time_restricted
             ):
                 raise ApplicationError(
                     ErrorCode.INVALID_ARGUMENT, "Xbox requires a simple block tariff"
                 )
             audience, sale_channel = TariffAudience.GUEST, TariffSaleChannel.OPERATOR
-        tariff = Tariff(
-            equipment_type=equipment_type,
-            id=uuid.uuid4(),
-            name=name.strip(),
-            group_id=group_id,
-            duration_minutes=duration_minutes,
-            price_cents=price_cents,
-            valid_from=valid_from,
-            valid_to=valid_to,
-            active=lifecycle is TariffLifecycle.PUBLISHED,
-            tariff_key=tariff_key.strip()
-            if tariff_key and tariff_key.strip()
-            else f"tariff-{uuid.uuid4().hex}",
-            lifecycle=lifecycle,
-            billing_mode=billing_mode,
-            price_per_minute_cents=price_per_minute_cents,
-            free_minutes=free_minutes,
-            time_restricted=time_restricted,
-            sale_window_start_minute=sale_window_start_minute,
-            sale_window_end_minute=sale_window_end_minute,
-            usage_window_start_minute=usage_window_start_minute,
-            usage_window_end_minute=usage_window_end_minute,
-            window_timezone=window_timezone.strip() if window_timezone else None,
-            audience=audience,
-            sale_channel=sale_channel,
-        )
+        try:
+            tariff = Tariff(
+                equipment_type=equipment_type,
+                id=uuid.uuid4(),
+                name=name.strip(),
+                group_id=group_id,
+                duration_minutes=duration_minutes,
+                price_cents=price_cents,
+                valid_from=valid_from,
+                valid_to=valid_to,
+                active=lifecycle is TariffLifecycle.PUBLISHED,
+                tariff_key=tariff_key.strip()
+                if tariff_key and tariff_key.strip()
+                else f"tariff-{uuid.uuid4().hex}",
+                lifecycle=lifecycle,
+                billing_mode=billing_mode,
+                price_per_minute_cents=price_per_minute_cents,
+                free_minutes=free_minutes,
+                time_restricted=time_restricted,
+                sale_window_start_minute=sale_window_start_minute,
+                sale_window_end_minute=sale_window_end_minute,
+                usage_window_start_minute=usage_window_start_minute,
+                usage_window_end_minute=usage_window_end_minute,
+                window_timezone=window_timezone.strip() if window_timezone else None,
+                audience=audience,
+                sale_channel=sale_channel,
+            )
+        except ValueError as error:
+            raise ApplicationError(ErrorCode.INVALID_ARGUMENT, str(error)) from error
         return await self._repository.create_tariff(tariff)
 
     async def list_tariffs(self) -> list[Tariff]:
@@ -274,12 +276,18 @@ class CatalogService:
         group_id: str | None,
         audience: TariffAudience,
         moment: datetime.datetime | None = None,
+        equipment_type: EquipmentType | None = None,
+        sale_channel: TariffSaleChannel = TariffSaleChannel.SELF_SERVICE,
     ) -> list[Tariff]:
         now = moment or self._clock.now()
         try:
             buyer_audience = TariffAudience(audience)
-        except ValueError as error:
-            raise ApplicationError(ErrorCode.INVALID_ARGUMENT, "Invalid tariff audience") from error
+            channel = TariffSaleChannel(sale_channel)
+            buyer_equipment = EquipmentType(equipment_type) if equipment_type is not None else None
+        except (TypeError, ValueError) as error:
+            raise ApplicationError(
+                ErrorCode.INVALID_ARGUMENT, "Invalid tariff catalog filter"
+            ) from error
         normalized_group_id = group_id.strip().lower() if group_id else None
         return [
             tariff
@@ -290,8 +298,9 @@ class CatalogService:
             and tariff.valid_from <= now
             and (tariff.valid_to is None or now < tariff.valid_to)
             and (tariff.group_id is None or tariff.group_id.strip().lower() == normalized_group_id)
+            and (buyer_equipment is None or tariff.equipment_type == buyer_equipment)
             and tariff.is_visible_to(now, buyer_audience)
-            and tariff.is_sellable_through(TariffSaleChannel.SELF_SERVICE)
+            and tariff.is_sellable_through(channel)
         ]
 
     async def get_tariff(self, tariff_id: uuid.UUID) -> Tariff | None:

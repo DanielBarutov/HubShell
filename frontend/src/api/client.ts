@@ -712,9 +712,15 @@ export class GameClubApi {
   async listAvailableTariffs(
     groupId: string | null,
     audience: "all" | "guest" | "registered",
+    options?: {
+      equipmentType?: "pc" | "xbox";
+      saleChannel?: "operator" | "self_service" | "both";
+    },
   ): Promise<BackendTariff[]> {
     const params = new URLSearchParams({ audience });
     if (groupId) params.set("group_id", groupId);
+    if (options?.equipmentType) params.set("equipment_type", options.equipmentType);
+    if (options?.saleChannel) params.set("sale_channel", options.saleChannel);
     return this.request<BackendTariff[]>(`/catalog/available-tariffs?${params.toString()}`);
   }
 

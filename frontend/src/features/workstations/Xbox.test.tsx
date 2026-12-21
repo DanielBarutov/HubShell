@@ -97,10 +97,113 @@ describe("Xbox", () => {
     fireEvent.change(screen.getByLabelText("Тип оборудования"), {target: {value: "xbox"}});
     expect(screen.queryByLabelText("Зона")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Для кого доступен тариф")).not.toBeInTheDocument();
-    expect(screen.queryByText("Ограничить тариф ежедневными окнами")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", {name: "Начало действия тарифа"})).not.toBeInTheDocument();
+    expect(screen.getByText("Ограничить тариф ежедневными окнами")).toBeVisible();
     fireEvent.change(screen.getByLabelText("Название"), {target: {value: "Xbox час"}});
+    const startedAt = Date.now();
     fireEvent.click(screen.getByRole("button", {name: "Создать тариф"}));
-    await waitFor(() => expect(createTariff).toHaveBeenCalledWith(expect.objectContaining({equipment_type: "xbox", name: "Xbox час", group_id: null, audience: "guest", lifecycle: "published", time_restricted: false})));
+    await waitFor(() => expect(createTariff).toHaveBeenCalledWith(expect.objectContaining({
+      equipment_type: "xbox",
+      name: "Xbox час",
+      group_id: null,
+      audience: "guest",
+      lifecycle: "published",
+      billing_mode: "block",
+      price_cents: 30000,
+      time_restricted: false,
+    })));
+    const payload = createTariff.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(payload.sale_window_start_minute).toBeUndefined();
+    expect(payload.sale_window_end_minute).toBeUndefined();
+    expect(payload.usage_window_start_minute).toBeUndefined();
+    expect(payload.usage_window_end_minute).toBeUndefined();
+    expect(payload.window_timezone).toBeUndefined();
+    expect(Date.parse(String(payload.valid_from))).toBeGreaterThanOrEqual(startedAt);
+    expect(Date.parse(String(payload.valid_from))).toBeLessThanOrEqual(Date.now());
+  });
+
+  it("создаёт тариф Xbox с ежедневными окнами продажи и расходования", async () => {
+    const createTariff = vi.fn().mockResolvedValue(tariff);
+    render(<TariffPanel api={{createTariff} as unknown as GameClubApi} groups={[]} onClose={vi.fn()} onSaved={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText("Тип оборудования"), {target: {value: "xbox"}});
+    fireEvent.change(screen.getByLabelText("Название"), {target: {value: "Xbox вечер"}});
+    fireEvent.click(screen.getByText("Ограничить тариф ежедневными окнами"));
+    fireEvent.change(screen.getByLabelText("Показывать и продавать с"), {target: {value: "09:30"}});
+    fireEvent.change(screen.getAllByLabelText("до")[0], {target: {value: "18:00"}});
+    fireEvent.change(screen.getByLabelText("Расходовать время с"), {target: {value: "10:00"}});
+    fireEvent.change(screen.getAllByLabelText("до")[1], {target: {value: "19:00"}});
+    fireEvent.change(screen.getByLabelText("Часовой пояс"), {target: {value: "Asia/Yekaterinburg"}});
+    fireEvent.click(screen.getByRole("button", {name: "Создать тариф"}));
+    await waitFor(() => expect(createTariff).toHaveBeenCalledWith(expect.objectContaining({
+      equipment_type: "xbox",
+      name: "Xbox вечер",
+      group_id: null,
+      audience: "guest",
+      lifecycle: "published",
+      time_restricted: true,
+      sale_window_start_minute: 570,
+      sale_window_end_minute: 1080,
+      usage_window_start_minute: 600,
+      usage_window_end_minute: 1140,
+      window_timezone: "Asia/Yekaterinburg",
+    })));
+  });
+
+  it("не создаёт Xbox-тариф с некорректными ежедневными окнами или пустым часовым поясом", () => {
+    const createTariff = vi.fn().mockResolvedValue(tariff);
+    render(<TariffPanel api={{createTariff} as unknown as GameClubApi} groups={[]} onClose={vi.fn()} onSaved={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText("Тип оборудования"), {target: {value: "xbox"}});
+    fireEvent.change(screen.getByLabelText("Название"), {target: {value: "Xbox окно"}});
+    fireEvent.click(screen.getByText("Ограничить тариф ежедневными окнами"));
+    const [saleTo, usageTo] = screen.getAllByLabelText("до");
+    const submit = () => fireEvent.click(screen.getByRole("button", {name: "Создать тариф"}));
+
+    fireEvent.change(saleTo, {target: {value: "22:00"}});
+    submit();
+    expect(screen.getByRole("alert")).toHaveTextContent("Для временного тарифа укажите два непустых окна и часовой пояс");
+    expect(createTariff).not.toHaveBeenCalled();
+
+    fireEvent.change(saleTo, {target: {value: "06:00"}});
+    fireEvent.change(usageTo, {target: {value: "22:00"}});
+    submit();
+    expect(createTariff).not.toHaveBeenCalled();
+
+    fireEvent.change(usageTo, {target: {value: "06:00"}});
+    fireEvent.change(screen.getByLabelText("Показывать и продавать с"), {target: {value: ""}});
+    submit();
+    expect(createTariff).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText("Показывать и продавать с"), {target: {value: "22:00"}});
+    fireEvent.change(screen.getByLabelText("Расходовать время с"), {target: {value: ""}});
+    submit();
+    expect(createTariff).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText("Расходовать время с"), {target: {value: "22:00"}});
+    fireEvent.change(screen.getByLabelText("Часовой пояс"), {target: {value: "   "}});
+    submit();
+    expect(screen.getByRole("alert")).toHaveTextContent("Для временного тарифа укажите два непустых окна и часовой пояс");
+    expect(createTariff).not.toHaveBeenCalled();
+  });
+
+  it("сохраняет создание черновика тарифа ПК с зоной, аудиторией и началом действия", async () => {
+    const createTariff = vi.fn().mockResolvedValue(tariff);
+    render(<TariffPanel api={{createTariff} as unknown as GameClubApi} groups={[]} onClose={vi.fn()} onSaved={vi.fn()} />);
+    expect(screen.getByLabelText("Зона")).toBeVisible();
+    expect(screen.getByLabelText("Для кого доступен тариф")).toBeVisible();
+    expect(screen.getByRole("button", {name: "Начало действия тарифа"})).toBeVisible();
+    expect(screen.getByText("Ограничить тариф ежедневными окнами")).toBeVisible();
+    fireEvent.change(screen.getByLabelText("Название"), {target: {value: "ПК час"}});
+    fireEvent.change(screen.getByLabelText("Зона"), {target: {value: "vip"}});
+    fireEvent.change(screen.getByLabelText("Для кого доступен тариф"), {target: {value: "registered"}});
+    fireEvent.click(screen.getByRole("button", {name: "Создать тариф"}));
+    await waitFor(() => expect(createTariff).toHaveBeenCalledWith(expect.objectContaining({
+      equipment_type: "pc",
+      name: "ПК час",
+      group_id: "vip",
+      audience: "registered",
+      lifecycle: "draft",
+      time_restricted: false,
+    })));
   });
 
   it("продаёт гостю только Xbox-время и не выдаёт V2-допуск", async () => {

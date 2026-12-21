@@ -1,5 +1,34 @@
 # Verification matrix
 
+### 2026-12-21 — временные окна Xbox-тарифов и сессий (TASK-72)
+
+Xbox-тариф с `time_restricted` использует ежедневные `sale_window`/`usage_window`
+и `window_timezone` с той же валидацией, что у ПК; правила Xbox (гость,
+оператор, block, положительная цена) сохранены. Продажа проверяет `sale_window`
+и `usage_window`; вне окна возвращается 409. Если оплаченный срок выходит за
+ближайшее закрытие `usage_window`, `expires_at` сессии ограничивается закрытием,
+сессия завершается в момент закрытия, остаток сгорает (как у пакетов ПК).
+`available-tariffs` получил опциональные `equipment_type`/`sale_channel` для
+серверной фильтрации Xbox-тарифов по окну продажи; прежнее default-поведение ПК
+сохранено. Frontend показывает окна в форме Xbox-тарифа, отправляет их в API и
+получает Xbox-тарифы для продажи с сервера с учётом окна. Обновлены
+`backend/PRODUCT-CONTRACT.md`, `frontend/PRODUCT-CONTRACT.md`, планы 48 и 03.
+
+Проверено на Linux:
+- backend targeted: `test_xbox_places.py`, `test_modules_catalog_billing.py`,
+  `test_api_catalog.py` — 24 passed, 16 skipped (PostgreSQL-кейсы без
+  `GAMECLUB_TEST_POSTGRES_DSN`, плюс memory skip финансового журнала); полный
+  ранее прогнанный набор разработчика — 66 passed, 16 skipped.
+- Ruff check/format изменённых backend-файлов и тестов — чисто;
+  `git diff --check` — чисто.
+- frontend targeted: `Xbox.test.tsx`, `SaleWorkspace.test.tsx`,
+  `api/client.test.ts` — 49 passed; typecheck и production build успешны;
+  `git diff --check` — чисто.
+
+Не проверено: PostgreSQL-ветка (`GAMECLUB_TEST_POSTGRES_DSN` не задан),
+реальный браузер и живой backend с новыми query-параметрами; Windows-клиент не
+менялся.
+
 ### 2026-12-21 — ACL Desktop: самовосстановление при выключенном ограничении (TASK-71)
 
 `WindowsDesktopAclSddl.ClassifyRestore` и `WindowsDesktopAclPlatform.RestoreDesktopAcl`

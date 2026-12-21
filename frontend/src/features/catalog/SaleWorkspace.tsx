@@ -253,8 +253,7 @@ export function SaleWorkspace({
         ? "main"
         : undefined);
   const registeredSession = Boolean(pc?.status === "busy" && pc.clientId);
-  const sourceTariffs =
-    (isXbox ? null : availableTariffs) ?? (api ? catalogTariffs : demoSaleTariffs);
+  const sourceTariffs = availableTariffs ?? (api ? catalogTariffs : demoSaleTariffs);
   const tariffs = sourceTariffs.filter(
     (item) =>
       (item.equipment_type ?? "pc") === (pc?.equipmentType ?? "pc") &&
@@ -268,16 +267,21 @@ export function SaleWorkspace({
   );
 
   useEffect(() => {
-    if (isXbox || !api || !pc || typeof api.listAvailableTariffs !== "function") {
+    if (!api || !pc || typeof api.listAvailableTariffs !== "function") {
       setAvailableTariffs(null);
       return;
     }
     let cancelled = false;
-    void api
-      .listAvailableTariffs(
-        pc.groupId ?? null,
-        buyerMode === "guest" ? "guest" : "registered",
-      )
+    const request = isXbox
+      ? api.listAvailableTariffs(null, "guest", {
+          equipmentType: "xbox",
+          saleChannel: "operator",
+        })
+      : api.listAvailableTariffs(
+          pc.groupId ?? null,
+          buyerMode === "guest" ? "guest" : "registered",
+        );
+    void request
       .then((items) => {
         if (!cancelled) setAvailableTariffs(items);
       })
@@ -287,7 +291,7 @@ export function SaleWorkspace({
     return () => {
       cancelled = true;
     };
-  }, [api, buyerMode, pc]);
+  }, [api, buyerMode, isXbox, pc]);
 
   useEffect(() => {
     if (isXbox || !initialClient) return;

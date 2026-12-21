@@ -1,5 +1,21 @@
 # GameClub / HubShell — сводка проекта
 
+### 2026-12-21 — временные окна Xbox-тарифов и сессий (TASK-72)
+
+Xbox-тариф с `time_restricted` использует те же ежедневные окна
+продажи/расходования и timezone, что у ПК. Продажа проверяет `sale_window` и
+`usage_window`, старт/продление вне окна отклоняются; при выходе срока за
+ближайшее закрытие usage-окна сессия завершается в момент закрытия, остаток
+сгорает. `available-tariffs` получил опциональные `equipment_type`/`sale_channel`
+для фильтрации Xbox-тарифов по окну продажи. Frontend показывает окна в форме
+Xbox-тарифа и получает доступные Xbox-тарифы с сервера. Обновлены контракты и
+планы 48/03.
+
+Проверено на Linux: backend targeted 24 passed/16 skipped (PostgreSQL-ветка без
+DSN), Ruff/format; frontend targeted 49 passed, typecheck и production build;
+`git diff --check`. Не проверены PostgreSQL с `GAMECLUB_TEST_POSTGRES_DSN`,
+живой браузер и реальный backend-запрос с новыми query-параметрами.
+
 ### 2026-12-21 — история кассовых смен без ложного «+0,00 ₽» (TASK-70)
 
 В «Истории смен» `CashView` закрытая смена показывает дату и время открытия и

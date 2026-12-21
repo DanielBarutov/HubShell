@@ -224,6 +224,78 @@ describe("Окно продажи", () => {
     expect(screen.getByRole("button", { name: /Оформить продажу/ })).toBeEnabled();
   });
 
+  it("загружает только доступные по окну продажи Xbox-тарифы с сервера", async () => {
+    const xboxPc: Workstation = { ...pc, id: "xbox-1", name: "Xbox 1", equipmentType: "xbox", groupId: "main" };
+    const available: BackendTariff = { ...tariffs[0], id: "xbox-open", name: "Xbox днём", equipment_type: "xbox", group_id: null, audience: "guest" };
+    const hidden: BackendTariff = { ...tariffs[0], id: "xbox-night", name: "Xbox ночью", equipment_type: "xbox", group_id: null, audience: "guest" };
+    const listAvailableTariffs = vi.fn().mockResolvedValue([available]);
+
+    render(
+      <SaleWorkspace
+        api={{ listAvailableTariffs, searchClients: vi.fn().mockResolvedValue([]) } as unknown as GameClubApi}
+        pc={xboxPc}
+        initialClient={null}
+        initialProduct={null}
+        clients={[]}
+        cashShifts={[]}
+        tariffs={[available, hidden]}
+        products={[]}
+        categories={[]}
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+      />,
+    );
+
+    await waitFor(() =>
+      expect(listAvailableTariffs).toHaveBeenCalledWith(null, "guest", { equipmentType: "xbox", saleChannel: "operator" }),
+    );
+    expect(await screen.findByRole("button", { name: /Xbox днём/ })).toBeVisible();
+    expect(screen.queryByRole("button", { name: /Xbox ночью/ })).not.toBeInTheDocument();
+  });
+
+  it("показывает Xbox-тарифы из каталога, если API не загружает доступные тарифы", () => {
+    const xboxPc: Workstation = { ...pc, id: "xbox-1", name: "Xbox 1", equipmentType: "xbox", groupId: "main" };
+    const xboxTariff: BackendTariff = { ...tariffs[0], id: "xbox-fallback", name: "Xbox из каталога", equipment_type: "xbox", group_id: null, audience: "guest" };
+    render(
+      <SaleWorkspace
+        api={{ searchClients: vi.fn().mockResolvedValue([]) } as unknown as GameClubApi}
+        pc={xboxPc}
+        initialClient={null}
+        initialProduct={null}
+        clients={[]}
+        cashShifts={[]}
+        tariffs={[xboxTariff, tariffs[0]]}
+        products={[]}
+        categories={[]}
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("button", { name: /Xbox из каталога/ })).toBeVisible();
+    expect(screen.queryByRole("button", { name: /Общий час/ })).not.toBeInTheDocument();
+  });
+
+  it("запрашивает тарифы ПК с группой и аудиторией гостя без Xbox-опций", async () => {
+    const listAvailableTariffs = vi.fn().mockResolvedValue(tariffs);
+    render(
+      <SaleWorkspace
+        api={{ listAvailableTariffs } as unknown as GameClubApi}
+        pc={pc}
+        initialClient={null}
+        initialProduct={null}
+        clients={[]}
+        cashShifts={[]}
+        tariffs={tariffs}
+        products={products}
+        categories={categories}
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+      />,
+    );
+    await waitFor(() => expect(listAvailableTariffs).toHaveBeenCalledWith("main", "guest"));
+    expect(listAvailableTariffs.mock.calls[0]).toHaveLength(2);
+  });
+
   it("показывает демо-тарифы для места без groupId", () => {
     const demoPc = { ...pc, groupId: undefined, group: "Обычный зал" };
     render(
