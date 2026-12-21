@@ -271,10 +271,19 @@ def create_router(service: CatalogService) -> APIRouter:
         principal: Operator,
         group_id: str | None = Query(default=None),
         audience: typing.Annotated[TariffAudience | None, Query()] = None,
+        equipment_type: typing.Annotated[EquipmentType | None, Query()] = None,
+        sale_channel: typing.Annotated[TariffSaleChannel, Query()] = (
+            TariffSaleChannel.SELF_SERVICE
+        ),
     ) -> list[TariffResponse]:
         del principal
         audience = audience or TariffAudience.ALL
-        tariffs = await service.list_available_tariffs(group_id, audience)
+        tariffs = await service.list_available_tariffs(
+            group_id,
+            audience,
+            equipment_type=equipment_type,
+            sale_channel=sale_channel,
+        )
         return [TariffResponse.from_domain(item) for item in tariffs]
 
     @router.post("/tariffs/{tariff_id}/publish", response_model=TariffResponse)

@@ -87,6 +87,267 @@ async def active_session(ctx):
     return result.json()[0]
 
 
+class FixedClock:
+    def __init__(self, moment: datetime.datetime) -> None:
+        self.moment = moment
+
+    def now(self) -> datetime.datetime:
+        return self.moment
+
+
+def freeze_clock(ctx, moment: datetime.datetime) -> FixedClock:
+    clock = FixedClock(moment)
+    ctx.app.state.xbox._clock = clock
+    ctx.app.state.guest_payments._clock = clock
+    ctx.app.state.sessions._clock = clock
+    ctx.app.state.catalog._clock = clock
+    return clock
+
+
+async def create_windowed_tariff(ctx, sale_window, usage_window, timezone="UTC"):
+    return await ctx.client.post(
+        "/api/v1/catalog/tariffs",
+        headers=ctx.headers,
+        json={
+            "name": f"Xbox окно {uuid.uuid4().hex[:8]}",
+            "equipment_type": "xbox",
+            "duration_minutes": 60,
+            "price_cents": 10000,
+            "valid_from": "2026-01-01T00:00:00Z",
+            "time_restricted": True,
+            "sale_window_start_minute": sale_window[0],
+            "sale_window_end_minute": sale_window[1],
+            "usage_window_start_minute": usage_window[0],
+            "usage_window_end_minute": usage_window[1],
+            "window_timezone": timezone,
+        },
+    )
+
+
+async def test_xbox_time_restricted_tariff_creation_validates_windows_and_rules(xbox_context):
+    """
+    Проверяет, что Xbox-тариф с окнами сохраняет правила Xbox, а невалидные
+    окна, отсутствие часового пояса и лишние параметры дают 400.
+    """
+    ctx = xbox_context
+    created = await create_windowed_tariff(
+        ctx,
+        sale_window=(9 * 60, 17 * 60),
+        usage_window=(22 * 60, 6 * 60),
+    )
+    assert created.status_code == 201, created.text
+    body = created.json()
+    assert body["equipment_type"] == "xbox"
+    assert body["time_restricted"] is True
+    assert body["sale_window_start_minute"] == 9 * 60
+    assert body["sale_window_end_minute"] == 17 * 60
+    assert body["usage_window_start_minute"] == 22 * 60
+    assert body["usage_window_end_minute"] == 6 * 60
+    assert body["window_timezone"] == "UTC"
+    assert body["billing_mode"] == "block"
+    assert body["price_cents"] == 10000
+    assert body["audience"] == "guest"
+    assert body["sale_channel"] == "operator"
+
+    listed = await ctx.client.get("/api/v1/catalog/tariffs", headers=ctx.headers)
+    assert listed.status_code == 200, listed.text
+    stored = next(item for item in listed.json() if item["id"] == body["id"])
+    assert stored["time_restricted"] is True
+    assert stored["sale_window_start_minute"] == 9 * 60
+    assert stored["sale_window_end_minute"] == 17 * 60
+    assert stored["usage_window_start_minute"] == 22 * 60
+    assert stored["usage_window_end_minute"] == 6 * 60
+    assert stored["window_timezone"] == "UTC"
+    assert stored["equipment_type"] == "xbox"
+    assert stored["audience"] == "guest"
+    assert stored["sale_channel"] == "operator"
+
+    invalid_payloads = (
+        {"time_restricted": True, "sale_window_start_minute": 540, "sale_window_end_minute": 1020},
+        {
+            "time_restricted": True,
+            "sale_window_start_minute": 540,
+            "sale_window_end_minute": 1020,
+            "usage_window_start_minute": 1320,
+            "usage_window_end_minute": 360,
+            "window_timezone": "Invalid/Zone",
+        },
+        {
+            "time_restricted": True,
+            "sale_window_start_minute": 540,
+            "sale_window_end_minute": 1020,
+            "usage_window_start_minute": 1320,
+            "usage_window_end_minute": 360,
+        },
+        {
+            "time_restricted": True,
+            "sale_window_start_minute": 540,
+            "usage_window_start_minute": 1320,
+            "usage_window_end_minute": 360,
+            "window_timezone": "UTC",
+        },
+        {"sale_window_start_minute": 540, "sale_window_end_minute": 1020},
+        {
+            "time_restricted": True,
+            "sale_window_start_minute": 1020,
+            "sale_window_end_minute": 1020,
+            "usage_window_start_minute": 1320,
+            "usage_window_end_minute": 360,
+            "window_timezone": "UTC",
+        },
+        {"free_minutes": 5},
+        {"price_per_minute_cents": 100},
+    )
+    for overrides in invalid_payloads:
+        response = await ctx.client.post(
+            "/api/v1/catalog/tariffs",
+            headers=ctx.headers,
+            json={
+                "name": "Xbox invalid window",
+                "equipment_type": "xbox",
+                "duration_minutes": 60,
+                "price_cents": 10000,
+                "valid_from": "2026-01-01T00:00:00Z",
+                **overrides,
+            },
+        )
+        assert response.status_code == 400, response.text
+
+    free = await ctx.client.post(
+        "/api/v1/catalog/tariffs",
+        headers=ctx.headers,
+        json={
+            "name": "Xbox free",
+            "equipment_type": "xbox",
+            "duration_minutes": 60,
+            "price_cents": 0,
+            "valid_from": "2026-01-01T00:00:00Z",
+        },
+    )
+    assert free.status_code == 400
+
+
+async def test_xbox_time_restricted_tariff_enforces_sale_and_usage_windows(xbox_context):
+    """Продажа отклоняется вне окна продажи и при закрытом окне использования."""
+    ctx = xbox_context
+    freeze_clock(ctx, datetime.datetime(2026, 8, 27, 12, 0, tzinfo=datetime.UTC))
+    closed_sale = await create_windowed_tariff(
+        ctx,
+        sale_window=(9 * 60, 10 * 60),
+        usage_window=(9 * 60, 17 * 60),
+    )
+    assert closed_sale.status_code == 201, closed_sale.text
+    assert (await sell(ctx, tariff_id=closed_sale.json()["id"])).status_code == 409
+
+    closed_usage = await create_windowed_tariff(
+        ctx,
+        sale_window=(9 * 60, 17 * 60),
+        usage_window=(18 * 60, 23 * 60),
+    )
+    assert closed_usage.status_code == 201, closed_usage.text
+    assert (await sell(ctx, tariff_id=closed_usage.json()["id"])).status_code == 409
+    assert not await ctx.app.state.sessions.list(
+        workstation_id=uuid.UUID(ctx.place["id"]), active_only=True
+    )
+
+
+async def test_xbox_session_deadline_is_capped_by_usage_window(xbox_context):
+    """Срок Xbox-сессии и продление ограничены закрытием usage-окна; остаток сгорает."""
+    ctx = xbox_context
+    clock = freeze_clock(ctx, datetime.datetime(2026, 8, 27, 22, 30, tzinfo=datetime.UTC))
+    tariff = await create_windowed_tariff(
+        ctx,
+        sale_window=(22 * 60, 23 * 60),
+        usage_window=(22 * 60, 23 * 60 + 15),
+    )
+    assert tariff.status_code == 201, tariff.text
+    close_at = datetime.datetime(2026, 8, 27, 23, 15, tzinfo=datetime.UTC)
+
+    first = await sell(ctx, tariff_id=tariff.json()["id"])
+    assert first.status_code == 200, first.text
+    session = await active_session(ctx)
+    assert datetime.datetime.fromisoformat(session["expires_at"]) == close_at
+
+    extended = await sell(
+        ctx,
+        session_id=session["id"],
+        tariff_id=tariff.json()["id"],
+    )
+    assert extended.status_code == 200, extended.text
+    assert datetime.datetime.fromisoformat((await active_session(ctx))["expires_at"]) == close_at
+
+    clock.moment = datetime.datetime(2026, 8, 27, 23, 20, tzinfo=datetime.UTC)
+    assert await ctx.app.state.xbox.expire() >= 1
+    completed = await ctx.app.state.sessions.get(uuid.UUID(session["id"]))
+    assert completed.status.value == "completed"
+    assert completed.ended_at == close_at
+    assert (
+        await sell(ctx, session_id=session["id"], tariff_id=tariff.json()["id"])
+    ).status_code == 409
+
+
+async def test_xbox_catalog_available_tariffs_filters_equipment_and_sale_window(xbox_context):
+    """Фильтр каталога возвращает только доступные сейчас Xbox-тарифы оператора."""
+    ctx = xbox_context
+    freeze_clock(ctx, datetime.datetime(2026, 8, 27, 12, 0, tzinfo=datetime.UTC))
+    open_tariff = await create_windowed_tariff(
+        ctx,
+        sale_window=(9 * 60, 17 * 60),
+        usage_window=(9 * 60, 17 * 60),
+    )
+    closed_tariff = await create_windowed_tariff(
+        ctx,
+        sale_window=(18 * 60, 23 * 60),
+        usage_window=(18 * 60, 23 * 60),
+    )
+    assert open_tariff.status_code == 201, open_tariff.text
+    assert closed_tariff.status_code == 201, closed_tariff.text
+    pc_tariff = await ctx.client.post(
+        "/api/v1/catalog/tariffs",
+        headers=ctx.headers,
+        json={
+            "name": f"PC {uuid.uuid4().hex[:8]}",
+            "duration_minutes": 60,
+            "price_cents": 10000,
+            "valid_from": "2026-01-01T00:00:00Z",
+        },
+    )
+    assert pc_tariff.status_code == 201, pc_tariff.text
+
+    available = await ctx.client.get(
+        "/api/v1/catalog/available-tariffs",
+        headers=ctx.headers,
+        params={"equipment_type": "xbox", "sale_channel": "operator", "audience": "guest"},
+    )
+    assert available.status_code == 200, available.text
+    tariffs = available.json()
+    names = {tariff["name"] for tariff in tariffs}
+    assert all(tariff["equipment_type"] == "xbox" for tariff in tariffs)
+    assert open_tariff.json()["name"] in names
+    assert ctx.tariff["name"] in names
+    assert closed_tariff.json()["name"] not in names
+
+    self_service = await ctx.client.get(
+        "/api/v1/catalog/available-tariffs",
+        headers=ctx.headers,
+        params={"equipment_type": "xbox", "audience": "guest"},
+    )
+    assert self_service.status_code == 200, self_service.text
+    assert self_service.json() == []
+
+    default = await ctx.client.get(
+        "/api/v1/catalog/available-tariffs",
+        headers=ctx.headers,
+        params={"audience": "guest"},
+    )
+    assert default.status_code == 200, default.text
+    default_names = {tariff["name"] for tariff in default.json()}
+    assert all(tariff["equipment_type"] == "pc" for tariff in default.json())
+    assert pc_tariff.json()["name"] in default_names
+    assert open_tariff.json()["name"] not in default_names
+    assert closed_tariff.json()["name"] not in default_names
+
+
 async def test_xbox_endpoints_require_operator_and_pc_catalog_excludes_xbox(xbox_context):
     """Xbox не продаётся без авторизации и не попадает в тарифы клиента ПК."""
     ctx = xbox_context

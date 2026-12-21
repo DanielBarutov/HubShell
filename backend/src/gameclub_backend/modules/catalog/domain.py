@@ -94,11 +94,10 @@ class Tariff:
             self.billing_mode != BillingMode.BLOCK
             or self.price_per_minute_cents
             or self.free_minutes
-            or self.time_restricted
             or self.audience != TariffAudience.GUEST
             or self.sale_channel != TariffSaleChannel.OPERATOR
         ):
-            raise ValueError("Xbox requires a guest operator block tariff without time windows")
+            raise ValueError("Xbox requires a guest operator block tariff")
         if self.duration_minutes <= 0:
             raise ValueError("Tariff duration must be positive")
         if self.price_cents < 0 or self.price_per_minute_cents < 0 or self.free_minutes < 0:
@@ -192,6 +191,26 @@ class Tariff:
             self.usage_window_start_minute,
             self.usage_window_end_minute,
         )
+
+    def usage_window_ends_at(self, now: datetime.datetime) -> datetime.datetime | None:
+        """Return the next closing moment of the active local usage window."""
+        if not self.time_restricted or not self.is_usable_at(now):
+            return None
+        timezone = ZoneInfo(self.window_timezone or "UTC")
+        local = now.astimezone(timezone)
+        start = self.usage_window_start_minute
+        end = self.usage_window_end_minute
+        assert start is not None and end is not None
+        local_end_date = local.date()
+        minute = local.hour * 60 + local.minute
+        if start > end and minute >= start:
+            local_end_date += datetime.timedelta(days=1)
+        local_end = datetime.datetime.combine(
+            local_end_date,
+            datetime.time(hour=end // 60, minute=end % 60),
+            tzinfo=timezone,
+        )
+        return local_end.astimezone(datetime.UTC)
 
     def _is_in_window(
         self,

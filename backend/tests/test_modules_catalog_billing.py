@@ -5,6 +5,7 @@ import uuid
 import pytest
 
 from gameclub_backend.application.errors import ApplicationError, ErrorCode
+from gameclub_backend.domain.equipment import EquipmentType
 from gameclub_backend.modules.billing.application.service import BillingService
 from gameclub_backend.modules.billing.domain import ReconciliationStatus
 from gameclub_backend.modules.billing.infrastructure.memory import (
@@ -12,7 +13,11 @@ from gameclub_backend.modules.billing.infrastructure.memory import (
     InMemoryChargeRepository,
 )
 from gameclub_backend.modules.catalog.application.service import CatalogService
-from gameclub_backend.modules.catalog.domain import TariffAudience, TariffLifecycle
+from gameclub_backend.modules.catalog.domain import (
+    TariffAudience,
+    TariffLifecycle,
+    TariffSaleChannel,
+)
 from gameclub_backend.modules.catalog.infrastructure.memory import InMemoryCatalogRepository
 from gameclub_backend.modules.clients.application.service import ClientService
 from gameclub_backend.modules.clients.infrastructure.memory import InMemoryClientRepository
@@ -78,6 +83,56 @@ async def test_catalog_available_tariffs_apply_audience_and_independent_windows(
     assert registered.window_timezone is None
     assert night.is_usable_at(datetime.datetime(2026, 8, 27, 23, tzinfo=datetime.UTC))
     assert not night.is_usable_at(datetime.datetime(2026, 8, 27, 12, tzinfo=datetime.UTC))
+    assert night.usage_window_ends_at(
+        datetime.datetime(2026, 8, 27, 23, tzinfo=datetime.UTC)
+    ) == datetime.datetime(2026, 8, 28, 6, tzinfo=datetime.UTC)
+    assert night.usage_window_ends_at(
+        datetime.datetime(2026, 8, 28, 5, tzinfo=datetime.UTC)
+    ) == datetime.datetime(2026, 8, 28, 6, tzinfo=datetime.UTC)
+    assert (
+        night.usage_window_ends_at(datetime.datetime(2026, 8, 27, 12, tzinfo=datetime.UTC)) is None
+    )
+
+
+async def test_xbox_time_restricted_tariff_allows_windows_and_computes_local_close() -> None:
+    """
+    Проверяет, что Xbox-тариф с окнами сохраняет правила Xbox, продаётся только
+    в окне продажи и ограничивает срок ближайшим закрытием usage-окна по
+    локальному часовому поясу, включая переход через полночь.
+    """
+    service = CatalogService(InMemoryCatalogRepository())
+    start = datetime.datetime(2026, 8, 27, 0, tzinfo=datetime.UTC)
+    tariff = await service.create_tariff(
+        "Xbox ночь",
+        None,
+        60,
+        10_000,
+        start,
+        None,
+        time_restricted=True,
+        sale_window_start_minute=9 * 60,
+        sale_window_end_minute=17 * 60,
+        usage_window_start_minute=22 * 60,
+        usage_window_end_minute=8 * 60,
+        window_timezone="Europe/Moscow",
+        equipment_type=EquipmentType.XBOX,
+    )
+
+    assert tariff.equipment_type is EquipmentType.XBOX
+    assert tariff.audience is TariffAudience.GUEST
+    assert tariff.sale_channel is TariffSaleChannel.OPERATOR
+    assert tariff.is_visible_to(
+        datetime.datetime(2026, 8, 27, 9, tzinfo=datetime.UTC), TariffAudience.GUEST
+    )
+    assert not tariff.is_visible_to(
+        datetime.datetime(2026, 8, 27, 15, tzinfo=datetime.UTC), TariffAudience.GUEST
+    )
+    assert tariff.usage_window_ends_at(
+        datetime.datetime(2026, 8, 27, 20, 30, tzinfo=datetime.UTC)
+    ) == datetime.datetime(2026, 8, 28, 5, tzinfo=datetime.UTC)
+    assert tariff.usage_window_ends_at(
+        datetime.datetime(2026, 8, 28, 4, tzinfo=datetime.UTC)
+    ) == datetime.datetime(2026, 8, 28, 5, tzinfo=datetime.UTC)
 
 
 async def test_catalog_quote_selects_the_cheapest_applicable_tariff() -> None:

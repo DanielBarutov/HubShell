@@ -179,8 +179,9 @@ class GuestSessionPaymentService:
                 raise ApplicationError(
                     ErrorCode.CONFLICT, "Продажа недоступна: место забронировано"
                 )
-        if xbox_sale and not tariff.applies_at(
-            now, zone_id, TariffAudience.GUEST, EquipmentType.XBOX
+        if xbox_sale and (
+            not tariff.applies_at(now, zone_id, TariffAudience.GUEST, EquipmentType.XBOX)
+            or not tariff.is_usable_at(now)
         ):
             raise ApplicationError(ErrorCode.CONFLICT, "Xbox tariff is not currently available")
         if tariff.billing_mode is not BillingMode.BLOCK or tariff.duration_minutes <= 0:

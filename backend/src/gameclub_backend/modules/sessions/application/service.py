@@ -398,7 +398,21 @@ class SessionService:
         if session is not None and str(payment.id) in session.applied_payment_ids:
             return session
         now = self._clock.now()
+        tariff = (
+            await self._tariffs.get_tariff(payment.tariff_id) if self._tariffs is not None else None
+        )
+        window_end = (
+            tariff.usage_window_ends_at(now)
+            if tariff is not None and tariff.time_restricted
+            else None
+        )
+        if tariff is not None and tariff.time_restricted and window_end is None:
+            raise ApplicationError(ErrorCode.CONFLICT, "Xbox tariff is not usable at this time")
         duration = datetime.timedelta(minutes=payment.duration_minutes * payment.tariff_quantity)
+
+        def capped(expires_at: datetime.datetime) -> datetime.datetime:
+            return min(expires_at, window_end) if window_end is not None else expires_at
+
         if payment.session_id:
             if (
                 session is None
@@ -411,7 +425,7 @@ class SessionService:
                 raise ApplicationError(ErrorCode.CONFLICT, "Xbox session has already ended")
             session = dataclasses.replace(
                 session,
-                expires_at=session.expires_at + duration,
+                expires_at=capped(session.expires_at + duration),
                 applied_payment_ids=(*session.applied_payment_ids, str(payment.id)),
             )
         else:
@@ -432,7 +446,7 @@ class SessionService:
                 tariff_id=payment.tariff_id,
                 tariff_quantity=payment.tariff_quantity,
                 guest_payment_id=payment.id,
-                expires_at=now + duration,
+                expires_at=capped(now + duration),
                 applied_payment_ids=(str(payment.id),),
             )
         return await self._repository.save(session)

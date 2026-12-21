@@ -244,4 +244,22 @@ describe("GameClubApi", () => {
     expect(fetchMock.mock.calls[1]?.[0]).toBe("http://backend/api/v1/clients/client-1");
     expect(fetchMock.mock.calls[1]?.[1]).toMatchObject({ body: JSON.stringify({ nickname: "NewFox", client_group_id: "regular" }) });
   });
+
+  it("передаёт фильтры доступных тарифов в query строку только при наличии опций", async () => {
+    const fetchMock = vi.mocked(fetch);
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse([]))
+      .mockResolvedValueOnce(jsonResponse([]));
+    const api = new GameClubApi("http://backend/api/v1");
+
+    await api.listAvailableTariffs("main", "registered");
+    await api.listAvailableTariffs(null, "guest", { equipmentType: "xbox", saleChannel: "operator" });
+
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      "http://backend/api/v1/catalog/available-tariffs?audience=registered&group_id=main",
+    );
+    expect(fetchMock.mock.calls[1]?.[0]).toBe(
+      "http://backend/api/v1/catalog/available-tariffs?audience=guest&equipment_type=xbox&sale_channel=operator",
+    );
+  });
 });

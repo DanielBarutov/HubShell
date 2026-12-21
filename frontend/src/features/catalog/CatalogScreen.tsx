@@ -1133,20 +1133,20 @@ export function TariffPanel({
         billing_mode: "block",
         valid_from: equipmentType === "xbox" ? new Date().toISOString() : parsedDate.toISOString(),
         lifecycle: equipmentType === "xbox" ? "published" : "draft",
-        time_restricted: equipmentType === "pc" && timeRestricted,
-        sale_window_start_minute: equipmentType === "pc" && timeRestricted
+        time_restricted: timeRestricted,
+        sale_window_start_minute: timeRestricted
           ? (saleStart ?? undefined)
           : undefined,
-        sale_window_end_minute: equipmentType === "pc" && timeRestricted
+        sale_window_end_minute: timeRestricted
           ? (saleEnd ?? undefined)
           : undefined,
-        usage_window_start_minute: equipmentType === "pc" && timeRestricted
+        usage_window_start_minute: timeRestricted
           ? (usageStart ?? undefined)
           : undefined,
-        usage_window_end_minute: equipmentType === "pc" && timeRestricted
+        usage_window_end_minute: timeRestricted
           ? (usageEnd ?? undefined)
           : undefined,
-        window_timezone: equipmentType === "pc" && timeRestricted ? timezone.trim() : undefined,
+        window_timezone: timeRestricted ? timezone.trim() : undefined,
         audience: equipmentType === "xbox" ? "guest" : audience,
       });
       onSaved();
@@ -1262,6 +1262,7 @@ export function TariffPanel({
             label="Начало действия тарифа"
           />
         </label>
+        </>}
         <label className="flex cursor-pointer items-center gap-3 text-sm">
           <input
             className="toggle toggle-primary toggle-sm"
@@ -1327,7 +1328,6 @@ export function TariffPanel({
             </p>
           </>
         )}
-        </>}
         {error && (
           <div
             className="form-error rounded-lg border border-error/40! bg-error/10! p-3 text-sm text-error-content!"
