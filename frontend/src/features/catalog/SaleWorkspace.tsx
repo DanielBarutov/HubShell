@@ -418,7 +418,6 @@ export function SaleWorkspace({
     setLines((current) => {
       const key = `tariff:${tariff.id}`;
       const existing = current.find((line) => line.key === key);
-      if (existing && isXbox) return current;
       if (existing)
         return current.map((line) =>
           line.key === key
@@ -474,7 +473,7 @@ export function SaleWorkspace({
     setLines((current) =>
       current.flatMap((line) => {
         if (line.key !== key) return [line];
-        const max = line.kind === "product" ? (line.stockQuantity ?? 1) : isXbox ? 1 : 10;
+        const max = line.kind === "product" ? (line.stockQuantity ?? 1) : 10;
         const quantity = Math.min(max, line.quantity + delta);
         return quantity > 0 ? [{ ...line, quantity }] : [];
       }),
@@ -622,7 +621,6 @@ export function SaleWorkspace({
       }
       let guestAccessPrepared = false;
       if (buyerMode === "guest" && timeLines[0]) {
-        if (isXbox && timeLines[0].quantity !== 1) {setError("Для Xbox выберите один тариф; повторная продажа продлевает сессию"); return;}
         const payment = await (isXbox ? api.confirmXboxSale.bind(api) : api.confirmGuestSessionPayment.bind(api))(
           {
             workstation_id: pc!.id,
@@ -1203,7 +1201,9 @@ export function SaleWorkspace({
                         {line.name}
                       </strong>
                       <small className="truncate text-xs text-base-content/30 mb-2">
-                        {line.detail}
+                        {isXbox && line.kind === "tariff" && line.durationMinutes !== undefined
+                          ? formatDuration(line.durationMinutes * line.quantity)
+                          : line.detail}
                       </small>
                       <small className="truncate text-lg font-bold">
                         {money(line.priceCents * line.quantity)}

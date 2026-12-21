@@ -546,6 +546,14 @@ describe("Окно продажи", () => {
     );
   });
 
+  it("показывает длительность единицы в строке ПК-тарифа и общую в сводке", () => {
+    renderSale();
+    fireEvent.click(screen.getByRole("button", { name: /Общий час/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Увеличить Общий час" }));
+    expect(screen.getByText("1 ч", { selector: ".sale-line-info small" })).toBeVisible();
+    expect(screen.getByText("2 ч", { selector: ".sale-order-summary .badge" })).toBeVisible();
+  });
+
   it("проводит смешанную оплату только наличными и переводом", async () => {
     const sellProduct = vi.fn().mockResolvedValue({ status: "completed" });
     const api = { sellProduct } as unknown as GameClubApi;

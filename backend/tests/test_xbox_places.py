@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from gameclub_backend.application.errors import ApplicationError, ErrorCode
 from gameclub_backend.config import Settings
 from gameclub_backend.presentation.http.app import create_app
 
@@ -401,6 +402,124 @@ async def test_xbox_sale_extension_and_retry_preserve_one_session(xbox_context):
     assert snapshot["active_tariff"]["name"] == "Xbox час"
     assert snapshot["active_tariff"]["remaining_minutes"] == 120
     assert snapshot["device_id"] is None
+
+
+async def test_xbox_sale_quantity_adds_units_once_and_rejects_conflicting_retry(xbox_context):
+    """N единиц Xbox-тарифа продаются одним платежом; повтор ключа безопасен."""
+    ctx = xbox_context
+    key = str(uuid.uuid4())
+    parts = [{"method": "transfer", "amount_cents": 20000}]
+    first = await sell(ctx, key, tariff_quantity=2, payment_parts=parts)
+    assert first.status_code == 200, first.text
+    payment = first.json()
+    assert payment["tariff_quantity"] == 2
+    assert payment["total_price_cents"] == 20000
+    session = await active_session(ctx)
+    assert datetime.datetime.fromisoformat(session["expires_at"]) - datetime.datetime.fromisoformat(
+        session["started_at"]
+    ) == datetime.timedelta(minutes=120)
+    active = await ctx.app.state.sessions.list(
+        workstation_id=uuid.UUID(ctx.place["id"]), active_only=True
+    )
+    assert [item.id for item in active] == [uuid.UUID(session["id"])]
+
+    repeated = await sell(ctx, key, tariff_quantity=2, payment_parts=parts)
+    assert repeated.status_code == 200, repeated.text
+    assert repeated.json()["id"] == payment["id"]
+    current = await active_session(ctx)
+    assert current["expires_at"] == session["expires_at"]
+    assert len(await ctx.app.state.sessions.list(workstation_id=uuid.UUID(ctx.place["id"]))) == 1
+
+    conflict = await sell(
+        ctx,
+        key,
+        tariff_quantity=1,
+        payment_parts=[{"method": "transfer", "amount_cents": 10000}],
+    )
+    assert conflict.status_code == 409, conflict.text
+    same_total = await sell(ctx, key, tariff_quantity=1, payment_parts=parts)
+    assert same_total.status_code == 409, same_total.text
+    for invalid in (0, 11):
+        response = await sell(ctx, tariff_quantity=invalid, payment_parts=parts)
+        assert response.status_code == 422, response.text
+
+
+async def test_xbox_sell_application_rejects_tariff_quantity_outside_range(xbox_context):
+    """Прямой вызов XboxService.sell отклоняет количество вне 1..10 без оплаты и сессии."""
+    ctx = xbox_context
+    for quantity in (0, 11):
+        key = str(uuid.uuid4())
+        with pytest.raises(ApplicationError) as raised:
+            await ctx.app.state.xbox.sell(
+                workstation_id=uuid.UUID(ctx.place["id"]),
+                tariff_id=uuid.UUID(ctx.tariff["id"]),
+                actor_id="operator",
+                idempotency_key=key,
+                payment_parts=[{"method": "transfer", "amount_cents": 10000}],
+                tariff_quantity=quantity,
+            )
+        assert raised.value.code is ErrorCode.INVALID_ARGUMENT
+        assert await ctx.app.state.guest_payments.get_by_idempotency_key(key) is None
+    assert not await ctx.app.state.sessions.list(
+        workstation_id=uuid.UUID(ctx.place["id"]), active_only=True
+    )
+
+
+async def test_xbox_extension_quantity_adds_units_once_and_books_total_once(xbox_context):
+    """N единиц продлевают занятую Xbox-сессию одной оплатой; повтор не добавляет время и деньги."""
+    ctx = xbox_context
+    first = await sell(ctx)
+    assert first.status_code == 200, first.text
+    session = await active_session(ctx)
+    first_end = datetime.datetime.fromisoformat(session["expires_at"])
+    key = str(uuid.uuid4())
+    parts = [{"method": "transfer", "amount_cents": 20000}]
+    extended = await sell(ctx, key, session["id"], tariff_quantity=2, payment_parts=parts)
+    assert extended.status_code == 200, extended.text
+    payment = extended.json()
+    assert payment["tariff_quantity"] == 2
+    assert payment["total_price_cents"] == 20000
+    current = await active_session(ctx)
+    assert current["id"] == session["id"]
+    assert datetime.datetime.fromisoformat(current["expires_at"]) == first_end + datetime.timedelta(
+        minutes=120
+    )
+
+    repeated = await sell(ctx, key, session["id"], tariff_quantity=2, payment_parts=parts)
+    assert repeated.status_code == 200, repeated.text
+    assert repeated.json()["id"] == payment["id"]
+    assert (await active_session(ctx))["expires_at"] == current["expires_at"]
+    assert len(await ctx.app.state.sessions.list(workstation_id=uuid.UUID(ctx.place["id"]))) == 1
+
+    if ctx.postgres:
+        sold_at = datetime.datetime.fromisoformat(payment["created_at"])
+        day = sold_at.astimezone(datetime.timezone(datetime.timedelta(hours=3))).replace(
+            hour=0,
+            minute=0,
+            second=0,
+            microsecond=0,
+        )
+        filters = {
+            "start_at": day.isoformat(),
+            "end_at": (day + datetime.timedelta(days=1)).isoformat(),
+            "equipment_type": "xbox",
+            "workstation_key": ctx.place["id"],
+            "operation_type": "session",
+        }
+        report = await ctx.client.get("/api/analytics/finance", headers=ctx.headers, params=filters)
+        journal = await ctx.client.get(
+            "/api/analytics/finance/journal", headers=ctx.headers, params=filters
+        )
+        assert report.status_code == 200, report.text
+        assert journal.status_code == 200, journal.text
+        assert report.json()["flow"]["recognized_revenue_cents"] == 30000
+        assert journal.json()["total_cents"] == 30000
+        assert journal.json()["total_count"] == 2
+        items = {row["operation_reference"]: row["amount_cents"] for row in journal.json()["items"]}
+        assert items == {
+            f"guest_session_payment:{first.json()['id']}": 10000,
+            f"guest_session_payment:{payment['id']}": 20000,
+        }
 
 
 async def test_xbox_concurrent_sales_do_not_collect_second_payment(xbox_context):

@@ -245,6 +245,37 @@ describe("GameClubApi", () => {
     expect(fetchMock.mock.calls[1]?.[1]).toMatchObject({ body: JSON.stringify({ nickname: "NewFox", client_group_id: "regular" }) });
   });
 
+  it("передаёт количество Xbox-тарифа в теле продажи Xbox", async () => {
+    const fetchMock = vi.mocked(fetch);
+    fetchMock.mockResolvedValueOnce(jsonResponse({ id: "payment-1", status: "confirmed" }));
+    const api = new GameClubApi("http://backend/api/v1");
+
+    await api.confirmXboxSale({
+      workstation_id: "xbox-1",
+      session_id: "session-1",
+      tariff_id: "xbox-hour",
+      tariff_quantity: 2,
+      cash_shift_id: "shift-1",
+      payment_parts: [{ method: "transfer", amount_cents: 20000 }],
+    }, "xbox-key-1");
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "http://backend/api/v1/xbox/sales",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({
+          workstation_id: "xbox-1",
+          tariff_id: "xbox-hour",
+          tariff_quantity: 2,
+          session_id: "session-1",
+          cash_shift_id: "shift-1",
+          payment_parts: [{ method: "transfer", amount_cents: 20000 }],
+        }),
+      }),
+    );
+    expect(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get("Idempotency-Key")).toBe("xbox-key-1");
+  });
+
   it("передаёт фильтры доступных тарифов в query строку только при наличии опций", async () => {
     const fetchMock = vi.mocked(fetch);
     fetchMock

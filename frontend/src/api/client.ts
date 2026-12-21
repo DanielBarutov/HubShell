@@ -682,7 +682,7 @@ export class GameClubApi {
   async confirmXboxSale(payload: Parameters<GameClubApi["confirmGuestSessionPayment"]>[0], idempotencyKey: string): Promise<BackendGuestSessionPayment> {
     return this.request<BackendGuestSessionPayment>("/xbox/sales", {
       method: "POST", headers: { "Idempotency-Key": idempotencyKey },
-      body: JSON.stringify({workstation_id: payload.workstation_id, tariff_id: payload.tariff_id, session_id: payload.session_id, cash_shift_id: payload.cash_shift_id, payment_parts: payload.payment_parts}),
+      body: JSON.stringify({workstation_id: payload.workstation_id, tariff_id: payload.tariff_id, tariff_quantity: payload.tariff_quantity, session_id: payload.session_id, cash_shift_id: payload.cash_shift_id, payment_parts: payload.payment_parts}),
     });
   }
 

@@ -105,13 +105,6 @@ class GuestSessionPaymentService:
             raise ApplicationError(ErrorCode.INVALID_ARGUMENT, "Payment author is required")
         existing = await self._repository.get_by_idempotency_key(key)
         if existing is not None:
-            try:
-                expected_parts = normalize_payment_parts(
-                    payment_parts,
-                    existing.total_price_cents,
-                )
-            except ValueError as error:
-                raise ApplicationError(ErrorCode.INVALID_ARGUMENT, str(error)) from error
             if not self._matches_request(
                 existing,
                 workstation_id=workstation_id,
@@ -122,8 +115,19 @@ class GuestSessionPaymentService:
                 reservation_id=reservation_id,
                 guest_name=guest_name,
                 cash_shift_id=cash_shift_id,
-                payment_parts=expected_parts,
             ):
+                raise ApplicationError(
+                    ErrorCode.CONFLICT,
+                    "Idempotency key belongs to another payment",
+                )
+            try:
+                expected_parts = normalize_payment_parts(
+                    payment_parts,
+                    existing.total_price_cents,
+                )
+            except ValueError as error:
+                raise ApplicationError(ErrorCode.INVALID_ARGUMENT, str(error)) from error
+            if existing.payment_parts != expected_parts:
                 raise ApplicationError(
                     ErrorCode.CONFLICT,
                     "Idempotency key belongs to another payment",
@@ -381,7 +385,6 @@ class GuestSessionPaymentService:
         reservation_id: uuid.UUID | None,
         guest_name: str,
         cash_shift_id: uuid.UUID | None,
-        payment_parts: tuple[PaymentPart, ...],
     ) -> bool:
         return (
             payment.workstation_id == workstation_id
@@ -392,5 +395,4 @@ class GuestSessionPaymentService:
             and payment.guest_id == guest_id
             and payment.guest_name == guest_name.strip()
             and payment.cash_shift_id == cash_shift_id
-            and payment.payment_parts == payment_parts
         )

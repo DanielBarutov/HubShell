@@ -221,6 +221,53 @@ describe("Xbox", () => {
     expect(prepareGuestSessionAccess).not.toHaveBeenCalled();
   });
 
+  it("продаёт несколько Xbox-тарифов на занятом месте и продлевает сессию", async () => {
+    const confirmXboxSale = vi.fn().mockResolvedValue({id: "payment-1", status: "confirmed"});
+    const onSaved = vi.fn();
+    render(<SaleWorkspace api={{confirmXboxSale} as unknown as GameClubApi} pc={{...xbox, status: "busy", sessionId: "session-1"}} initialClient={null} initialProduct={null} clients={[]} cashShifts={[]} tariffs={[tariff]} products={[]} categories={[]} onClose={vi.fn()} onSaved={onSaved} />);
+    fireEvent.click(screen.getByRole("button", {name: /Xbox час/}));
+    fireEvent.click(screen.getByRole("button", {name: "Увеличить Xbox час"}));
+    expect(screen.getByText("2 ч", { selector: ".sale-line-info small" })).toBeVisible();
+    expect(screen.getByText("2 ч", { selector: ".sale-order-summary .badge" })).toBeVisible();
+    expect(screen.getAllByText("200 ₽").length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole("button", {name: /Перевод/}));
+    fireEvent.click(screen.getByRole("button", {name: /Оформить продажу/}));
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    expect(confirmXboxSale).toHaveBeenCalledWith(expect.objectContaining({
+      workstation_id: "xbox-1",
+      session_id: "session-1",
+      tariff_id: "xbox-hour",
+      tariff_quantity: 2,
+      payment_parts: [{method: "transfer", amount_cents: 20000}],
+    }), expect.any(String));
+  });
+
+  it("продаёт несколько Xbox-тарифов на свободном месте без session_id", async () => {
+    const confirmXboxSale = vi.fn().mockResolvedValue({id: "payment-1", status: "confirmed"});
+    const onSaved = vi.fn();
+    render(<SaleWorkspace api={{confirmXboxSale} as unknown as GameClubApi} pc={xbox} initialClient={null} initialProduct={null} clients={[]} cashShifts={[]} tariffs={[tariff]} products={[]} categories={[]} onClose={vi.fn()} onSaved={onSaved} />);
+    fireEvent.click(screen.getByRole("button", {name: /Xbox час/}));
+    fireEvent.click(screen.getByRole("button", {name: "Увеличить Xbox час"}));
+    fireEvent.click(screen.getByRole("button", {name: /Перевод/}));
+    fireEvent.click(screen.getByRole("button", {name: /Оформить продажу/}));
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    expect(confirmXboxSale).toHaveBeenCalledWith(expect.objectContaining({
+      workstation_id: "xbox-1",
+      tariff_id: "xbox-hour",
+      tariff_quantity: 2,
+      payment_parts: [{method: "transfer", amount_cents: 20000}],
+    }), expect.any(String));
+    const payload = confirmXboxSale.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(payload.session_id).toBeUndefined();
+  });
+
+  it("ограничивает количество Xbox-тарифа десятью", () => {
+    render(<SaleWorkspace api={{} as unknown as GameClubApi} pc={xbox} initialClient={null} initialProduct={null} clients={[]} cashShifts={[]} tariffs={[tariff]} products={[]} categories={[]} onClose={vi.fn()} onSaved={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", {name: /Xbox час/}));
+    for (let i = 0; i < 12; i += 1) fireEvent.click(screen.getByRole("button", {name: "Увеличить Xbox час"}));
+    expect(screen.getByText("10", {selector: ".sale-quantity .badge"})).toBeVisible();
+  });
+
   it("завершает Xbox без команд ПК, депозита и бронирования", async () => {
     const stopXboxSession = vi.fn().mockResolvedValue({});
     vi.spyOn(window, "confirm").mockReturnValue(true);

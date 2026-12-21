@@ -73,6 +73,31 @@ build. Ruff/format и `git diff --check` чистые. PostgreSQL-ветка
 `GAMECLUB_TEST_POSTGRES_DSN` не запускалась (DSN не задан), реальный браузер не
 проверялся.
 
+## Несколько единиц Xbox-тарифа в одной продаже (TASK-68)
+
+Решение 2026-12-21: в одной продаже Xbox можно указать количество 1–10 (как у
+ПК-тарифов в окне продажи). Это один `GuestSessionPayment` с `tariff_quantity=N`,
+суммой `N * price_cents` и длительностью `N * duration_minutes`; на занятом месте
+продажа продлевает текущую сессию на `N * duration_minutes` без создания новой.
+Снимок продажи неизменяемый; повтор запроса с тем же `Idempotency-Key` не создаёт
+вторую оплату и не добавляет время, тот же ключ с другим количеством отклоняется.
+ПК-продажи не меняются.
+
+Статус: реализовано 2026-12-21. Backend: `XboxSaleRequest.tariff_quantity` (1–10)
+и `XboxService.sell` валидируют и передают количество в `confirm`; снимок продажи,
+сумма `N * price_cents` и срок `N * duration_minutes` уже поддерживались `confirm`
+и `apply_xbox_payment`; на занятом месте продлевается та же сессия. В общем
+`GuestSessionPaymentService.confirm` расхождение ключа по количеству теперь даёт
+409 до проверки суммы частей оплаты. Frontend: `SaleWorkspace` снимает Xbox-лимит
+1, использует тот же предел 10, строка Xbox-тарифа показывает суммарную длительность,
+а `confirmXboxSale` передаёт `tariff_quantity` в JSON. Контракты backend/frontend
+обновлены.
+
+Проверено на Linux: backend targeted 51 passed / 29 skipped (PostgreSQL/Redis-ветки
+без `GAMECLUB_TEST_POSTGRES_DSN`), Ruff/format; frontend targeted 54 passed,
+typecheck и production build; `bughunter` — APPROVED. Не проверены PostgreSQL-ветки
+с quantity=2 (нет DSN) и живой браузер/ручной сценарий.
+
 ## Архитектура и порядок реализации
 
 1. [x] Расширить существующую модель мест явным типом оборудования и DTO карты;

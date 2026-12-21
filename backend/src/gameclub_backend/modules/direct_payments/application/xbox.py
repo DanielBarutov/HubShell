@@ -64,7 +64,12 @@ class XboxService:
         payment_parts: typing.Sequence[PaymentPart | typing.Mapping[str, object]],
         cash_shift_id: uuid.UUID | None = None,
         session_id: uuid.UUID | None = None,
+        tariff_quantity: int = 1,
     ) -> GuestSessionPayment:
+        if not 1 <= tariff_quantity <= 10:
+            raise ApplicationError(
+                ErrorCode.INVALID_ARGUMENT, "tariff_quantity must be between 1 and 10"
+            )
         async with self._transaction(workstation_id):
             workstation = await self._workstations.get(workstation_id)
             if (
@@ -109,7 +114,7 @@ class XboxService:
             payment = await self._payments.confirm(
                 workstation_id=workstation_id,
                 tariff_id=tariff_id,
-                tariff_quantity=1,
+                tariff_quantity=tariff_quantity,
                 guest_name="Гость",
                 actor_id=actor_id,
                 idempotency_key=idempotency_key,

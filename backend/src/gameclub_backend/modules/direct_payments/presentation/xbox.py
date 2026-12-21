@@ -2,7 +2,7 @@ import typing
 import uuid
 
 from fastapi import APIRouter, Depends, Header
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from gameclub_backend.modules.auth.domain import Principal
 from gameclub_backend.modules.direct_payments.application.xbox import XboxService
@@ -24,6 +24,7 @@ class XboxSaleRequest(BaseModel):
     tariff_id: uuid.UUID
     session_id: uuid.UUID | None = None
     cash_shift_id: uuid.UUID | None = None
+    tariff_quantity: int = Field(default=1, ge=1, le=10)
     payment_parts: list[PaymentPartRequest]
 
 

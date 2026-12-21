@@ -1,5 +1,25 @@
 # GameClub / HubShell — сводка проекта
 
+### 2026-12-21 — несколько единиц Xbox-тарифа в одной продаже (TASK-68)
+
+В одной продаже Xbox можно указать количество 1–10 (как у ПК-тарифов в окне
+продажи): один `GuestSessionPayment` с `tariff_quantity=N`, суммой
+`N * price_cents` и длительностью `N * duration_minutes`; на занятом месте
+продлевается текущая сессия без новой. `XboxSaleRequest` и `XboxService.sell`
+валидируют количество, `apply_xbox_payment` уже применяет `N`; общий
+`GuestSessionPaymentService.confirm` при существующем ключе сначала сверяет
+поля идентичности (другой `tariff_quantity` → 409), затем сумму частей оплаты.
+Frontend `SaleWorkspace` снял Xbox-лимит 1, `confirmXboxSale` передаёт
+`tariff_quantity` в JSON, строка Xbox показывает суммарную длительность, ПК-корзина
+не изменилась. Контракты backend/frontend и план 48 обновлены.
+
+Проверено на Linux: backend targeted 51 passed / 29 skipped (PostgreSQL/Redis без
+`GAMECLUB_TEST_POSTGRES_DSN`), Ruff/format; frontend targeted 54 passed, typecheck
+и production build; `Tester` добавил application-тест валидации; `bughunter` нашёл
+3 дефекта (тело `/xbox/sales` без `tariff_quantity`, 400 вместо 409 на конфликт
+ключа, суммарная длительность в ПК-строке), после исправлений — APPROVED.
+Не проверены PostgreSQL-ветки quantity=2 и живой браузер.
+
 ### 2026-12-21 — Kafka UI в Compose (TASK-75)
 
 В `compose.local.yml` и `compose.deploy.yml` добавлен `kafka-ui`
