@@ -246,6 +246,21 @@ export function CashScheduleEditor({
   );
 }
 
+function formatCashShiftTime(value: string | null): string {
+  if (!value) return "—";
+  const date = new Date(value);
+  return `${date.toLocaleDateString("ru-RU")} ${date.toLocaleTimeString("ru-RU", {
+    hour: "2-digit",
+    minute: "2-digit",
+  })}`;
+}
+
+function formatCashDifference(cents: number | null): string {
+  if (cents === null) return "—";
+  if (cents === 0) return "Без расхождений";
+  return `Расхождение: ${cents > 0 ? "+" : ""}${cashMoney(cents)}`;
+}
+
 export function CashView({
   api,
   shifts,
@@ -685,24 +700,21 @@ export function CashView({
               className="settings-row flex flex-wrap items-center gap-3 border-t border-primary/15! py-3"
               key={shift.id}
             >
-              <div className="justify-self-start">
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-4 gap-y-1 text-sm">
                 <strong className="mx-15">{shift.register_id}</strong>
+                <span>Открыта: {formatCashShiftTime(shift.opened_at)}</span>
+                <span>Закрыта: {formatCashShiftTime(shift.closed_at)}</span>
                 <span>
-                  {new Date(shift.opened_at).toLocaleDateString("ru-RU")} ·
-                  закрыта{" "}
-                  {shift.closed_at
-                    ? new Date(shift.closed_at).toLocaleTimeString("ru-RU", {
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })
-                    : "—"}
+                  Ожидаемый остаток: {cashMoney(shift.expected_close_cents)}
                 </span>
+                <span>
+                  Фактический остаток:{" "}
+                  {shift.actual_close_cents === null
+                    ? "—"
+                    : cashMoney(shift.actual_close_cents)}
+                </span>
+                <b>{formatCashDifference(shift.difference_cents)}</b>
               </div>
-              <b className="mx-15">
-                {shift.difference_cents === null
-                  ? "—"
-                  : `${shift.difference_cents >= 0 ? "+" : ""}${cashMoney(shift.difference_cents)}`}
-              </b>
               <span className="active-chip badge badge-success badge-soft">
                 Закрыта
               </span>
