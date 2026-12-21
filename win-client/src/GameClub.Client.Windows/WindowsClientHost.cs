@@ -209,7 +209,10 @@ public sealed class WindowsClientHost : IClientHost
                     _wallpaper.ConfirmedDesktopPath, token);
                 var failureReason = _restrictions.FailureReason;
                 PublishRestrictionsState(ok
-                    ? _restrictions.LiftActive ? "Ограничения временно сняты." : ""
+                    ? _restrictions.LiftActive ? "Ограничения временно сняты."
+                        : _restrictions.NeedsRestoreReport ? "Ожидаем подтверждения возврата ограничений Windows."
+                        : _restrictions.EntryHardBlocked ? _restrictions.EntryBlock ?? ""
+                        : ""
                     : failureReason is not null
                         ? $"Не удалось применить или восстановить ограничения Windows: {failureReason}."
                         : "Не удалось применить или восстановить ограничения Windows.");

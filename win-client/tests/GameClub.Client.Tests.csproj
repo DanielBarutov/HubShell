@@ -38,6 +38,7 @@
     <Compile Include="..\src\GameClub.Client.Windows\WindowsDesktopAclDiagnostics.cs" Link="WindowsDesktopAclDiagnostics.cs" />
     <Compile Include="..\src\GameClub.Client.Windows\WindowsDesktopAclSddl.cs" Link="WindowsDesktopAclSddl.cs" />
     <Compile Include="..\src\GameClub.Client.Windows\WindowsRestrictionPolicyProtocol.cs" Link="WindowsRestrictionPolicyProtocol.cs" />
+    <Compile Include="..\src\GameClub.Client.Windows\WindowsRestrictionsEntryPolicy.cs" Link="WindowsRestrictionsEntryPolicy.cs" />
     <Compile Include="..\src\GameClub.Client.Windows\V2WindowsCommandExecutor.cs" Link="V2WindowsCommandExecutor.cs" />
     <Compile Include="..\src\GameClub.Client.Windows\WindowsDesktopWallpaper.cs" Link="WindowsDesktopWallpaper.cs" />
     <Compile Include="..\src\GameClub.Client.Windows\WorkstationWallpaper.cs" Link="WorkstationWallpaper.cs" />

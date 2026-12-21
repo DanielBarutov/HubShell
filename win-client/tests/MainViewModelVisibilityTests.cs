@@ -3,6 +3,7 @@ using GameClub.Client.Application;
 using GameClub.Client.Application.Ports;
 using GameClub.Client.Domain;
 using GameClub.Client.Presentation;
+using GameClub.Client.Windows;
 using Xunit;
 
 namespace GameClub.Client.Tests;
@@ -30,6 +31,107 @@ public sealed class MainViewModelVisibilityTests
         blocked = null;
         Assert.True(model.TryUnlockUser());
         Assert.False(model.IsAccessLocked);
+    }
+
+    [Fact]
+    /// <summary>
+    /// Проверяет, что медленное применение ограничений Windows держит вход,
+    /// регистрацию и код доступа заблокированными до 30 секунд, а на пороге вход разрешается.
+    /// </summary>
+    public async Task SlowWindowsRestrictionsKeepEntryLockedUntilThresholdThenUnlock()
+    {
+        var now = new DateTimeOffset(2026, 12, 20, 10, 0, 0, TimeSpan.Zero);
+        var status = new WindowsRestrictionsEntryStatus(true, false, false, false);
+        var gate = new WindowsRestrictionsEntryGate(() => now);
+        string? Blocker() => gate.Evaluate(status) is
+            WindowsRestrictionsEntryDecision.Wait or WindowsRestrictionsEntryDecision.HardBlock
+            ? WindowsRestrictionsEntryPolicy.BlockMessage
+            : null;
+        await using var model = new MainViewModel(
+            new ClientSessionCoordinator(CreateBackend()),
+            new StubCredentials(),
+            deviceId: "device",
+            sessionStartBlocker: Blocker);
+        model.UserAccessCode = "4826";
+
+        Assert.False(await model.LoginPortalAsync());
+        Assert.False(await model.RegisterPortalAsync());
+        Assert.False(model.TryUnlockUser());
+        Assert.True(model.IsAccessLocked);
+        Assert.Equal(WindowsRestrictionsEntryPolicy.BlockMessage, model.AccessMessage);
+
+        // Повторные проходы в фоне не сбрасывают начало ожидания.
+        now = now.AddSeconds(12);
+        Assert.False(model.TryUnlockUser());
+        now = now.AddSeconds(17);
+        Assert.False(model.TryUnlockUser());
+        Assert.True(model.IsAccessLocked);
+
+        now = now.AddSeconds(1);
+        Assert.True(model.TryUnlockUser());
+        Assert.False(model.IsAccessLocked);
+    }
+
+    [Fact]
+    /// <summary>
+    /// Проверяет, что после истечения порога вход и регистрация доходят
+    /// до обычных проверок, а не блокируются применением ограничений Windows.
+    /// </summary>
+    public async Task ExpiredWindowsRestrictionsAllowPortalLoginAndRegistration()
+    {
+        var now = new DateTimeOffset(2026, 12, 20, 10, 0, 0, TimeSpan.Zero);
+        var status = new WindowsRestrictionsEntryStatus(true, false, false, false);
+        var gate = new WindowsRestrictionsEntryGate(() => now);
+        gate.Evaluate(status);
+        now = now.AddSeconds(30);
+        string? Blocker() => gate.Evaluate(status) is
+            WindowsRestrictionsEntryDecision.Wait or WindowsRestrictionsEntryDecision.HardBlock
+            ? WindowsRestrictionsEntryPolicy.BlockMessage
+            : null;
+        await using var model = new MainViewModel(
+            new ClientSessionCoordinator(CreateBackend()),
+            new StubCredentials(),
+            deviceId: "device",
+            sessionStartBlocker: Blocker);
+
+        Assert.False(await model.LoginPortalAsync());
+        Assert.Equal("Нет связи с сервером. Вход временно недоступен", model.AccessMessage);
+        Assert.False(await model.RegisterPortalAsync());
+        Assert.Equal("Нет связи с сервером. Регистрация временно недоступна", model.AccessMessage);
+    }
+
+    [Theory]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(false, false, true)]
+    /// <summary>
+    /// Проверяет, что жёсткие блокировки входа не снимаются по 30-секундному порогу.
+    /// </summary>
+    public async Task HardWindowsRestrictionsKeepEntryLockedAfterThreshold(bool liftActive,
+        bool needsRestoreReport, bool chromeCleanupPending)
+    {
+        var now = new DateTimeOffset(2026, 12, 20, 10, 0, 0, TimeSpan.Zero);
+        var status = new WindowsRestrictionsEntryStatus(
+            true, liftActive, needsRestoreReport, chromeCleanupPending);
+        var gate = new WindowsRestrictionsEntryGate(() => now);
+        string? Blocker() => gate.Evaluate(status) is
+            WindowsRestrictionsEntryDecision.Wait or WindowsRestrictionsEntryDecision.HardBlock
+            ? WindowsRestrictionsEntryPolicy.BlockMessage
+            : null;
+        await using var model = new MainViewModel(
+            new ClientSessionCoordinator(CreateBackend()),
+            new StubCredentials(),
+            deviceId: "device",
+            sessionStartBlocker: Blocker);
+        model.UserAccessCode = "4826";
+        Assert.Equal(WindowsRestrictionsEntryPolicy.BlockMessage, Blocker());
+
+        now = now.AddMinutes(10);
+        Assert.False(await model.LoginPortalAsync());
+        Assert.False(await model.RegisterPortalAsync());
+        Assert.False(model.TryUnlockUser());
+        Assert.True(model.IsAccessLocked);
+        Assert.Equal(WindowsRestrictionsEntryPolicy.BlockMessage, model.AccessMessage);
     }
 
     [Fact]

@@ -1,5 +1,35 @@
 # Verification matrix
 
+### 2026-12-21 — порог входа при применении ограничений Windows (TASK-73)
+
+`WindowsRestrictionsCoordinator.EntryBlock` больше не держит вход на всё время
+применения ACL/политик: мягкое ожидание (первичная инициализация, несовпадение
+версии, ретраи ACL/реестра, восстановление раскладки, refresh) блокирует вход не
+дольше 30 секунд по монотонному времени. После порога вход/регистрация/гостевой
+доступ разрешаются, а координатор продолжает этапы в фоне с прежним ограниченным
+backoff `1/2/4/8/30s` и без ложного успеха: `Applied` обновляется только после
+успеха всех этапов. Жёсткие блокировки (`LiftActive`, `NeedsRestoreReport`,
+незавершённая очистка Chrome-профиля предыдущего игрока/обслуживания) сохраняются
+независимо от 30-секундного порога. Независимые этапы выполняются в фиксированном
+порядке (ACL → политики реестра → Chrome cleanup/layout → refresh), и ошибка
+одного этапа не отменяет остальные; ошибка `Save`/защищённого состояния прерывает
+проход. Уникальность логов `windows-restrictions` учитывает `setting`; новых полей
+и исходов нет, Alloy не менялся. Логика вынесена в pure-файл
+`WindowsRestrictionsEntryPolicy.cs`; обновлены `win-client/PRODUCT-CONTRACT.md`,
+`plans/22-windows-lockdown/CLIENT-RESTRICTIONS.md` и `ACL-RECOVERY-DIAGNOSTICS.md`.
+
+Проверено на Linux: полный `dotnet test win-client/tests/GameClub.Client.Tests.csproj
+-p:Platform=x64` — 480 passed, 0 failed, 0 skipped; сборка
+`win-client/GameClub.Client.Windows.sln --configuration Release -p:Platform=x64` —
+0 предупреждений/0 ошибок; `git diff --check` чистый. Из-за переполненного `/tmp`
+прогоны выполнены с `TMPDIR/TMP/TEMP` в отдельном каталоге, `DOTNET_CLI_HOME` и
+`-m:1 -nodeReuse:false -p:UseSharedCompilation=false`.
+
+Не проверено: связка `WindowsRestrictionsCoordinator`/`WindowsClientHost` с
+реальным Windows-циклом ACL/реестра/Chrome и ручной сценарий на целевом ПК;
+Linux-тесты подтверждают только pure-политику порога, `MainViewModel` и трекер
+отказов. Реальные логи PC9/VIP3 и поведение службы Watchdog остаются открытыми.
+
 ### 2026-12-21 — временные окна Xbox-тарифов и сессий (TASK-72)
 
 Xbox-тариф с `time_restricted` использует ежедневные `sale_window`/`usage_window`

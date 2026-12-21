@@ -397,4 +397,66 @@ public sealed class WindowsDesktopAclDiagnosticsTests
         Assert.Equal(2, recoveredAgain.Attempts);
         Assert.Equal(1000, recoveredAgain.ElapsedMs);
     }
+
+    [Fact]
+    /// <summary>
+    /// Проверяет, что при одинаковом сочетании operation/stage/reason/hresult/win32
+    /// разные setting логируются отдельно, а повтор той же комбинации подавляется.
+    /// </summary>
+    public void TrackerLogsSameFailureSeparatelyForDifferentSettings()
+    {
+        var now = Start;
+        var tracker = new WindowsDesktopAclFailureTracker(() => now);
+        var failure = Failure();
+
+        var first = tracker.RecordFailure(
+            "apply", "wallpaper_policy", failure, "no_changing_wallpaper");
+        Assert.NotNull(first);
+        Assert.Equal(1, first.Attempts);
+
+        now = now.AddSeconds(1);
+        Assert.Null(tracker.RecordFailure(
+            "apply", "wallpaper_policy", failure, "no_changing_wallpaper"));
+
+        now = now.AddSeconds(1);
+        var otherSetting = tracker.RecordFailure(
+            "apply", "wallpaper_policy", failure, "no_disp_background_page");
+        Assert.NotNull(otherSetting);
+        Assert.Equal(3, otherSetting.Attempts);
+        Assert.Equal(2000, otherSetting.ElapsedMs);
+
+        now = now.AddSeconds(1);
+        var withoutSetting = tracker.RecordFailure("apply", "wallpaper_policy", failure);
+        Assert.NotNull(withoutSetting);
+        Assert.Equal(4, withoutSetting.Attempts);
+    }
+
+    [Fact]
+    /// <summary>
+    /// Проверяет, что успех сбрасывает журнал ошибок с setting
+    /// и повторная ошибка той же комбинации снова логируется как новая серия.
+    /// </summary>
+    public void SuccessResetsSettingSeriesSoSameFailureIsLoggedAgain()
+    {
+        var now = Start;
+        var tracker = new WindowsDesktopAclFailureTracker(() => now);
+        var failure = Failure("desktop_writable", unchecked((int)0x80131509), null);
+        const string setting = "chrome_download_restrictions";
+
+        Assert.NotNull(tracker.RecordFailure("apply", "theme_policy", failure, setting));
+        now = now.AddSeconds(1);
+        Assert.Null(tracker.RecordFailure("apply", "theme_policy", failure, setting));
+
+        now = now.AddSeconds(1);
+        var recovered = tracker.RecordSuccess();
+        Assert.Equal("recovered", recovered.Outcome);
+        Assert.Equal(3, recovered.Attempts);
+
+        now = now.AddSeconds(1);
+        var again = tracker.RecordFailure("apply", "theme_policy", failure, setting);
+        Assert.NotNull(again);
+        Assert.Equal("failed", again.Outcome);
+        Assert.Equal(1, again.Attempts);
+        Assert.Equal(0, again.ElapsedMs);
+    }
 }
