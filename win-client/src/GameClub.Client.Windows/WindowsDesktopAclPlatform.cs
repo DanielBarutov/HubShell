@@ -85,4 +85,23 @@ internal static class WindowsDesktopAclPlatform
         acl.SetSecurityDescriptorSddlForm(target, AccessControlSections.Access);
         directory.SetAccessControl(acl);
     }
+
+    // Restore never changes ACLs while impersonated; only the writability probe does.
+    internal static void RestoreDesktopAcl(DesktopAclEntry entry, Func<bool>? desktopWritable)
+    {
+        var directory = new DirectoryInfo(entry.Path);
+        var acl = directory.GetAccessControl(AccessControlSections.Access);
+        var current = acl.GetSecurityDescriptorSddlForm(AccessControlSections.Access);
+        var known = WindowsDesktopAclSddl.Equivalent(current, entry.Original)
+            || WindowsDesktopAclSddl.Equivalent(current, entry.Restricted);
+        var decision = WindowsDesktopAclSddl.ClassifyRestore(current, entry.Original, entry.Restricted,
+            !known && desktopWritable is not null && desktopWritable());
+        if (decision == DesktopAclRestoreDecision.RestoreOriginal)
+        {
+            acl.SetSecurityDescriptorSddlForm(entry.Original, AccessControlSections.Access);
+            directory.SetAccessControl(acl);
+        }
+        else if (decision == DesktopAclRestoreDecision.Reject)
+            throw new InvalidOperationException("Desktop permissions were changed outside HubShell");
+    }
 }

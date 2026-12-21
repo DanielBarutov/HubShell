@@ -61,6 +61,56 @@ public sealed class WindowsDesktopAclSddlTests
     }
 
     [Fact]
+    public void RestoreDecisionMatrixCoversKnownResetsAndForeignAcls()
+    {
+        var restricted = WindowsDesktopAclSddl.Restricted(OriginalSddl, ClientSid);
+        var foreign = OriginalSddl.Replace("(A;OICI;0x1301bf;;;BU)", "(A;OICI;FW;;;BU)");
+
+        Assert.Equal(DesktopAclRestoreDecision.NoChange,
+            WindowsDesktopAclSddl.ClassifyRestore(OriginalSddl, OriginalSddl, restricted, desktopWritable: true));
+        Assert.Equal(DesktopAclRestoreDecision.RestoreOriginal,
+            WindowsDesktopAclSddl.ClassifyRestore(restricted, OriginalSddl, restricted, desktopWritable: false));
+        Assert.Equal(DesktopAclRestoreDecision.AdoptCurrent,
+            WindowsDesktopAclSddl.ClassifyRestore(foreign, OriginalSddl, restricted, desktopWritable: true));
+        Assert.Equal(DesktopAclRestoreDecision.Reject,
+            WindowsDesktopAclSddl.ClassifyRestore(foreign, OriginalSddl, restricted, desktopWritable: false));
+    }
+
+    [Fact]
+    public void RestoreIsIdempotentAfterRestoringOrAdopting()
+    {
+        var restricted = WindowsDesktopAclSddl.Restricted(OriginalSddl, ClientSid);
+        var foreign = OriginalSddl.Replace("(A;OICI;0x1301bf;;;BU)", "(A;OICI;FW;;;BU)");
+
+        Assert.Equal(DesktopAclRestoreDecision.RestoreOriginal,
+            WindowsDesktopAclSddl.ClassifyRestore(restricted, OriginalSddl, restricted, desktopWritable: false));
+        Assert.Equal(DesktopAclRestoreDecision.NoChange,
+            WindowsDesktopAclSddl.ClassifyRestore(OriginalSddl, OriginalSddl, restricted, desktopWritable: false));
+
+        var adoptedRestricted = WindowsDesktopAclSddl.Restricted(foreign, ClientSid);
+        Assert.Equal(DesktopAclRestoreDecision.AdoptCurrent,
+            WindowsDesktopAclSddl.ClassifyRestore(foreign, OriginalSddl, restricted, desktopWritable: true));
+        Assert.Equal(DesktopAclRestoreDecision.NoChange,
+            WindowsDesktopAclSddl.ClassifyRestore(foreign, foreign, adoptedRestricted, desktopWritable: false));
+    }
+
+    [Fact]
+    public void RestoreRecognizesCanonicalEquivalentAcls()
+    {
+        var restricted = WindowsDesktopAclSddl.Restricted(OriginalSddl, ClientSid);
+        var canonicalOriginal = OriginalSddl.Replace("0x1301bf", "0x1301BF");
+        var canonicalDeny = $"(D;OICI;DCLCRPDTCRSD;;;{ClientSid})";
+        var canonicalRestricted = OriginalSddl.Replace(
+            "(A;OICI;0x1301bf;;;BU)",
+            $"{canonicalDeny}(A;OICI;0x1301BF;;;BU)");
+
+        Assert.Equal(DesktopAclRestoreDecision.NoChange,
+            WindowsDesktopAclSddl.ClassifyRestore(canonicalOriginal, OriginalSddl, restricted, desktopWritable: false));
+        Assert.Equal(DesktopAclRestoreDecision.RestoreOriginal,
+            WindowsDesktopAclSddl.ClassifyRestore(canonicalRestricted, OriginalSddl, restricted, desktopWritable: false));
+    }
+
+    [Fact]
     public void RestrictedRemovesCanonicalDenyWithoutDuplicatingIt()
     {
         var restricted = WindowsDesktopAclSddl.Restricted(OriginalSddl, ClientSid);

@@ -285,7 +285,7 @@ internal sealed class WindowsDesktopAclService
             var state = Load();
             if (!request.ReadOnlyDesktop)
             {
-                RestoreDesktops(state);
+                RestoreDesktops(state, allowAdopt: true);
                 Save(new WindowsDesktopAclState([], null));
                 return Applied(operation);
             }
@@ -431,15 +431,28 @@ internal sealed class WindowsDesktopAclService
         _desktopPath = null;
     }
 
-    private void RestoreDesktops(WindowsDesktopAclState state)
+    private void RestoreDesktops(WindowsDesktopAclState state, bool allowAdopt = false)
     {
         foreach (var entry in state.Desktops)
         {
             SetDesktopStage(entry.Path);
-            WindowsDesktopAclPlatform.SetDesktopAcl(entry, apply: false);
+            Func<bool>? desktopWritable = allowAdopt
+                ? () => DesktopWritableByConsoleUser(entry.Path)
+                : null;
+            WindowsDesktopAclPlatform.RestoreDesktopAcl(entry, desktopWritable);
         }
         _stage = "desktop_acl";
         _desktopPath = null;
+    }
+
+    private static bool DesktopWritableByConsoleUser(string path)
+    {
+        var session = ClientWatchdogService.ConsoleSessionId
+            ?? throw new Win32Exception(1008, "No interactive console session");
+        if (!WTSQueryUserToken(session, out var raw))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        using var token = new SafeAccessTokenHandle(raw);
+        return !WindowsIdentity.RunImpersonated(token, () => WindowsDesktopAclPlatform.DesktopIsReadOnly(path));
     }
 
     private static bool ClientIsRunning() =>

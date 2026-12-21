@@ -2,11 +2,31 @@ using System.Globalization;
 
 namespace GameClub.Client.Windows;
 
+internal enum DesktopAclRestoreDecision
+{
+    NoChange,
+    RestoreOriginal,
+    AdoptCurrent,
+    Reject,
+}
+
 // Pure SDDL builder shared by the Windows host and the Linux tests: no Windows API here.
 internal static class WindowsDesktopAclSddl
 {
     // Write(0x116: WriteData|AppendData|WriteEA|WriteAttributes) | Delete | DeleteChildren.
     internal const int DesktopWriteMask = 0x00010156;
+
+    internal static DesktopAclRestoreDecision ClassifyRestore(
+        string current, string original, string restricted, bool desktopWritable)
+    {
+        if (Equivalent(current, original))
+            return DesktopAclRestoreDecision.NoChange;
+        if (Equivalent(current, restricted))
+            return DesktopAclRestoreDecision.RestoreOriginal;
+        return desktopWritable
+            ? DesktopAclRestoreDecision.AdoptCurrent
+            : DesktopAclRestoreDecision.Reject;
+    }
 
     // The Deny ACE must precede every explicit Allow in the DACL, otherwise an Allow
     // for a group the user belongs to (e.g. BUILTIN\Users Modify) wins the access check.

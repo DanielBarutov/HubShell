@@ -1,5 +1,34 @@
 # Verification matrix
 
+### 2026-12-21 — ACL Desktop: самовосстановление при выключенном ограничении (TASK-71)
+
+`WindowsDesktopAclSddl.ClassifyRestore` и `WindowsDesktopAclPlatform.RestoreDesktopAcl`
+разрешают в restore-запросе (`read_only_desktop=false`) принять чужой текущий
+ACL Desktop как новую исходную точку, если консольный пользователь может писать
+в Desktop (проверка `DesktopIsReadOnly` под impersonation пользователя). В этом
+случае ACL не меняется, состояние службы очищается, возвращается `Ok=true` и
+`Active=false`, а штатный reconcile GUI снимает старые политики и `EntryBlock`.
+Если Desktop остаётся read-only/writable-ограниченным, сохраняется отказ
+`acl_changed`. Обычные `apply`/`lift` и нормальное включение/снятие ACL не
+менялись; повторный reconcile идемпотентен. Обновлён
+`win-client/PRODUCT-CONTRACT.md`.
+
+Проверено на Linux: целевые `WindowsDesktopAclSddlTests` — 8/8; полный
+`dotnet test win-client/tests/GameClub.Client.Tests.csproj -p:Platform=x64` —
+464 passed, 1 несвязанное падение
+`V2AccessGateTests.OfflineMinuteUpdatesDisplayedNegativeBalanceFromLocalLedger`
+(`ObjectDisposedException` вместо `OperationCanceledException`); первый прогон
+упирался в переполненный `/tmp` (`No space left on device`), повтор выполнен с
+`TMPDIR` на `/var/tmp`. Сборка
+`win-client/GameClub.Client.Windows.sln --configuration Release -p:Platform=x64`
+— 0 предупреждений/ошибок; `git diff --check` чистый. `graphify` недоступен в
+PATH, обновление графа не выполнялось.
+
+Не проверено: нативный Windows-сценарий `acl_changed` и служба на PC2/VIP2,
+реальный ACL Desktop, Event Log и разблокировка входа/регистрации/гостевого
+тарифа на Windows. Linux-тесты и сборка не доказывают поведение ACL и службы
+на Windows.
+
 ### 2026-12-20 — единый модуль Alloy и раздача через import.http (TASK-66)
 
 `win-client/deploy/alloy/hubshell.alloy` собран из финального `pc9.alloy` в

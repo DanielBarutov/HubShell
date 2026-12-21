@@ -1,5 +1,22 @@
 # GameClub / HubShell — сводка проекта
 
+### 2026-12-21 — ACL Desktop: самовосстановление при выключенном ограничении (TASK-71)
+
+В restore-запросе (`read_only_desktop=false`) служба `HubShell.Watchdog` теперь
+принимает чужой текущий ACL Desktop как новую исходную точку, если консольный
+пользователь может писать в Desktop: ACL не меняется, сохранённое состояние
+очищается, возвращаются `Ok=true`/`Active=false`, после чего штатный reconcile
+GUI снимает старые политики и `EntryBlock`. Для read-only/writable-ограниченного
+Desktop сохранён `acl_changed`; обычные `apply`/`lift` не менялись. Добавлены
+чистый классификатор `ClassifyRestore` и тесты матрицы/идемпотентности, обновлён
+`win-client/PRODUCT-CONTRACT.md`.
+
+Проверено на Linux: целевые `WindowsDesktopAclSddlTests` — 8/8; полный .NET-набор
+— 464 passed, 1 несвязанное падение `V2AccessGateTests` (плюс первый прогон
+остановился на переполненном `/tmp`); сборка Windows solution Release x64 — 0
+предупреждений/ошибок; `git diff --check` чистый; `graphify` недоступен.
+Native Windows-проверка на PC2/VIP2 и реального ACL/службы остаётся открытой.
+
 ### 2026-12-20 — ACL Desktop: классификация сбоев, повтор и восстановление (TASK-62)
 
 Ожидаемая гонка старта (`pipe_not_ready`/`service_starting`) отделена от
