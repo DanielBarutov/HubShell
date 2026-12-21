@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -28,7 +29,9 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
     private readonly string _path = Path.Combine(directory, "windows-restrictions.dat");
     private readonly string _profiles = Path.Combine(directory, "chrome-profiles");
     private readonly WindowsDesktopAclFailureTracker _failures = new();
+    private readonly WindowsRestrictionsEntryGate _entry = new();
     private State? _state;
+    private bool _stateLoaded;
     private WindowsRestrictionsSnapshot? _desired;
     private bool _right;
     private bool _liftInThisProcess;
@@ -39,7 +42,8 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
     private bool _desktopExposed;
     private bool _maintenanceWasOpen;
     private bool _desktopClosed;
-    private DateTimeOffset _nextAttemptAt;
+    private bool _profileCleanupPending;
+    private long _nextAttemptAt;
     private string? _lastDiagnostic;
     private Guid? _diagnosticVersion;
     private string _stage = "state";
@@ -48,12 +52,24 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
     private string? _reasonOverride;
     private int? _hresultOverride;
     private int? _win32Override;
+    private int _passFailures;
+    private bool _passRealFailure;
 
     private Guid? StoredVersion => _state?.Target?.Version ?? _state?.Applied;
+
+    private bool ChromeCleanupPending =>
+        _state?.Profile == "maintenance" || _profileCleanupPending && _state?.Profile is not null;
+
+    private bool SoftPending =>
+        !_initialized || _failedLocally ||
+        _desired is not null && _desired.Version != _state?.Applied ||
+        _state?.Target is { } target && target.Version != _state.Applied ||
+        _desktopClosed && _state?.RestoreLayoutPending == true;
 
     internal bool LiftActive => _state?.LiftUntil is not null;
     internal bool NeedsRestoreReport => _state?.RestoreReportPending == true && !LiftActive && !_failedLocally;
     internal bool RestoreFailed => _failedLocally && LiftActive && !_liftInThisProcess;
+    internal bool EntryHardBlocked => LiftActive || NeedsRestoreReport || ChromeCleanupPending;
     internal string? FailureReason => _failedLocally ? _failedReason : null;
     internal bool CanLift => _right && !LiftActive && !_failedLocally && !NeedsRestoreReport &&
         (_state?.Policies?.Length > 0 || _state?.DesktopAclActive == true || CanSaveLayout);
@@ -63,11 +79,12 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
             ? _state?.Profile == "maintenance"
             : _state?.Profile is null);
     internal string? EntryBlock =>
-        !_initialized || _failedLocally || LiftActive || NeedsRestoreReport ||
-        _desired is not null && _desired.Version != _state?.Applied ||
-        _state?.Profile == "maintenance" ||
-        _desktopClosed && (_state?.Profile is not null || _state?.RestoreLayoutPending == true)
-            ? "Ожидаем применения ограничений Windows и завершения очистки." : null;
+        EvaluateEntry() is WindowsRestrictionsEntryDecision.Wait or WindowsRestrictionsEntryDecision.HardBlock
+            ? WindowsRestrictionsEntryPolicy.BlockMessage : null;
+
+    private WindowsRestrictionsEntryDecision EvaluateEntry() =>
+        _entry.Evaluate(new WindowsRestrictionsEntryStatus(
+            SoftPending, LiftActive, NeedsRestoreReport, ChromeCleanupPending));
     internal WindowsRestrictionsReportSnapshot Report(Guid? wallpaperFailure)
     {
         var failed = _failed ?? (wallpaperFailure == _desired?.Version && wallpaperFailure != _state?.Applied
@@ -95,18 +112,25 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
         _maintenanceWasOpen |= mode == AccessMode.Maintenance;
         _desktopClosed = mode is AccessMode.Locked or AccessMode.SessionLocked &&
             (_desktopExposed || _maintenanceWasOpen);
+        if (_desktopClosed)
+            _profileCleanupPending = true;
     }
 
     internal async Task<bool> ReconcileAsync(bool maintenance, bool desktopExposed, bool sessionActive,
         Func<Guid, string?> confirmedWallpaper, CancellationToken token)
     {
-        if (DateTimeOffset.UtcNow < _nextAttemptAt)
+        if (Stopwatch.GetTimestamp() < _nextAttemptAt)
+        {
+            _ = EvaluateEntry();
             return !_failedLocally;
+        }
         return await RunAsync(async () =>
         {
-            _state ??= Load();
+            EnsureState();
             _diagnosticVersion = StoredVersion;
-            var state = _state;
+            var state = _state!;
+            if (_desktopClosed && state.Profile is not null)
+                _profileCleanupPending = true;
             var inLift = _liftInThisProcess && maintenance && !sessionActive &&
                 _right && state.LiftUntil > DateTimeOffset.UtcNow;
             var returning = state.LiftUntil is not null && !inLift;
@@ -124,49 +148,91 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
                 wallpaper = state.WallpaperPath;
             }
             var appliedInThisPass = false;
+            var allOk = true;
+            var coreOk = true;
             string? settings = null;
+            string? successOutcome = null;
             if (idle && target is not null && (state.Applied != target.Version || !_initialized && state.Target is not null))
             {
                 _diagnosticVersion = target.Version;
                 if (state.Target != target || state.Applied is not null)
                     Save(state with { Target = target, Applied = null, WallpaperPath = wallpaper });
-                if (returning)
-                    RestoreWallpaper(target);
-                await ApplyAsync(target, lifted: inLift, maintenance, token);
+                if (returning && !await TryStageAsync("reconcile", "wallpaper_restore", null,
+                        () => { RestoreWallpaper(target); return Task.CompletedTask; }))
+                {
+                    allOk = false;
+                    coreOk = false;
+                }
+                var outcome = await ApplyAsync(target, inLift, maintenance, "reconcile", token);
+                allOk &= outcome.AllSucceeded;
+                coreOk &= outcome.CoreSucceeded;
                 appliedInThisPass = true;
-                if (!inLift)
-                    settings = SettingsList(target);
-                _stage = "state";
-                _setting = null;
-                Save(_state! with { Applied = target.Version });
+                if (outcome.AllSucceeded)
+                {
+                    if (!inLift)
+                        settings = SettingsList(target);
+                    _stage = "state";
+                    _setting = null;
+                    Save(_state! with { Applied = target.Version });
+                    successOutcome = returning ? "restored" : "applied";
+                }
             }
             else if (returning && state.Target is { } applied)
             {
-                RestoreWallpaper(applied);
-                await ApplyAsync(applied, lifted: false, maintenance, token);
+                if (!await TryStageAsync("reconcile", "wallpaper_restore", null,
+                        () => { RestoreWallpaper(applied); return Task.CompletedTask; }))
+                {
+                    allOk = false;
+                    coreOk = false;
+                }
+                var outcome = await ApplyAsync(applied, lifted: false, maintenance, "reconcile", token);
+                allOk &= outcome.AllSucceeded;
+                coreOk &= outcome.CoreSucceeded;
                 appliedInThisPass = true;
-                settings = SettingsList(applied);
+                if (outcome.AllSucceeded)
+                {
+                    settings = SettingsList(applied);
+                    successOutcome = "restored";
+                }
             }
 
             if (idle && _state!.Target is { } current)
             {
                 var profile = current.CleanChromeProfile ? maintenance ? "maintenance" : "game" : null;
                 if (!appliedInThisPass &&
-                    (_state.Profile != profile || !_initialized || _desktopExposed && !maintenance))
-                    SetProfile(profile);
+                    (_profileCleanupPending || _state.Profile != profile || _desktopExposed && !maintenance))
+                {
+                    if (!await TryStageAsync("reconcile", "chrome_process", null,
+                            () => { SetProfile(profile); return Task.CompletedTask; }))
+                    {
+                        allOk = false;
+                        coreOk = false;
+                    }
+                }
                 if (_state.RestoreLayoutPending && !inLift && !maintenance &&
                     (returning || _desktopExposed || _maintenanceWasOpen || !_initialized || _failedLocally))
                 {
-                    _stage = "shortcut_layout";
-                    _setting = null;
                     if (current.RestoreShortcutLayout && _state.Layout is { } layout)
-                        RestoreLayout(layout);
-                    Save(_state with { RestoreLayoutPending = false });
+                    {
+                        if (!await TryStageAsync("reconcile", "shortcut_layout", null,
+                                () => { RestoreLayout(layout); return Task.CompletedTask; }))
+                        {
+                            allOk = false;
+                        }
+                        else
+                        {
+                            Save(_state with { RestoreLayoutPending = false });
+                        }
+                    }
+                    else
+                    {
+                        Save(_state with { RestoreLayoutPending = false });
+                    }
                 }
                 if (current.RestoreShortcutLayout && !_state.RestoreLayoutPending)
                     Save(_state with { RestoreLayoutPending = true });
             }
-            if (returning)
+            if (returning && coreOk)
                 Save(_state! with { LiftUntil = null, RestoreReportPending = true });
             if (idle || desktopExposed)
             {
@@ -174,20 +240,26 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
                 _maintenanceWasOpen = maintenance;
                 _desktopClosed = false;
             }
-            _initialized = true;
-            if (appliedInThisPass)
-                LogSuccess("reconcile", returning ? "restored" : "applied", _diagnosticVersion, settings);
+            if (allOk)
+            {
+                _initialized = true;
+                if (appliedInThisPass)
+                    LogSuccess("reconcile", successOutcome, _diagnosticVersion, settings);
+            }
         }, "reconcile");
     }
 
     internal async Task<bool> LiftAsync(DateTimeOffset until, CancellationToken token)
     {
+        EnsureState();
         if (!CanLift || _state?.Target is not { } target || until <= DateTimeOffset.UtcNow)
             return false;
         return await RunAsync(async () =>
         {
             Save(_state with { LiftUntil = until, RestoreReportPending = true });
-            await ApplyAsync(target, lifted: true, maintenance: true, token);
+            var outcome = await ApplyAsync(target, lifted: true, maintenance: true, "lift", token);
+            if (!outcome.AllSucceeded)
+                return;
             _liftInThisProcess = true;
             LogSuccess("lift", "lifted", target.Version);
         }, "lift");
@@ -195,8 +267,8 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
 
     internal bool PrepareMaintenanceDesktop() => Run(() =>
     {
-        _state ??= Load();
-        var target = _state.Target?.CleanChromeProfile == true ? _state.Target : _desired;
+        EnsureState();
+        var target = _state!.Target?.CleanChromeProfile == true ? _state.Target : _desired;
         if (target?.CleanChromeProfile == true)
         {
             _diagnosticVersion = target.Version;
@@ -244,67 +316,83 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
             throw new InvalidOperationException("The assigned wallpaper could not be restored");
     }
 
-    private async Task ApplyAsync(WindowsRestrictionsSnapshot target, bool lifted, bool maintenance,
-        CancellationToken token)
-    {
-        _stage = "desktop_acl";
-        _setting = null;
-        var acl = await WindowsDesktopAclClient.SyncAsync(target.ReadOnlyDesktop, lifted,
-            lifted ? _state!.LiftUntil : null, token);
-        _stage = acl.Stage ?? "desktop_acl";
-        _setting = null;
-        _desktopPath = acl.Path;
-        if (!acl.Ok)
-        {
-            _reasonOverride = acl.Reason ?? "operation_failed";
-            _hresultOverride = acl.HResult;
-            _win32Override = acl.Win32 == 0 ? null : acl.Win32;
-            throw DesktopAclError(acl.Reason);
-        }
-        _desktopPath = null;
-        _stage = "desktop_acl";
-        _setting = null;
-        if (_state!.DesktopAclActive != acl.Active)
-            Save(_state with { DesktopAclActive = acl.Active });
+    private readonly record struct ApplyOutcome(bool AllSucceeded, bool CoreSucceeded);
 
-        _stage = "shortcut_layout";
-        _setting = null;
-        if (target.RestoreShortcutLayout && _state.Layout is null)
-            Save(_state with { Layout = CaptureLayout(), RestoreLayoutPending = true });
-        if (target.CleanChromeProfile || _state.Profile is not null)
-            SetProfile(target.CleanChromeProfile ? maintenance ? "maintenance" : "game" : null);
-        else if (target.BlockChromeDownloads || _state.Policies?.Any(policy => policy.Key == Chrome) == true)
+    private async Task<ApplyOutcome> ApplyAsync(WindowsRestrictionsSnapshot target, bool lifted, bool maintenance,
+        string operation, CancellationToken token)
+    {
+        var aclOk = await TryStageAsync(operation, "desktop_acl", null, async () =>
         {
-            _stage = "chrome_process";
+            var acl = await WindowsDesktopAclClient.SyncAsync(target.ReadOnlyDesktop, lifted,
+                lifted ? _state!.LiftUntil : null, token);
+            _stage = acl.Stage ?? "desktop_acl";
             _setting = null;
-            CloseProcesses("chrome");
-        }
+            _desktopPath = acl.Path;
+            if (!acl.Ok)
+            {
+                _reasonOverride = acl.Reason ?? "operation_failed";
+                _hresultOverride = acl.HResult;
+                _win32Override = acl.Win32 == 0 ? null : acl.Win32;
+                throw DesktopAclError(acl.Reason);
+            }
+            _desktopPath = null;
+            _stage = "desktop_acl";
+            _setting = null;
+            if (_state!.DesktopAclActive != acl.Active)
+                Save(_state with { DesktopAclActive = acl.Active });
+        });
 
         const string wallpaper = @"Software\Microsoft\Windows\CurrentVersion\Policies\ActiveDesktop";
         const string display = @"Software\Microsoft\Windows\CurrentVersion\Policies\System";
         const string explorer = @"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer";
-        _stage = "wallpaper_policy";
-        _setting = "no_changing_wallpaper";
-        ReconcilePolicy(wallpaper, "NoChangingWallPaper", !lifted && target.LockWallpaper ? 1 : null);
-        _setting = null;
-        _setting = "no_disp_background_page";
-        ReconcilePolicy(display, "NoDispBackgroundPage", !lifted && target.LockWallpaper ? 1 : null);
-        _setting = null;
-        _stage = "theme_policy";
-        _setting = "no_themes_tab";
-        ReconcilePolicy(explorer, "NoThemesTab", !lifted && target.LockTheme ? 1 : null);
-        _setting = null;
-        _setting = "no_disp_appearance_page";
-        ReconcilePolicy(display, "NoDispAppearancePage", !lifted && target.LockTheme ? 1 : null);
-        _setting = null;
-        _stage = "chrome_download_policy";
-        _setting = "chrome_download_restrictions";
-        ReconcilePolicy(Chrome, "DownloadRestrictions", !lifted && target.BlockChromeDownloads ? 3 : null);
-        _setting = null;
+        var wallpaperOk = await TryStageAsync(operation, "wallpaper_policy", "no_changing_wallpaper",
+            () => { ReconcilePolicy(wallpaper, "NoChangingWallPaper", !lifted && target.LockWallpaper ? 1 : null); return Task.CompletedTask; });
+        wallpaperOk &= await TryStageAsync(operation, "wallpaper_policy", "no_disp_background_page",
+            () => { ReconcilePolicy(display, "NoDispBackgroundPage", !lifted && target.LockWallpaper ? 1 : null); return Task.CompletedTask; });
+        var themeOk = await TryStageAsync(operation, "theme_policy", "no_themes_tab",
+            () => { ReconcilePolicy(explorer, "NoThemesTab", !lifted && target.LockTheme ? 1 : null); return Task.CompletedTask; });
+        themeOk &= await TryStageAsync(operation, "theme_policy", "no_disp_appearance_page",
+            () => { ReconcilePolicy(display, "NoDispAppearancePage", !lifted && target.LockTheme ? 1 : null); return Task.CompletedTask; });
+        var chromePolicyOk = await TryStageAsync(operation, "chrome_download_policy", "chrome_download_restrictions",
+            () => { ReconcilePolicy(Chrome, "DownloadRestrictions", !lifted && target.BlockChromeDownloads ? 3 : null); return Task.CompletedTask; });
+        var policiesOk = wallpaperOk && themeOk && chromePolicyOk;
 
-        _stage = "refresh_policies";
-        _setting = null;
-        RefreshPolicies();
+        var layoutOk = true;
+        if (target.RestoreShortcutLayout && _state!.Layout is null)
+        {
+            layoutOk = await TryStageAsync(operation, "shortcut_layout", null, () =>
+            {
+                var layout = CaptureLayout();
+                Save(_state! with { Layout = layout, RestoreLayoutPending = true });
+                return Task.CompletedTask;
+            });
+        }
+        var chromeOk = true;
+        if (target.CleanChromeProfile || _state!.Profile is not null)
+        {
+            chromeOk = await TryStageAsync(operation, "chrome_process", null, () =>
+            {
+                SetProfile(target.CleanChromeProfile ? maintenance ? "maintenance" : "game" : null);
+                return Task.CompletedTask;
+            });
+        }
+        else if (target.BlockChromeDownloads || _state!.Policies?.Any(policy => policy.Key == Chrome) == true)
+        {
+            chromeOk = await TryStageAsync(operation, "chrome_process", null, () =>
+            {
+                CloseProcesses("chrome");
+                return Task.CompletedTask;
+            });
+        }
+
+        var refreshOk = await TryStageAsync(operation, "refresh_policies", null, () =>
+        {
+            RefreshPolicies();
+            return Task.CompletedTask;
+        });
+
+        var allOk = aclOk && policiesOk && chromeOk && layoutOk && refreshOk;
+        return new ApplyOutcome(allOk, aclOk && policiesOk && chromeOk && refreshOk);
     }
 
     private void SetProfile(string? profile)
@@ -312,6 +400,7 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
         if (_state!.Profile is null && profile is null &&
             _state.Policies?.Any(policy => policy.Key == Chrome && policy.Name == "UserDataDir") != true)
             return;
+        _profileCleanupPending = true;
         _stage = "chrome_process";
         _setting = null;
         CloseProcesses("chrome");
@@ -332,6 +421,7 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
         ReconcilePolicy(Chrome, "UserDataDir", profile is null ? null : Path.Combine(_profiles, profile));
         _setting = null;
         Save(_state with { Profile = profile });
+        _profileCleanupPending = false;
     }
 
     private void DeleteProfile(string profile)
@@ -385,6 +475,16 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
         SetPolicy(policy, apply: true);
     }
 
+    private void EnsureState()
+    {
+        if (_stateLoaded)
+            return;
+        _state = Load();
+        _stateLoaded = true;
+        if (_state.Profile is not null)
+            _profileCleanupPending = true;
+    }
+
     private State Load()
     {
         try
@@ -428,51 +528,92 @@ internal sealed class WindowsRestrictionsCoordinator(string directory)
         _diagnosticVersion = StoredVersion;
         _stage = "state";
         _setting = null;
-        _desktopPath = null;
-        _reasonOverride = null;
-        _hresultOverride = null;
-        _win32Override = null;
+        ClearFailureOverrides();
+        _passFailures = 0;
+        _passRealFailure = false;
         _failures.BeginAttempt();
         try
         {
             await action();
-            _nextAttemptAt = default;
-            if (clearErrors)
-            {
-                if (_failures.Failures > 0)
-                    LogSuccess(operation, null, _diagnosticVersion);
-                _failed = null;
-                _failedLocally = false;
-                _failedReason = null;
-                _lastDiagnostic = null;
-            }
+        }
+        catch (Exception error) when (IsWindowsError(error))
+        {
+            RecordFailure(operation, error);
+        }
+        if (_passFailures > 0)
+        {
+            if (operation == "reconcile")
+                _nextAttemptAt = Stopwatch.GetTimestamp() + DelayTicks(_failures.RetryDelay);
+            return !_passRealFailure;
+        }
+        _nextAttemptAt = 0;
+        if (clearErrors)
+        {
+            if (_failures.Failures > 0)
+                LogSuccess(operation, null, _diagnosticVersion);
+            _failed = null;
+            _failedLocally = false;
+            _failedReason = null;
+            _lastDiagnostic = null;
+        }
+        return true;
+    }
+
+    private async Task<bool> TryStageAsync(string operation, string stage, string? setting, Func<Task> action)
+    {
+        _stage = stage;
+        _setting = setting;
+        ClearFailureOverrides();
+        try
+        {
+            await action();
             return true;
         }
         catch (Exception error) when (IsWindowsError(error))
         {
-            var failure = ClassifyFailure(error);
-            var record = _failures.RecordFailure(operation, _stage, failure);
-            if (operation == "reconcile")
-                _nextAttemptAt = DateTimeOffset.UtcNow + _failures.RetryDelay;
-            var pendingRace = operation == "reconcile" && !_failedLocally
-                && WindowsDesktopAclDiagnostics.IsExpectedStartupRace(failure.Reason)
-                && _failures.Failures < WindowsDesktopAclFailureTracker.FastAttempts;
-            if (!pendingRace)
-            {
-                // Heartbeat still reports against the requested version; the log describes the local operation.
-                _failed = (_desired ?? _state?.Target)?.Version;
-                _failedLocally = true;
-                _failedReason = failure.Reason;
-            }
-            if (record is not null)
-            {
-                if (!pendingRace)
-                    ClientLog.Exception("windows-restrictions", error, "local policy reconciliation");
-                ClientLog.Info("windows-restrictions", DiagnosticFailureLine(operation, record));
-            }
-            return pendingRace;
+            // Save/state errors lose the original recovery state; stop mutating stages in this pass.
+            if (_stage == "state")
+                throw;
+            RecordFailure(operation, error);
+            return false;
         }
     }
+
+    private void RecordFailure(string operation, Exception error)
+    {
+        var failure = ClassifyFailure(error);
+        var record = _failures.RecordFailure(operation, _stage, failure, _setting);
+        var pendingRace = operation == "reconcile" && !_failedLocally
+            && WindowsDesktopAclDiagnostics.IsExpectedStartupRace(failure.Reason)
+            && _failures.Failures < WindowsDesktopAclFailureTracker.FastAttempts;
+        if (!pendingRace)
+        {
+            // Heartbeat still reports against the requested version; the log describes the local operation.
+            _failed = (_desired ?? _state?.Target)?.Version;
+            _failedLocally = true;
+            _failedReason = failure.Reason;
+            _passRealFailure = true;
+        }
+        _passFailures++;
+        if (record is not null)
+        {
+            if (!pendingRace)
+                ClientLog.Exception("windows-restrictions", error, "local policy reconciliation");
+            ClientLog.Info("windows-restrictions", DiagnosticFailureLine(operation, record));
+        }
+        ClearFailureOverrides();
+    }
+
+    private void ClearFailureOverrides()
+    {
+        _desktopPath = null;
+        _reasonOverride = null;
+        _hresultOverride = null;
+        _win32Override = null;
+    }
+
+    private static long DelayTicks(TimeSpan delay) =>
+        (long)(delay.TotalSeconds * Stopwatch.Frequency);
 
     private static string SettingsList(WindowsRestrictionsSnapshot target)
     {

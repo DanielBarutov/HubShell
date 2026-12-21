@@ -234,14 +234,15 @@ internal sealed class WindowsDesktopAclFailureTracker
 
     internal void BeginAttempt() => _attemptStartedAt = _now();
 
-    internal DesktopAclFailureRecord? RecordFailure(string operation, string stage, DesktopAclFailure failure)
+    internal DesktopAclFailureRecord? RecordFailure(string operation, string stage, DesktopAclFailure failure,
+        string? setting = null)
     {
         var now = _now();
         _failures++;
         _firstFailureAt ??= now;
         _lastFailure = failure;
         var elapsedMs = ElapsedMs(now - _firstFailureAt.Value);
-        var unique = _logged.Add(new FailureKey(operation, stage, failure.Reason, failure.HResult, failure.Win32));
+        var unique = _logged.Add(new FailureKey(operation, stage, setting, failure.Reason, failure.HResult, failure.Win32));
         var exhaustedNow = _failures == FastAttempts && !_exhausted;
         if (exhaustedNow)
             _exhausted = true;
@@ -281,5 +282,6 @@ internal sealed class WindowsDesktopAclFailureTracker
     private static DateTimeOffset MonotonicNow() =>
         DateTimeOffset.UnixEpoch + Stopwatch.GetElapsedTime(ClockBase);
 
-    private readonly record struct FailureKey(string Operation, string Stage, string Reason, int HResult, int? Win32);
+    private readonly record struct FailureKey(string Operation, string Stage, string? Setting, string Reason,
+        int HResult, int? Win32);
 }
