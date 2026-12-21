@@ -98,7 +98,7 @@
     {
       "datasource": {"type": "prometheus", "uid": "prometheus"},
       "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []},
-      "gridPos": {"h": 9, "w": 24, "x": 0, "y": 24},
+      "gridPos": {"h": 9, "w": 24, "x": 0, "y": 33},
       "id": 10,
       "targets": [
         {"expr": "histogram_quantile(0.50, sum by (le, method, endpoint) (rate(gameclub_http_request_duration_seconds_bucket{job=\"backend-http\",endpoint!~\"live|ready|unmatched\"}[$__rate_interval])))", "legendFormat": "{{method}} {{endpoint}} p50", "refId": "A"},
@@ -111,7 +111,7 @@
     {
       "datasource": {"type": "prometheus", "uid": "prometheus"},
       "description": "HTTP/gRPC, последние 15 минут. Время вызова SQL без ожидания пула. 200 мс — ориентир, не порог оповещения.",
-      "gridPos": {"h": 9, "w": 24, "x": 0, "y": 33},
+      "gridPos": {"h": 9, "w": 24, "x": 0, "y": 42},
       "id": 11,
       "options": {"sortBy": [{"displayName": "p95, мс", "desc": true}]},
       "targets": [{
@@ -124,6 +124,58 @@
       "transformations": [{"id": "groupingToMatrix", "options": {"columnField": "Показатель", "rowField": "Запрос", "valueField": "Value"}}],
       "title": "Медленные запросы к PostgreSQL",
       "type": "table"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"color": {"mode": "palette-classic"}, "unit": "reqps"}, "overrides": []},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 51},
+      "id": 12,
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "single", "sort": "none"}},
+      "targets": [
+        {"expr": "sum by (app_name, destination, status) (rate(faststream_published_messages_total[$__rate_interval]))", "legendFormat": "{{app_name}} {{destination}} {{status}}", "refId": "A"}
+      ],
+      "title": "FastStream published messages rate",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"color": {"mode": "palette-classic"}, "unit": "reqps"}, "overrides": []},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 51},
+      "id": 13,
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "single", "sort": "none"}},
+      "targets": [
+        {"expr": "sum by (app_name, handler) (rate(faststream_received_messages_total[$__rate_interval]))", "legendFormat": "{{app_name}} {{handler}} received", "refId": "A"},
+        {"expr": "sum by (app_name, handler, status) (rate(faststream_received_processed_messages_total[$__rate_interval]))", "legendFormat": "{{app_name}} {{handler}} {{status}} processed", "refId": "B"}
+      ],
+      "title": "FastStream received and processed rate",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"color": {"mode": "palette-classic"}, "unit": "reqps"}, "overrides": []},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 59},
+      "id": 14,
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "single", "sort": "none"}},
+      "targets": [
+        {"expr": "sum by (app_name, destination) (rate(faststream_published_messages_total{status=\"error\"}[$__rate_interval]))", "legendFormat": "publish error {{app_name}} {{destination}}", "refId": "A"},
+        {"expr": "sum by (app_name, destination) (rate(faststream_published_messages_exceptions_total[$__rate_interval]))", "legendFormat": "publish exception {{app_name}} {{destination}}", "refId": "B"},
+        {"expr": "sum by (app_name, handler, status) (rate(faststream_received_processed_messages_total{status=~\"error|nacked|rejected\"}[$__rate_interval]))", "legendFormat": "process {{app_name}} {{handler}} {{status}}", "refId": "C"},
+        {"expr": "sum by (app_name, handler) (rate(faststream_received_processed_messages_exceptions_total[$__rate_interval]))", "legendFormat": "process exception {{app_name}} {{handler}}", "refId": "D"}
+      ],
+      "title": "FastStream errors",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"color": {"mode": "palette-classic"}, "unit": "s"}, "overrides": []},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 59},
+      "id": 15,
+      "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "single", "sort": "none"}},
+      "targets": [
+        {"expr": "histogram_quantile(0.95, sum by (le, app_name, destination) (rate(faststream_published_messages_duration_seconds_bucket[$__rate_interval])))", "legendFormat": "{{app_name}} {{destination}} p95", "refId": "A"}
+      ],
+      "title": "FastStream publish latency p95",
+      "type": "timeseries"
     }
   ],
   "schemaVersion": 41,
@@ -132,5 +184,5 @@
   "time": {"from": "now-1h", "to": "now"},
   "title": "GameClub V2 Event Platform",
   "uid": "gameclub-v2-event-platform",
-  "version": 4
+  "version": 5
 }

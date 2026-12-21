@@ -1,5 +1,28 @@
 # Verification matrix
 
+### 2026-12-21 — без `*_created` и панели FastStream/Kafka (TASK-76)
+
+В `compose.local.yml` и `compose.deploy.yml` добавлено
+`PROMETHEUS_DISABLE_CREATED_SERIES: "true"` в `x-backend-environment`; в
+`observability.py` — вызов `disable_created_metrics()` до создания метрик. В
+`deploy/observability/grafana/dashboards/v2-platform.json` исправлено перекрытие
+панелей id 10/11 и добавлены панели FastStream/Kafka id 12–15 (published rate,
+received/processed rate, ошибки, p95 задержки публикации) на основе
+`faststream_*_total`/`_bucket` без абсолютных counter'ов и `*_created`.
+`scripts/check-compose.py` проверяет переменную для `v2-server-outbox`,
+`v2-client-facts`, `v2-confirmed-analytics`, `backend-http`, `backend-grpc`.
+
+Проверено на Linux: `uv run --directory ./backend pytest tests/test_observability.py -q`
+— 10 passed (включая регрессии на отсутствие `*_created`, семейства/`rate`/p95 и
+сетку дашборда); Ruff check/format; `python3 scripts/check-compose.py`; валидный
+JSON дашборда. BugHunter: первично `CHANGES_REQUIRED` к тестам, после ужесточения
+— `APPROVED`.
+
+Не проверено: живой scrape `/metrics` на 9108–9111, отсутствие исторических
+`faststream_*_created` в Prometheus и отображение панелей в Grafana после
+перезапуска — нужен стенд. Исторические серии не чистились; метрики брокера
+Kafka (exporter, lag, диск) вне задачи.
+
 ### 2026-12-21 — Kafka UI в Compose (TASK-75)
 
 В `compose.local.yml` и `compose.deploy.yml` добавлен сервис `kafka-ui`

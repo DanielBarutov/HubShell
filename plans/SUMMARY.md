@@ -22,6 +22,25 @@ bind-host, не замена метрикам/алертам) и `plans/50-cicd-
 Docker здоровье контейнера, топики `v2.*`, две группы и лаг, а также отказ
 создания/удаления топиков и публикации сообщений через read-only UI/API.
 
+### 2026-12-21 — без `*_created` и панели FastStream/Kafka (TASK-76)
+
+В `x-backend-environment` (`compose.local.yml`, `compose.deploy.yml`) добавлено
+`PROMETHEUS_DISABLE_CREATED_SERIES: "true"` для всех backend-сервисов, а
+`observability.py` вызывает `disable_created_metrics()` до создания метрик.
+В дашборде `GameClub V2 Event Platform` исправлено перекрытие панелей id 10/11 и
+добавлены панели FastStream/Kafka id 12–15: published rate по
+destination/status, received/processed rate, ошибки и p95 задержки публикации —
+только через `rate`/`histogram_quantile` по `faststream_*_total`/`_bucket`, без
+абсолютных counter'ов и `*_created`. `scripts/check-compose.py` проверяет
+переменную в обоих конфигах; добавлены 4 регрессионных теста, BugHunter после
+усиления тестов — `APPROVED`.
+
+Проверено на Linux: `pytest tests/test_observability.py` — 10 passed, Ruff
+check/format, `python3 scripts/check-compose.py`, валидный JSON дашборда.
+Не проверены живой scrape `/metrics` на 9108–9111 и панели в Grafana на стенде;
+исторические серии не чистились и уйдут по retention; метрики брокера Kafka вне
+задачи.
+
 ### 2026-12-21 — вход не блокируется на время применения ограничений Windows (TASK-73)
 
 Мягкое применение ограничений (инициализация, смена версии, ретраи ACL/реестра,

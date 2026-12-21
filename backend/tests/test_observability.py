@@ -1,3 +1,6 @@
+import json
+import re
+from pathlib import Path
 from types import SimpleNamespace
 
 import grpc
@@ -6,7 +9,13 @@ from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from prometheus_client import REGISTRY
+from prometheus_client import (
+    REGISTRY,
+    CollectorRegistry,
+    Counter,
+    Histogram,
+    generate_latest,
+)
 from sqlalchemy import (
     Column,
     Integer,
@@ -27,7 +36,9 @@ from gameclub_backend.config import Settings
 from gameclub_backend.observability import (
     GrpcMetricsInterceptor,
     create_broker_middlewares,
+    create_consumer_metrics,
     create_http_middleware,
+    create_outbox_metrics,
     instrument_database,
 )
 
@@ -259,3 +270,190 @@ async def test_http_middleware_records_request_with_endpoint_label() -> None:
         )
         == 1.0
     )
+
+
+DASHBOARD_PATH = (
+    Path(__file__).resolve().parents[2] / "deploy/observability/grafana/dashboards/v2-platform.json"
+)
+
+
+def _dashboard_panels() -> list[dict[str, object]]:
+    return json.loads(DASHBOARD_PATH.read_text(encoding="utf-8"))["panels"]
+
+
+def _panel_expressions(panel_ids: set[int]) -> list[str]:
+    expressions: list[str] = []
+    for panel in _dashboard_panels():
+        if panel.get("id") not in panel_ids:
+            continue
+        targets = panel.get("targets", [])
+        if not isinstance(targets, list):
+            continue
+        for target in targets:
+            expression = target.get("expr") if isinstance(target, dict) else None
+            if isinstance(expression, str):
+                expressions.append(expression)
+    return expressions
+
+
+def _metric_names(expr: str) -> set[str]:
+    without_label_lists = re.sub(
+        r"\b(?:by|without|on|ignoring|group_left|group_right)\s*\([^)]*\)",
+        " ",
+        expr,
+    )
+    without_selectors = re.sub(r"\{[^}]*\}", " ", without_label_lists)
+    without_strings = re.sub(r'"(?:\\.|[^"\\])*"', " ", without_selectors)
+    without_ranges = re.sub(r"\[[^\]]*\]", " ", without_strings)
+    names: set[str] = set()
+    for match in re.finditer(r"\b[a-z][a-z0-9_:]*\b", without_ranges):
+        rest = without_ranges[match.end() :].lstrip()
+        if rest.startswith("("):
+            continue
+        if match.group(0) in {
+            "and",
+            "or",
+            "unless",
+            "bool",
+            "offset",
+            "by",
+            "without",
+            "on",
+            "ignoring",
+            "group_left",
+            "group_right",
+        }:
+            continue
+        names.add(match.group(0))
+    return names
+
+
+def _without_rate_calls(expr: str) -> str:
+    remaining: list[str] = []
+    position = 0
+    while True:
+        match = re.search(r"\b(?:rate|increase)\s*\(", expr[position:])
+        if match is None:
+            remaining.append(expr[position:])
+            return "".join(remaining)
+        start = position + match.start()
+        end = position + match.end()
+        depth = 1
+        while end < len(expr) and depth:
+            if expr[end] == "(":
+                depth += 1
+            elif expr[end] == ")":
+                depth -= 1
+            end += 1
+        remaining.append(expr[position:start])
+        position = end
+
+
+def test_process_metrics_export_omits_created_series() -> None:
+    """
+    Проверяет, что после инициализации наблюдаемости экспорт метрик процесса
+    содержит ожидаемые серии счётчиков и гистограмм и не содержит *_created.
+    """
+    registry = CollectorRegistry()
+    outbox = create_outbox_metrics(registry)
+    outbox.published_total.inc(2)
+    outbox.failed_total.inc()
+    outbox.oldest_pending_seconds.set(3)
+    consumer = create_consumer_metrics(
+        registry,
+        name="gameclub_test_consumer_total",
+        description="Тестовый счётчик обработки сообщений.",
+    )
+    consumer.labels(status="ok").inc()
+    Counter("gameclub_test_events_total", "Тестовый счётчик.", registry=registry).inc()
+    histogram = Histogram(
+        "gameclub_test_latency_seconds", "Тестовая гистограмма.", registry=registry
+    )
+    histogram.observe(0.25)
+
+    exported = generate_latest(registry).decode()
+    sample_names = {
+        line.split(" ", 1)[0].split("{", 1)[0]
+        for line in exported.splitlines()
+        if line and not line.startswith("#")
+    }
+
+    assert {
+        "gameclub_v2_outbox_published_total",
+        "gameclub_v2_outbox_failed_total",
+        "gameclub_v2_outbox_oldest_pending_seconds",
+        "gameclub_test_consumer_total",
+        "gameclub_test_events_total",
+        "gameclub_test_latency_seconds_bucket",
+    } <= sample_names
+    assert not [name for name in sample_names if name.endswith("_created")]
+
+
+def test_faststream_dashboard_uses_expected_metric_families() -> None:
+    """
+    Проверяет, что все цели FastStream-панелей 12–15 используют только
+    семейства faststream_*, не ссылаются на *_created, а счётчики *_total
+    всегда обёрнуты в rate/increase.
+    """
+    panels = _dashboard_panels()
+    assert {panel.get("id") for panel in panels} >= {12, 13, 14, 15}
+    expressions = _panel_expressions({12, 13, 14, 15})
+    assert expressions
+    combined = "\n".join(expressions)
+    metric_names = set().union(*(_metric_names(expression) for expression in expressions))
+    assert metric_names
+    assert all(name.startswith("faststream_") for name in metric_names), metric_names
+    expected_families = (
+        "faststream_published_messages_total",
+        "faststream_received_messages_total",
+        "faststream_received_processed_messages_total",
+        "faststream_published_messages_exceptions_total",
+        "faststream_received_processed_messages_exceptions_total",
+        "faststream_published_messages_duration_seconds_bucket",
+    )
+    for family in expected_families:
+        assert family in metric_names, family
+    assert not re.search(r"\b\w+_created\b", combined)
+    for expression in expressions:
+        without_rates = _without_rate_calls(expression)
+        assert not re.search(r"\b[A-Za-z_][A-Za-z0-9_:]*_total\b", without_rates), expression
+
+
+def test_faststream_dashboard_reports_publish_latency_p95() -> None:
+    """
+    Проверяет, что панель задержки публикации FastStream считает p95 через
+    histogram_quantile по rate от _bucket-серий с группировкой по le.
+    """
+    latency_expressions = [
+        expression
+        for expression in _panel_expressions({12, 13, 14, 15})
+        if "faststream_published_messages_duration_seconds_bucket" in expression
+    ]
+    assert latency_expressions
+    assert any(
+        re.search(r"histogram_quantile\(\s*0\.95\s*,", expression)
+        and re.search(
+            r"\brate\s*\([^()]*faststream_published_messages_duration_seconds_bucket",
+            expression,
+        )
+        and re.search(r"\bby\s*\([^)]*\ble\b[^)]*\)", expression)
+        for expression in latency_expressions
+    )
+
+
+def test_dashboard_panels_do_not_overlap() -> None:
+    """
+    Проверяет, что все панели дашборда имеют непересекающиеся области сетки.
+    """
+    panels = _dashboard_panels()
+    for index, first in enumerate(panels):
+        first_pos = first["gridPos"]
+        for second in panels[index + 1 :]:
+            second_pos = second["gridPos"]
+            overlaps = (
+                first_pos["x"] < second_pos["x"] + second_pos["w"]
+                and second_pos["x"] < first_pos["x"] + first_pos["w"]
+                and first_pos["y"] < second_pos["y"] + second_pos["h"]
+                and second_pos["y"] < first_pos["y"] + first_pos["h"]
+            )
+            assert not overlaps, f"panels {first['id']} and {second['id']} overlap"

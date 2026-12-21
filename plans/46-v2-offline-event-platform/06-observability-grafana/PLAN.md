@@ -293,3 +293,34 @@ healthcheck на временной копии), `git diff --check`.
 групп и лага, а также отказ create/delete/publish в read-only. При добавлении
 сервиса на сервер нужен полный Dockhand-стек: app-only CD обновляет только
 application services.
+
+## CP-038 — 2026-12-21: без `*_created` и панели FastStream/Kafka (TASK-76)
+
+Выполнено:
+
+- в `x-backend-environment` (`compose.local.yml`, `compose.deploy.yml`) добавлено
+  `PROMETHEUS_DISABLE_CREATED_SERIES: "true"` — наследуется всеми backend-сервисами,
+  включая процессы метрик на `9108`–`9111`; дополнительно `observability.py`
+  вызывает `disable_created_metrics()` до создания module-level метрик, чтобы
+  отключение действовало и при прямом запуске Python вне Compose;
+- в `v2-platform.json` исправлено перекрытие сетки панелей id 10/11 и добавлены
+  панели id 12–15: published rate по `destination`/`status`, received/processed
+  rate, ошибки и p95 задержки публикации; используются только
+  `faststream_*_total`/`_bucket` через `rate`/`histogram_quantile`, без
+  абсолютных counter'ов и `*_created`; версия дашборда 5;
+- `scripts/check-compose.py` проверяет наличие переменной у `v2-server-outbox`,
+  `v2-client-facts`, `v2-confirmed-analytics`, `backend-http`, `backend-grpc` в
+  обоих конфигах;
+- в `backend/tests/test_observability.py` добавлены регрессионные проверки
+  отсутствия `*_created` в экспорте, семейств/`rate`/p95 и непересечения панелей;
+  по находкам BugHunter тесты ужесточены против чужих абсолютных counter'ов и p95
+  без `rate`, повторный вердикт — `APPROVED`.
+
+Проверено на Linux: `pytest tests/test_observability.py` — 10 passed; Ruff
+check/format по изменённым файлам; `python3 scripts/check-compose.py` (оба
+Compose-конфига) и проверка JSON дашборда.
+
+Не проверено: живой scrape `/metrics` на `9108`–`9111`, отсутствие исторических
+`faststream_*_created` в Prometheus и отображение новых панелей в Grafana после
+перезапуска — нужен стенд; исторические серии не чистились и уйдут по retention.
+Метрики брокера Kafka (exporter, lag, диск) в задачу не входят.

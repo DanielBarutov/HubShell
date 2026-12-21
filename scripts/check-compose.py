@@ -65,6 +65,16 @@ def main() -> None:
 
     config = config_for("compose.deploy.yml")
     local = config_for("compose.local.yml")
+    for stack in (local, config):
+        for service_name in (
+            "v2-server-outbox",
+            "v2-client-facts",
+            "v2-confirmed-analytics",
+            "backend-http",
+            "backend-grpc",
+        ):
+            service_environment = stack["services"][service_name]["environment"]
+            assert service_environment["PROMETHEUS_DISABLE_CREATED_SERIES"] == "true"
     assert set(local["services"]) == set(config["services"])
     assert local["name"] == "gameshell"  # Preserve existing Linux developer volumes.
     assert "build" in local["services"]["frontend"]
