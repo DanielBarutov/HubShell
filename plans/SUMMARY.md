@@ -1,5 +1,27 @@
 # GameClub / HubShell — сводка проекта
 
+### 2026-12-21 — Kafka UI в Compose (TASK-75)
+
+В `compose.local.yml` и `compose.deploy.yml` добавлен `kafka-ui`
+(`ghcr.io/kafbat/kafka-ui:v1.5.1`): `KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS=kafka:9092`,
+`KAFKA_CLUSTERS_0_READONLY=true`, без `DYNAMIC_CONFIG_ENABLED`, healthcheck
+`/actuator/health` через `wget` и `depends_on kafka: service_healthy`. Порты
+только на bind-host: локально `127.0.0.1:${GAMECLUB_KAFKA_UI_PORT:-3301}:8080`,
+на сервере `${HUBSHELL_BIND_HOST:-127.0.0.1}:3301:8080`. `scripts/check-compose.py`
+проверяет образ, env, read-only, отсутствие dynamic config, `depends_on`, точный
+healthcheck, `restart`, порты и переопределение `GAMECLUB_KAFKA_UI_PORT`.
+Обновлены `.env.example`, `DOCKER.md` (порт, read-only, SSH-туннель с фактическим
+bind-host, не замена метрикам/алертам) и `plans/50-cicd-client-updates/DEPLOYMENT.md`.
+Фактические consumer groups — `client_session_facts` и `confirmed_analytics`;
+`v2-server-outbox` — producer, consumer lag у него нет.
+
+Проверено на Linux: `docker compose config` для обоих файлов,
+`python3 scripts/check-compose.py` (включая мутационную проверку healthcheck) и
+`git diff --check`. Живой запуск не выполнен: Docker daemon недоступен
+(`permission denied` на `/var/run/docker.sock`). Осталось проверить на машине с
+Docker здоровье контейнера, топики `v2.*`, две группы и лаг, а также отказ
+создания/удаления топиков и публикации сообщений через read-only UI/API.
+
 ### 2026-12-21 — вход не блокируется на время применения ограничений Windows (TASK-73)
 
 Мягкое применение ограничений (инициализация, смена версии, ретраи ACL/реестра,

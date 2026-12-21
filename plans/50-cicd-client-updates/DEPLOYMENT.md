@@ -69,7 +69,12 @@ Dockhand 1.0.53, environment 1 `Production`, локальный Docker socket.
 5. По умолчанию порты копии привязаны к loopback TrueNAS. Для доступа из LAN
    явно задать HUBSHELL_BIND_HOST приватным адресом TrueNAS. Порты:
    HUBSHELL_FRONTEND_PORT=3100, HTTP_PORT=8100, GRPC_PORT=51051,
-   STEAM_GUEST_PORT=8200. Не перенастраивать игровые ПК на копию.
+   STEAM_GUEST_PORT=8200, HUBSHELL_BIND_HOST:3301 (Kafka UI, read-only, только
+   для просмотра, не заменяет метрики/алерты Grafana; SSH-туннель:
+   локальный конец `127.0.0.1:3301`, удалённая цель — фактический bind-host
+   сервера, по умолчанию `127.0.0.1`, при `HUBSHELL_BIND_HOST=192.168.0.21` —
+   `192.168.0.21:3301`, например `ssh -L 3301:<bind-host>:3301 <server>`).
+   Не перенастраивать игровые ПК на копию.
 6. Запустить пустой стенд; проверить миграции, health, API, вход оператора,
    Kafka workers и frontend. Readiness и реальные запросы проверять отдельно:
    socket health gRPC из исходного Compose не доказывает работоспособность API.

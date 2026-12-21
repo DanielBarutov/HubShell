@@ -1,5 +1,34 @@
 # Verification matrix
 
+### 2026-12-21 — Kafka UI в Compose (TASK-75)
+
+В `compose.local.yml` и `compose.deploy.yml` добавлен сервис `kafka-ui`
+(`ghcr.io/kafbat/kafka-ui:v1.5.1`) с кластером `kafka:9092` в read-only режиме
+(`KAFKA_CLUSTERS_0_READONLY=true`, без `DYNAMIC_CONFIG_ENABLED`), healthcheck на
+`/actuator/health` через `wget`, `depends_on kafka: service_healthy` и
+`restart: unless-stopped`. Порт публикуется только на bind-host: локально
+`127.0.0.1:${GAMECLUB_KAFKA_UI_PORT:-3301}:8080`, в deploy
+`${HUBSHELL_BIND_HOST:-127.0.0.1}:3301:8080`. `scripts/check-compose.py`
+проверяет образ, env, read-only, отсутствие `DYNAMIC_CONFIG_ENABLED`,
+`depends_on`, точный массив healthcheck, `restart`, порты и переопределение
+`GAMECLUB_KAFKA_UI_PORT`. Обновлены `.env.example`, `DOCKER.md` и
+`plans/50-cicd-client-updates/DEPLOYMENT.md`; описан SSH-туннель с удалённой
+целью на фактический bind-host и ограничение, что UI не заменяет метрики/алерты.
+Фактические consumer groups: `client_session_facts` и `confirmed_analytics`;
+`v2-server-outbox` — producer без consumer group.
+
+Проверено на Linux: `docker compose config --quiet` для обоих файлов (с
+тестовыми env), рендер `docker compose config --format json` (поля `kafka-ui`,
+паритет local/deploy, переопределения портов), `python3 scripts/check-compose.py`
+(включая мутационную проверку healthcheck на временной копии) и `git diff --check`.
+
+Не проверено: живой запуск `kafka`/`kafka-v2-topics`/`kafka-ui` — Docker daemon
+недоступен (`permission denied` на `/var/run/docker.sock`), поэтому не
+подтверждены фактический healthcheck/wget в образе v1.5.1, наличие топиков
+`v2.*`, двух consumer groups и лага, а также отказ API на запись/удаление в
+read-only. При выкладке полный Dockhand-стек нужно применить отдельно: app-only
+CD обновляет только application services.
+
 ### 2026-12-21 — порог входа при применении ограничений Windows (TASK-73)
 
 `WindowsRestrictionsCoordinator.EntryBlock` больше не держит вход на всё время

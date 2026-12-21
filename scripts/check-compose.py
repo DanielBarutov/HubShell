@@ -111,6 +111,36 @@ def main() -> None:
     for deployment, host in ((config, "127.0.0.1"), (lan, "192.168.0.21")):
         (port,) = deployment["services"]["grafana"]["ports"]
         assert (port["host_ip"], port["published"], port["target"]) == (host, "3300", 3000)
+        (port,) = deployment["services"]["kafka-ui"]["ports"]
+        assert (port["host_ip"], port["published"], port["target"]) == (host, "3301", 8080)
+    for stack in (local, config):
+        kafka_ui = stack["services"]["kafka-ui"]
+        assert kafka_ui["image"] == "ghcr.io/kafbat/kafka-ui:v1.5.1"
+        kafka_environment = kafka_ui["environment"]
+        assert kafka_environment["KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS"] == "kafka:9092"
+        assert kafka_environment["KAFKA_CLUSTERS_0_READONLY"] == "true"
+        assert "DYNAMIC_CONFIG_ENABLED" not in kafka_environment
+        assert kafka_ui["depends_on"]["kafka"]["condition"] == "service_healthy"
+        assert kafka_ui["healthcheck"] == {
+            "test": [
+                "CMD",
+                "wget",
+                "--no-verbose",
+                "--tries=1",
+                "--spider",
+                "http://localhost:8080/actuator/health",
+            ],
+            "interval": "10s",
+            "timeout": "5s",
+            "retries": 10,
+            "start_period": "30s",
+        }
+        assert kafka_ui["restart"] == "unless-stopped"
+    (port,) = local["services"]["kafka-ui"]["ports"]
+    assert (port["host_ip"], port["published"], port["target"]) == ("127.0.0.1", "3301", 8080)
+    local_custom = config_for("compose.local.yml", {"GAMECLUB_KAFKA_UI_PORT": "4301"})
+    (port,) = local_custom["services"]["kafka-ui"]["ports"]
+    assert (port["host_ip"], port["published"], port["target"]) == ("127.0.0.1", "4301", 8080)
     assert all("build" not in service for service in config["services"].values())
     assert all(volume["name"].startswith("hubshell_") for volume in config["volumes"].values())
     assert config["services"]["backend-http"]["image"] == images["HUBSHELL_BACKEND_IMAGE"]

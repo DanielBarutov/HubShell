@@ -12,14 +12,15 @@
 - `meter-worker` — периодический meter для server-owned/V1-сессий;
 - `scheduler` — постановка периодических задач;
 - `kafka` и `kafka-v2-topics` — локальный Kafka KRaft и создание V2 topics;
+- `kafka-ui` — read-only просмотр топиков, consumer groups и лага Kafka;
 - `v2-client-facts`, `v2-server-outbox`, `v2-confirmed-analytics` — приём и доставка V2 Kafka-событий;
 - `otel-collector`, `prometheus`, `loki`, `tempo`, `pyroscope`, `alloy`, `grafana` — локальная наблюдаемость;
 - `frontend` — production Vite build, который nginx отдаёт на host-порту `3100` и
   проксирует `/api` в `backend-http`.
 
 Для локального подключения host-порты по умолчанию такие: PostgreSQL `55432`,
-Redis `56379`, HTTP `8100`, gRPC `51051`, frontend `3100`, Pyroscope `4040`.
-Внутри Docker-сети PostgreSQL и Redis остаются на `5432` и `6379`, backend — на
+Redis `56379`, HTTP `8100`, gRPC `51051`, frontend `3100`, Pyroscope `4040`,
+Kafka UI `3301`. Внутри Docker-сети PostgreSQL и Redis остаются на `5432` и `6379`, backend — на
 `8100` и `51051`, Pyroscope — на `4040`.
 
 Для лимита входа HTTP backend доверяет адресу клиента только от встроенного
@@ -53,7 +54,16 @@ docker compose -f compose.local.yml ps
 - HTTP health: <http://127.0.0.1:8100/health/ready>;
 - Grafana: <http://127.0.0.1:3300> (Explore → Pyroscope);
 - Pyroscope UI: <http://127.0.0.1:4040>;
+- Kafka UI: <http://127.0.0.1:3301>;
 - gRPC: `127.0.0.1:51051`.
+
+Kafka UI (`kafka-ui`) предназначен только для просмотра топиков, consumer groups
+и лага. Кластер подключён read-only: создавать/удалять топики и публиковать
+сообщения нельзя. Порт публикуется только на bind-host. Для SSH-туннеля
+локальный конец — `127.0.0.1:3301`, удалённая цель — фактический bind-host
+сервера (по умолчанию `127.0.0.1`, при `HUBSHELL_BIND_HOST=192.168.0.21` —
+`192.168.0.21:3301`), например `ssh -L 3301:<bind-host>:3301 <server>`. Он не
+заменяет метрики и алерты Grafana.
 
 `backend-http` непрерывно отправляет CPU-профили в локальный Pyroscope. Имя
 приложения по умолчанию — `gameclub-backend-http`, частота — 100 samples/s;
@@ -113,8 +123,8 @@ TLS/reverse proxy обязательны только при внешнем до
 Windows-клиент подключается к опубликованному host-порту gRPC `51051`, а не к
 имени `backend-grpc` из Docker-сети. Host-порты можно переопределить через
 `GAMECLUB_FRONTEND_PORT`, `GAMECLUB_BIND_HOST`, `GAMECLUB_HTTP_PORT`, `GAMECLUB_GRPC_PORT`,
-`GAMECLUB_POSTGRES_PORT`, `GAMECLUB_REDIS_PORT` и `GAMECLUB_PYROSCOPE_PORT` в
-`.env`.
+`GAMECLUB_POSTGRES_PORT`, `GAMECLUB_REDIS_PORT`, `GAMECLUB_PYROSCOPE_PORT` и
+`GAMECLUB_KAFKA_UI_PORT` в `.env`.
 
 
 ## Серверное развёртывание
@@ -134,7 +144,9 @@ python3 scripts/check-compose.py
 
 `HUBSHELL_BIND_HOST` задаёт LAN IP, по умолчанию 127.0.0.1. Порты:
 `HUBSHELL_FRONTEND_PORT=3100`, `HUBSHELL_HTTP_PORT=8100`,
-`HUBSHELL_GRPC_PORT=51051`, `HUBSHELL_STEAM_GUEST_PORT=8200`.
+`HUBSHELL_GRPC_PORT=51051`, `HUBSHELL_STEAM_GUEST_PORT=8200`,
+`HUBSHELL_BIND_HOST:3301` (Kafka UI, read-only; SSH-туннель
+`ssh -L 3301:<bind-host>:3301 <server>` на локальный `127.0.0.1:3301`).
 Базы, Redis, Kafka и observability наружу не публикуются.
 Секреты хранятся вне Git; локальные значения .env.example не являются серверными.
 

@@ -258,3 +258,38 @@ JSONB `server_default`, health, read-only транзакция, выборки/�
 Не проверено: исполнение PostgreSQL-тестов (17) на живой базе — `GAMECLUB_TEST_POSTGRES_DSN`
 не задан, а запуск временного Docker-контейнера заблокирован правом доступа к
 `/var/run/docker.sock`; живая панель Grafana после релиза не проверялась.
+
+## CP-037 — 2026-12-21: Kafka UI для топиков и consumer groups (TASK-75)
+
+Выполнено:
+
+- в `compose.local.yml` и `compose.deploy.yml` добавлен `kafka-ui`
+  (`ghcr.io/kafbat/kafka-ui:v1.5.1`): `KAFKA_CLUSTERS_0_NAME`,
+  `KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS=kafka:9092`,
+  `KAFKA_CLUSTERS_0_READONLY=true`, без `DYNAMIC_CONFIG_ENABLED`; healthcheck
+  `/actuator/health` через `wget --no-verbose --tries=1 --spider`,
+  `depends_on kafka: service_healthy`, `restart: unless-stopped`;
+- порт только на bind-host: локально
+  `127.0.0.1:${GAMECLUB_KAFKA_UI_PORT:-3301}:8080`, в deploy
+  `${HUBSHELL_BIND_HOST:-127.0.0.1}:3301:8080`;
+- `scripts/check-compose.py` проверяет образ, env, read-only, отсутствие
+  `DYNAMIC_CONFIG_ENABLED`, `depends_on`, точный массив healthcheck, `restart`,
+  порты и переопределение `GAMECLUB_KAFKA_UI_PORT`;
+- обновлены `.env.example`, `DOCKER.md` (порт, read-only, SSH-туннель с
+  удалённой целью на фактический bind-host, UI не заменяет метрики/алерты) и
+  `plans/50-cicd-client-updates/DEPLOYMENT.md`;
+- фактические consumer groups — `client_session_facts` и `confirmed_analytics`;
+  `v2-server-outbox` — producer, consumer lag у него нет (группы не
+  переименовывались, чтобы не менять Kafka offsets).
+
+Проверено: `docker compose config --quiet` для обоих файлов, рендер
+`docker compose config --format json`, паритет local/deploy, переопределения
+портов, `python3 scripts/check-compose.py` (включая мутационную проверку
+healthcheck на временной копии), `git diff --check`.
+
+Не проверено: живой запуск `kafka`/`kafka-v2-topics`/`kafka-ui` — Docker daemon
+недоступен (`permission denied` на `/var/run/docker.sock`), поэтому не
+подтверждены реальный healthcheck/wget в образе, наличие топиков `v2.*`, двух
+групп и лага, а также отказ create/delete/publish в read-only. При добавлении
+сервиса на сервер нужен полный Dockhand-стек: app-only CD обновляет только
+application services.
