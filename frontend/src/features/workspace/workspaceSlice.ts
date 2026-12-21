@@ -51,10 +51,12 @@ export type WorkspaceState = {
   error: string | null;
   lastUpdatedAt: string | null;
   refreshRequestId: string | null;
+  mapRefreshRequestId: string | null;
   bookingRequestId: string | null;
 };
 
-type WorkspaceSnapshot = Omit<WorkspaceState, "loading" | "error" | "lastUpdatedAt" | "refreshRequestId" | "bookingRequestId" | "bookingReservations" | "bookingLoading" | "bookingError">;
+type WorkspaceSnapshot = Omit<WorkspaceState, "loading" | "error" | "lastUpdatedAt" | "refreshRequestId" | "mapRefreshRequestId" | "bookingRequestId" | "bookingReservations" | "bookingLoading" | "bookingError">;
+type MapSnapshot = Pick<WorkspaceSnapshot, "workstations" | "reservations">;
 
 const initialState: WorkspaceState = {
   workstations: LIVE_MODE ? [] : demoWorkstations.map((pc, index) => ({ ...pc, position: index + 1 })),
@@ -82,6 +84,7 @@ const initialState: WorkspaceState = {
   error: null,
   lastUpdatedAt: null,
   refreshRequestId: null,
+  mapRefreshRequestId: null,
   bookingRequestId: null,
 };
 
@@ -161,6 +164,43 @@ export const refreshWorkspace = createAsyncThunk<WorkspaceSnapshot | void, void,
   },
 );
 
+export const refreshMapWorkspace = createAsyncThunk<MapSnapshot | void, void, { rejectValue: string; state: RootState }>(
+  "workspace/refreshMap",
+  async (_, { getState, rejectWithValue }) => {
+    if (!LIVE_MODE) {
+      return;
+    }
+    try {
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      const tomorrow = new Date(today);
+      tomorrow.setDate(tomorrow.getDate() + 1);
+      const [backendPcs, todayReservations] = await Promise.all([
+        api.listWorkstations(),
+        api.listReservations(today.toISOString(), tomorrow.toISOString()),
+      ]);
+      const state = getState().workspace;
+      const groupNames = new Map(state.groups.map((group) => [group.id, group.name]));
+      const clientNames = new Map(state.clients.map((client) => [client.id, client.nickname]));
+      const tariffNames = new Map(state.tariffs.map((tariff) => [tariff.id, tariff.name]));
+      return {
+        workstations: backendPcs.map((pc) => {
+          const session = pc.session_snapshot?.session;
+          return toUiWorkstation(
+            pc,
+            pc.group_id ? groupNames.get(pc.group_id) : undefined,
+            session?.client_id ? clientNames.get(session.client_id) : undefined,
+            session?.tariff_id ? tariffNames.get(session.tariff_id) : undefined,
+          );
+        }),
+        reservations: todayReservations,
+      } satisfies MapSnapshot;
+    } catch (error) {
+      return rejectWithValue(error instanceof ApiError ? error.message : "Не удалось обновить рабочие данные");
+    }
+  },
+);
+
 export const refreshBookings = createAsyncThunk<
   Reservation[],
   { startAt: string; endAt: string },
@@ -217,6 +257,7 @@ const workspaceSlice = createSlice({
       state.loading = true;
       state.lastUpdatedAt = null;
       state.refreshRequestId = null;
+      state.mapRefreshRequestId = null;
       state.bookingRequestId = null;
     },
     applyWorkstationPositions(state, action: { payload: WorkstationMapChange[] }) {
@@ -234,15 +275,19 @@ const workspaceSlice = createSlice({
     builder
       .addCase(refreshWorkspace.pending, (state, action) => {
         state.refreshRequestId = action.meta.requestId;
+        state.mapRefreshRequestId = action.meta.requestId;
         state.loading = true;
       })
       .addCase(refreshWorkspace.fulfilled, (state, action) => {
         if (state.refreshRequestId !== action.meta.requestId) return;
+        const ownsMap = state.mapRefreshRequestId === action.meta.requestId;
         if (action.payload) {
-          state.workstations = action.payload.workstations;
+          if (ownsMap) {
+            state.workstations = action.payload.workstations;
+            state.reservations = action.payload.reservations;
+          }
           state.groups = action.payload.groups;
           state.clients = action.payload.clients;
-          state.reservations = action.payload.reservations;
           state.auditEvents = action.payload.auditEvents;
           state.revenueCents = action.payload.revenueCents;
           state.revenueChargeCount = action.payload.revenueChargeCount;
@@ -267,6 +312,21 @@ const workspaceSlice = createSlice({
         state.loading = false;
         state.revenueCents = null;
         state.revenueChargeCount = null;
+        state.error = action.payload ?? "Не удалось обновить рабочие данные";
+      })
+      .addCase(refreshMapWorkspace.pending, (state, action) => {
+        state.mapRefreshRequestId = action.meta.requestId;
+      })
+      .addCase(refreshMapWorkspace.fulfilled, (state, action) => {
+        if (state.mapRefreshRequestId !== action.meta.requestId) return;
+        if (action.payload) {
+          state.workstations = action.payload.workstations;
+          state.reservations = action.payload.reservations;
+        }
+        state.error = null;
+      })
+      .addCase(refreshMapWorkspace.rejected, (state, action) => {
+        if (state.mapRefreshRequestId !== action.meta.requestId) return;
         state.error = action.payload ?? "Не удалось обновить рабочие данные";
       })
       .addCase(refreshBookings.pending, (state, action) => {

@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import datetime
+import typing
 import uuid
 
 from gameclub_backend.modules.billing.domain import (
@@ -27,6 +28,12 @@ class InMemoryMeterRepository:
 
     async def get(self, session_id: uuid.UUID) -> SessionMeter | None:
         return self._items.get(session_id)
+
+    async def get_many(
+        self, session_ids: typing.Collection[uuid.UUID]
+    ) -> dict[uuid.UUID, SessionMeter]:
+        ids = set(session_ids)
+        return {session_id: item for session_id, item in self._items.items() if session_id in ids}
 
     async def ensure(self, meter: SessionMeter) -> SessionMeter:
         async with self._lock:

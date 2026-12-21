@@ -37,6 +37,11 @@ class EntitlementRepository(typing.Protocol):
     async def list_for_client(self, client_id: uuid.UUID) -> list[Entitlement]:
         """Return the ordered entitlement queue for a client."""
 
+    async def list_for_clients(
+        self, client_ids: typing.Collection[uuid.UUID]
+    ) -> dict[uuid.UUID, list[Entitlement]]:
+        """Return ordered entitlement queues grouped by client ID."""
+
     async def read_settled_client_purchases(
         self, client_id: uuid.UUID, start_at: datetime.datetime, end_at: datetime.datetime
     ) -> list[Entitlement]:

@@ -110,7 +110,6 @@ class WorkstationRepository(typing.Protocol):
 
     async def record_heartbeat(
         self,
-        workstation_id: uuid.UUID,
         device_id: str,
         now: datetime.datetime,
         client_version: str | None,
@@ -119,7 +118,7 @@ class WorkstationRepository(typing.Protocol):
         installation_id: str | None = None,
         windows_restrictions_report: WindowsRestrictionsReport | None = None,
     ) -> Workstation | None:
-        """Update telemetry on the current row; return disabled rows without changing them."""
+        """Update telemetry by device identity; return current rows that were not updated."""
 
     async def save_map_positions(self, positions: Mapping[uuid.UUID, MapPosition]) -> None:
         """Validate and atomically update coordinates of active places."""

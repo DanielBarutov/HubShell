@@ -11,8 +11,18 @@ class GuestSessionPaymentRepository(typing.Protocol):
     async def list_for_session(self, session_id: uuid.UUID) -> list[GuestSessionPayment]:
         """Return confirmed additional guest payments in sale order."""
 
+    async def list_for_sessions(
+        self, session_ids: typing.Collection[uuid.UUID]
+    ) -> dict[uuid.UUID, list[GuestSessionPayment]]:
+        """Return confirmed guest payments grouped by session ID."""
+
     async def get(self, payment_id: uuid.UUID) -> GuestSessionPayment | None:
         """Return one confirmed guest payment."""
+
+    async def get_many(
+        self, payment_ids: typing.Collection[uuid.UUID]
+    ) -> dict[uuid.UUID, GuestSessionPayment]:
+        """Return direct payments for the given IDs keyed by ID."""
 
     async def get_by_idempotency_key(self, key: str) -> GuestSessionPayment | None:
         """Return the payment created by the same request."""

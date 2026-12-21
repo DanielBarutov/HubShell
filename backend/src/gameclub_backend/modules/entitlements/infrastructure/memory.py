@@ -1,5 +1,6 @@
 import asyncio
 import datetime
+import typing
 import uuid
 
 from gameclub_backend.modules.entitlements.domain import (
@@ -25,6 +26,19 @@ class InMemoryEntitlementRepository:
             (item for item in self._items.values() if item.client_id == client_id),
             key=lambda item: item.queue_position,
         )
+
+    async def list_for_clients(
+        self, client_ids: typing.Collection[uuid.UUID]
+    ) -> dict[uuid.UUID, list[Entitlement]]:
+        ids = set(client_ids)
+        grouped: dict[uuid.UUID, list[Entitlement]] = {}
+        for item in self._items.values():
+            if item.client_id in ids:
+                grouped.setdefault(item.client_id, []).append(item)
+        return {
+            client_id: sorted(items, key=lambda item: item.queue_position)
+            for client_id, items in grouped.items()
+        }
 
     async def read_settled_client_purchases(
         self, client_id: uuid.UUID, start_at: datetime.datetime, end_at: datetime.datetime

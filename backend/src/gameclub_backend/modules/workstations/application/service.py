@@ -22,6 +22,7 @@ from gameclub_backend.modules.workstations.domain import (
     MapPosition,
     Wallpaper,
     Workstation,
+    WorkstationGroup,
     WorkstationSessionMode,
     WorkstationStatus,
     effective_workstation_group_id,
@@ -51,7 +52,7 @@ class WorkstationService:
         offline_after_seconds: int = 120,
         groups: WorkstationGroupRepository | None = None,
         cache: WorkstationSnapshotCache | None = None,
-        cache_ttl_seconds: int = 20,
+        cache_ttl_seconds: int = 4,
         relay: RelayControl | None = None,
         has_active_session: Callable[[uuid.UUID], Awaitable[bool]] | None = None,
     ) -> None:
@@ -141,13 +142,7 @@ class WorkstationService:
         if windows_restrictions_report is not None and not installation_id:
             raise ApplicationError(ErrorCode.PERMISSION_DENIED, "Device enrollment is not active")
         device_id = device_id.strip()
-        workstation = await self._repository.get_by_device_id(device_id)
-        if workstation is None:
-            raise ApplicationError(ErrorCode.NOT_FOUND, "Workstation not found")
-        if workstation.equipment_type is EquipmentType.XBOX:
-            raise ApplicationError(ErrorCode.CONFLICT, "Xbox has no PC heartbeat")
         saved = await self._repository.record_heartbeat(
-            workstation.id,
             device_id,
             self._clock.now(),
             client_version,
@@ -157,11 +152,11 @@ class WorkstationService:
         )
         if saved is None:
             raise ApplicationError(ErrorCode.NOT_FOUND, "Workstation not found")
+        if saved.equipment_type is EquipmentType.XBOX:
+            raise ApplicationError(ErrorCode.CONFLICT, "Xbox has no PC heartbeat")
         if saved.status is WorkstationStatus.DISABLED:
             raise ApplicationError(ErrorCode.CONFLICT, "Workstation is disabled")
-        saved = await self._with_group_theme(saved)
-        await self._invalidate_cache()
-        return saved
+        return await self._with_group_theme(saved)
 
     async def get_by_device_id(self, device_id: str) -> Workstation:
         workstation = await self._repository.get_by_device_id(device_id.strip())
@@ -381,15 +376,25 @@ class WorkstationService:
         if self._cache is not None:
             cached = await self._cache.get()
             if cached is not None:
-                return cached
+                now = self._clock.now()
+                return [
+                    workstation.status_at(now, self._stale_after, self._offline_after)
+                    for workstation in cached
+                ]
         now = self._clock.now()
-        workstations = [
-            await self._with_group_theme(
-                workstation.status_at(now, self._stale_after, self._offline_after)
-            )
-            for workstation in await self._repository.list()
-            if workstation.archived_at is None
-        ]
+        groups = (
+            {group.id: group for group in await self._groups.list()}
+            if self._groups is not None
+            else {}
+        )
+        workstations: list[Workstation] = []
+        for workstation in await self._repository.list():
+            if workstation.archived_at is not None:
+                continue
+            prepared = workstation.status_at(now, self._stale_after, self._offline_after)
+            if self._groups is not None and prepared.group_id:
+                prepared = self._apply_group_theme(prepared, groups.get(prepared.group_id))
+            workstations.append(prepared)
         if self._cache is not None:
             await self._cache.set(workstations, self._cache_ttl_seconds)
         return workstations
@@ -443,6 +448,10 @@ class WorkstationService:
         if self._groups is None or not workstation.group_id:
             return workstation
         group = await self._groups.get(workstation.group_id)
+        return self._apply_group_theme(workstation, group)
+
+    @staticmethod
+    def _apply_group_theme(workstation: Workstation, group: WorkstationGroup | None) -> Workstation:
         return dataclasses.replace(
             workstation,
             theme=group.theme if group else "standard",
@@ -451,6 +460,7 @@ class WorkstationService:
             lockdown_policy=group.lockdown_policy if group else workstation.lockdown_policy,
             wallpaper=group.wallpaper if group else None,
             windows_restrictions=group.windows_restrictions if group else WindowsRestrictions(),
+            maintenance_lift_enabled=group.maintenance_lift_enabled if group else False,
         )
 
     @staticmethod

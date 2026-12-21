@@ -21,7 +21,7 @@ from gameclub_backend.modules.reservations.domain import (
     ReservationAvailability,
     ReservationStatus,
 )
-from gameclub_backend.modules.workstations.domain import WorkstationStatus
+from gameclub_backend.modules.workstations.domain import Workstation, WorkstationStatus
 
 
 class UtcClock:
@@ -98,6 +98,7 @@ class ReservationService:
         now: datetime.datetime | None = None,
         *,
         guest_reservation_id: uuid.UUID | None = None,
+        workstation: Workstation | None = None,
     ) -> EntryDecision:
         """Return the authoritative reservation decision for a workstation."""
         current_time = now or self._clock.now()
@@ -111,7 +112,8 @@ class ReservationService:
                 ErrorCode.INVALID_ARGUMENT,
                 "Client and guest cannot be used together",
             )
-        workstation = await self._workstations.get(workstation_id)
+        if workstation is None:
+            workstation = await self._workstations.get(workstation_id)
         if workstation is None:
             raise ApplicationError(ErrorCode.NOT_FOUND, "Workstation not found")
         if workstation.status is WorkstationStatus.DISABLED:

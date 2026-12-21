@@ -1,6 +1,7 @@
 import asyncio
 import dataclasses
 import datetime
+import typing
 import uuid
 
 from gameclub_backend.modules.clients.application.bonus import (
@@ -72,6 +73,10 @@ class InMemoryClientRepository:
 
     async def get(self, client_id: uuid.UUID) -> Client | None:
         return self._items.get(client_id)
+
+    async def get_many(self, client_ids: typing.Collection[uuid.UUID]) -> dict[uuid.UUID, Client]:
+        ids = set(client_ids)
+        return {client_id: item for client_id, item in self._items.items() if client_id in ids}
 
     async def get_by_nickname(self, nickname: str) -> Client | None:
         normalized = nickname.strip().lower()

@@ -6,6 +6,7 @@ import uuid
 from collections.abc import Mapping
 
 from gameclub_backend.application.errors import ApplicationError, ErrorCode
+from gameclub_backend.domain.equipment import EquipmentType
 from gameclub_backend.modules.workstations.domain import (
     MapPosition,
     Workstation,
@@ -61,7 +62,6 @@ class InMemoryWorkstationRepository:
 
     async def record_heartbeat(
         self,
-        workstation_id: uuid.UUID,
         device_id: str,
         now: datetime.datetime,
         client_version: str | None,
@@ -70,9 +70,14 @@ class InMemoryWorkstationRepository:
         installation_id: str | None = None,
         windows_restrictions_report: WindowsRestrictionsReport | None = None,
     ) -> Workstation | None:
-        current = self._items.get(workstation_id)
-        if current is None or current.device_id != device_id:
+        current = next(
+            (item for item in self._items.values() if item.device_id == device_id),
+            None,
+        )
+        if current is None:
             return None
+        if current.equipment_type is EquipmentType.XBOX:
+            return current
         if current.archived_at is not None or (
             installation_id is not None and current.installation_id != installation_id
         ):
@@ -84,7 +89,7 @@ class InMemoryWorkstationRepository:
             updated = dataclasses.replace(
                 updated, windows_restrictions_report=windows_restrictions_report
             )
-        self._items[workstation_id] = updated
+        self._items[current.id] = updated
         return updated
 
     async def save_map_positions(self, positions: Mapping[uuid.UUID, MapPosition]) -> None:

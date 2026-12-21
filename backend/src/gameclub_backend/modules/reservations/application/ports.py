@@ -97,6 +97,7 @@ class ReservationEntryLookup(typing.Protocol):
         now: datetime.datetime | None = None,
         *,
         guest_reservation_id: uuid.UUID | None = None,
+        workstation: Workstation | None = None,
     ) -> EntryDecision:
         """Return the authoritative workstation entry decision."""
 

@@ -1,5 +1,6 @@
 import dataclasses
 import datetime
+import typing
 import uuid
 
 from sqlalchemy import (
@@ -286,6 +287,23 @@ class PostgresEntitlementRepository:
                 .order_by(EntitlementModel.queue_position)
             )
             return [model.to_domain() for model in result]
+
+    async def list_for_clients(
+        self, client_ids: typing.Collection[uuid.UUID]
+    ) -> dict[uuid.UUID, list[Entitlement]]:
+        ids = tuple(client_ids)
+        if not ids:
+            return {}
+        async with open_session(self._engine_provider) as session:
+            result = await session.scalars(
+                select(EntitlementModel)
+                .where(EntitlementModel.client_id.in_(ids))
+                .order_by(EntitlementModel.client_id, EntitlementModel.queue_position)
+            )
+            grouped: dict[uuid.UUID, list[Entitlement]] = {}
+            for model in result:
+                grouped.setdefault(model.client_id, []).append(model.to_domain())
+            return grouped
 
     async def read_settled_client_purchases(
         self, client_id: uuid.UUID, start_at: datetime.datetime, end_at: datetime.datetime

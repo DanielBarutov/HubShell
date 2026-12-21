@@ -10,6 +10,7 @@ import { useReduxApi } from "./reduxApi";
 import { LIVE_MODE } from "./config";
 import { logout, selectAuth } from "../features/auth/authSlice";
 import {
+  refreshMapWorkspace,
   refreshWorkspace,
   applyWorkstationPositions,
   persistWorkstationPositions,
@@ -64,19 +65,54 @@ export function AppShell() {
   useEffect(() => {
     if (!LIVE_MODE || !auth.isAuthenticated || auth.isLoggingOut) return undefined;
     let active = true;
-    let inFlight = false;
-    const refresh = () => {
-      if (!active || inFlight) return;
-      inFlight = true;
+    let fullInFlight = false;
+    let mapInFlight = false;
+    let mapTimer: number | null = null;
+    let fullTimer: number | null = null;
+    const refreshFull = () => {
+      if (!active || fullInFlight) return;
+      fullInFlight = true;
       void dispatch(refreshWorkspace()).finally(() => {
-        inFlight = false;
+        fullInFlight = false;
       });
     };
-    refresh();
-    const timer = window.setInterval(refresh, 5_000);
+    const refreshMap = () => {
+      if (!active || mapInFlight) return;
+      mapInFlight = true;
+      void dispatch(refreshMapWorkspace()).finally(() => {
+        mapInFlight = false;
+      });
+    };
+    const stopTimers = () => {
+      if (mapTimer !== null) window.clearInterval(mapTimer);
+      if (fullTimer !== null) window.clearInterval(fullTimer);
+      mapTimer = null;
+      fullTimer = null;
+    };
+    const startTimers = () => {
+      stopTimers();
+      mapTimer = window.setInterval(() => {
+        if (!document.hidden) refreshMap();
+      }, 5_000);
+      fullTimer = window.setInterval(() => {
+        if (!document.hidden) refreshFull();
+      }, 30_000);
+    };
+    const handleVisibility = () => {
+      if (document.hidden) {
+        stopTimers();
+        return;
+      }
+      refreshFull();
+      startTimers();
+    };
+    refreshFull();
+    if (!document.hidden) startTimers();
+    document.addEventListener("visibilitychange", handleVisibility);
     return () => {
       active = false;
-      window.clearInterval(timer);
+      stopTimers();
+      document.removeEventListener("visibilitychange", handleVisibility);
     };
   }, [auth.isAuthenticated, auth.isLoggingOut, dispatch]);
 

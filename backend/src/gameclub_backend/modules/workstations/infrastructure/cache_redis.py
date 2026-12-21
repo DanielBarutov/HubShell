@@ -20,7 +20,7 @@ RedisProvider = typing.Callable[[], redis_asyncio.Redis | None]
 
 
 class RedisWorkstationSnapshotCache:
-    _key = "gameclub:workstations:snapshot:v6"
+    _key = "gameclub:workstations:snapshot:v7"
 
     def __init__(self, redis_provider: RedisProvider) -> None:
         self._redis_provider = redis_provider
@@ -90,6 +90,7 @@ class RedisWorkstationSnapshotCache:
                 else None
             ),
             "theme": workstation.theme,
+            "maintenance_lift_enabled": workstation.maintenance_lift_enabled,
             "archived_at": workstation.archived_at.isoformat() if workstation.archived_at else None,
             "session_mode": workstation.session_mode.value,
             "equipment_type": workstation.equipment_type.value,
@@ -141,6 +142,7 @@ class RedisWorkstationSnapshotCache:
                 else None
             ),
             theme=str(payload.get("theme", "standard")),
+            maintenance_lift_enabled=bool(payload.get("maintenance_lift_enabled", False)),
             archived_at=parse_datetime(payload.get("archived_at")),
             session_mode=WorkstationSessionMode(str(payload["session_mode"])),
         )

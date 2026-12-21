@@ -29,16 +29,12 @@ class FakeWorkstationSnapshotCache:
         self.value = None
 
 
-async def test_workstation_list_uses_cache_for_twenty_seconds() -> None:
-    """
-    Проверяет сценарий «test_workstation_list_uses_cache_for_twenty_seconds» и подтверждает
-    ожидаемый публичный результат согласно соответствующему бизнес-правилу.
-    """
+async def test_workstation_list_uses_cache_for_four_seconds() -> None:
+    """Проверяет, что список мест использует короткий кэш для свежести статусов."""
     cache = FakeWorkstationSnapshotCache()
     service = WorkstationService(
         InMemoryWorkstationRepository(),
         cache=cache,
-        cache_ttl_seconds=20,
     )
     workstation = await service.register("device-01", "PC-01")
 
@@ -49,5 +45,22 @@ async def test_workstation_list_uses_cache_for_twenty_seconds() -> None:
     assert [item.id for item in second] == [workstation.id]
     assert cache.get_calls == 2
     assert cache.set_calls == 1
-    assert cache.ttl_seconds == 20
+    assert cache.ttl_seconds == 4
     assert cache.invalidate_calls == 1
+
+
+async def test_workstation_heartbeat_does_not_invalidate_list_cache() -> None:
+    """Проверяет, что телеметрия устройства не сбрасывает кэш карты мест."""
+    cache = FakeWorkstationSnapshotCache()
+    service = WorkstationService(
+        InMemoryWorkstationRepository(),
+        cache=cache,
+    )
+    await service.register("device-01", "PC-01")
+    await service.list()
+
+    await service.heartbeat("device-01")
+    await service.list()
+
+    assert cache.invalidate_calls == 1
+    assert cache.set_calls == 1

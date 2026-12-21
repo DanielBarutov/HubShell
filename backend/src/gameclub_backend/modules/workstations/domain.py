@@ -172,6 +172,7 @@ class Workstation:
         default_factory=WindowsRestrictions
     )
     windows_restrictions_report: WindowsRestrictionsReport | None = None
+    maintenance_lift_enabled: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "equipment_type", EquipmentType(self.equipment_type))
