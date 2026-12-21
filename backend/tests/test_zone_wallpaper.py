@@ -567,17 +567,14 @@ async def paused_heartbeat(workstation_repositories, monkeypatch):
             assert enrollment.state == "approved"
             read = asyncio.Event()
             resume = asyncio.Event()
-            original_lookup = repository.get_by_device_id
+            original_heartbeat = repository.record_heartbeat
 
-            async def pause_after_lookup(device_id):
-                current = await original_lookup(device_id)
-                assert current is not None
-                assert current.group_id == "zone-a"
+            async def pause_before_heartbeat(*args, **kwargs):
                 read.set()
                 await resume.wait()
-                return current
+                return await original_heartbeat(*args, **kwargs)
 
-            monkeypatch.setattr(repository, "get_by_device_id", pause_after_lookup)
+            monkeypatch.setattr(repository, "record_heartbeat", pause_before_heartbeat)
             call = device.Heartbeat(
                 pb.DeviceHeartbeatRequest(
                     device_id=pc.device_id, client_version="2.0", capabilities=["new-feature"]

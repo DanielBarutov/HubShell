@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime
+import typing
 import uuid
 
 from sqlalchemy import DateTime, Integer, String, and_, func, select
@@ -88,6 +89,18 @@ class PostgresMeterRepository:
         async with open_session(self._engine_provider) as session:
             model = await session.get(SessionMeterModel, session_id)
             return model.to_domain() if model else None
+
+    async def get_many(
+        self, session_ids: typing.Collection[uuid.UUID]
+    ) -> dict[uuid.UUID, SessionMeter]:
+        ids = tuple(session_ids)
+        if not ids:
+            return {}
+        async with open_session(self._engine_provider) as session:
+            result = await session.scalars(
+                select(SessionMeterModel).where(SessionMeterModel.session_id.in_(ids))
+            )
+            return {model.session_id: model.to_domain() for model in result}
 
     async def ensure(self, meter: SessionMeter) -> SessionMeter:
         async with open_session(self._engine_provider) as db_session:

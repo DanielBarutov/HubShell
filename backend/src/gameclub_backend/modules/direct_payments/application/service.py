@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import datetime
 import logging
+import typing
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 
@@ -60,6 +61,16 @@ class GuestSessionPaymentService:
 
     async def list_for_session(self, session_id: uuid.UUID) -> list[GuestSessionPayment]:
         return await self._repository.list_for_session(session_id)
+
+    async def list_for_sessions(
+        self, session_ids: typing.Collection[uuid.UUID]
+    ) -> dict[uuid.UUID, list[GuestSessionPayment]]:
+        return await self._repository.list_for_sessions(session_ids)
+
+    async def get_many(
+        self, payment_ids: typing.Collection[uuid.UUID]
+    ) -> dict[uuid.UUID, GuestSessionPayment]:
+        return await self._repository.get_many(payment_ids)
 
     async def get_by_idempotency_key(self, key: str) -> GuestSessionPayment | None:
         return await self._repository.get_by_idempotency_key(key.strip())

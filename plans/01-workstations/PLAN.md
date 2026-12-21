@@ -330,3 +330,78 @@ heartbeat), назначение и сброс фона входа без вли
 Xbox — отдельный тип места с серверным сроком сессии, прямой гостевой оплатой
 и строго отдельными блочными тарифами. Спецификация не означает готовую
 реализацию этого расширения; проверки перечислены в плане 48.
+
+## Производительность карты: heartbeat, кэш и N+1 (TASK-69)
+
+Статус: `in_progress`
+
+Замер 20.12 (15 минут): `SELECT workstations` 10 897, `workstation_groups` 7 449,
+`gaming_sessions+v2_transfer_reservations` 4 616, p99 `GET /api/v1/workstations`
+до 478 мс. Анализ кода показывает, что основной вклад дают:
+
+- V2 heartbeat каждые 10 с на каждый ПК: `get_by_device_id` (SELECT workstations),
+  `record_heartbeat` (SELECT workstations FOR UPDATE), `_with_group_theme`
+  и `maintenance_lift_enabled` по одной SELECT workstation_groups каждая,
+  `check_entry` ещё раз читает workstation; heartbeat сбрасывал весь Redis-кэш
+  списка, поэтому после каждого heartbeat `GET /workstations` шёл в БД;
+- `GET /workstations`: `WorkstationService.list()` делает N+1 `groups.get`
+  на место, затем обработчик вызывает `pending_relay_workstations` и
+  `reserved_transfer_targets` по одному запросу, список активных сессий и
+  `snapshot()` на каждую сессию (внутри отдельные чтения сессии, места, клиента,
+  активного пакета/очереди, тарифа, зоны через `find_per_minute_tariff`,
+  метра, гостевых оплат и правил уведомлений);
+- AppShell каждые 5 с в каждой открытой вкладке запрашивает 16 endpoints,
+  включая редко меняющиеся справочники, и продолжает опрашивать скрытые вкладки.
+
+Минимальный согласованный набор изменений (без realtime и без новых экранов):
+
+1. Backend, workstation list cache: применять `status_at(now)` к кэшированным
+   записям, кэшировать TTL 4 с (чтобы свежесть статусов и онлайн-перехода
+   укладывалась в ~5 с), heartbeat не инвалидирует список; явные мутации
+   (register/update/disable/enable/archive/map layout/enroll) инвалидируют
+   как раньше. Можно очищать одиночным entry? нет — оставляем TTL 4 с.
+2. Backend, N+1 групп: `list()` загружает `groups.list()` один раз и применяет
+   тему/поля группы из map; в списке запросов `workstation_groups` — один на
+   выборку, не N. `maintenance_lift_enabled` передаётся в `Workstation` из
+   `_with_group_theme`, чтобы gRPC heartbeat не читал группу повторно.
+3. Backend, heartbeat: один `record_heartbeat` с атомарным UPDATE ... RETURNING
+   вместо предварительного SELECT + SELECT FOR UPDATE; при None — fallback
+   чтение для прежних ошибок (NOT_FOUND / Xbox CONFLICT); запрет Xbox и
+   архивных/чужой installation сохраняется. `check_entry` принимает уже
+   загруженный `Workstation`, чтобы gRPC heartbeat не читал место повторно.
+   Обычный успешный heartbeat не отменяет кэш списка.
+4. Backend, GET /workstations: батч-построение session snapshots для активных
+   сессий: используем уже полученные `list(active_only=True)` и места из
+   `service.list()`, клиентов/пакеты/метры/гостевые оплаты читаем пачками
+   (по портам модулей, с memory/postgres реализациями), тарифы и
+   `find_per_minute_tariff` мемоизируем в пределах одного вызова по id/зоне.
+   Число запросов на GET должно быть O(1) по категориям данных, не O(активных
+   сессий). Внешний контракт `WorkstationResponse`/`SessionSnapshotResponse` и
+   значения полей не меняются.
+5. Frontend, polling: `AppShell` сохраняет карту (workstations + брони на
+   сегодня) на интервале 5 с (`refreshMapWorkspace`), остальные данные
+   (клиенты, справочники, касса, аналитика, аудит, продажи) обновляются полным
+   `refreshWorkspace` реже — раз в 30 с — и немедленно после мутаций; при
+   `document.hidden` оба таймера останавливаются, при возврате вкладки —
+   внеочередное обновление. Пользовательский `refreshWorkspace` и мутации
+   сохраняют полный набор полей; `loading` не включается на фоновом map-цикле.
+   Контрактная свежесть карты ≤10 с и целевая ~5 с не ухудшаются.
+
+Критерии готовности:
+
+- замер до/после по `pg_stat_statements` для SELECT workstations/workstation_groups
+  и p99 GET /workstations (если живой стенд недоступен — приложить точные
+  SQL/PromQL команды и отметить замер после деплоя как открытый блокер);
+- тесты подтверждают: число запросов групп на `list()` не растёт от числа мест;
+  успешный heartbeat не инвалидирует кэш и делает один запрос к workstations;
+  GET /workstations с несколькими активными сессиями не делает N+1 по
+  сессиям/клиентам/пакетам/местам; кэш отдаёт актуальный статус по `status_at`;
+  frontend опрашивает карту каждые 5 с, справочники реже, скрытая вкладка
+  не опрашивает;
+- регрессии: старт/стоп сессии, продление/покупка, касса, перенос и Xbox
+  не меняются; `WorkstationResponse` сохраняет все поля.
+
+Проверки: scoped backend pytest (workstations, sessions, reservations, HTTP/gRPC
+heartbeat), Ruff check/format, frontend targeted Vitest, typecheck и production
+build. Нативная Windows-проверка не требуется для этого изменения, но
+список/карта на живом сервере после деплоя — открытое доказательство.

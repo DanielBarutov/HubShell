@@ -858,7 +858,7 @@ class DeviceControlGrpcService(device_control_service_pb2_grpc.DeviceControlServ
                 windows_restrictions_report=report,
             )
             reservation = (
-                await self._reservations.check_entry(workstation.id)
+                await self._reservations.check_entry(workstation.id, workstation=workstation)
                 if self._reservations is not None
                 else None
             )
@@ -906,7 +906,7 @@ class DeviceControlGrpcService(device_control_service_pb2_grpc.DeviceControlServ
             group_id=workstation.group_id or "",
             theme=workstation.theme,
             accent_color=workstation.accent_color or "",
-            maintenance_lift_enabled=await self._service.maintenance_lift_enabled(workstation),
+            maintenance_lift_enabled=workstation.maintenance_lift_enabled,
             manager_password_verifier=workstation.manager_password_verifier or "",
             reservation_starts_at=to_timestamp(reservation.starts_at) if reservation else None,
             reservation_ends_at=to_timestamp(reservation.ends_at) if reservation else None,

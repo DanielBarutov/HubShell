@@ -160,10 +160,43 @@ class PostgresGuestSessionPaymentRepository:
             )
             return [model.to_domain() for model in models]
 
+    async def list_for_sessions(
+        self, session_ids: typing.Collection[uuid.UUID]
+    ) -> dict[uuid.UUID, list[GuestSessionPayment]]:
+        ids = tuple(session_ids)
+        if not ids:
+            return {}
+        async with open_session(self._engine_provider) as session:
+            models = await session.scalars(
+                select(GuestSessionPaymentModel)
+                .where(
+                    GuestSessionPaymentModel.session_id.in_(ids),
+                    GuestSessionPaymentModel.status == DirectPaymentStatus.CONFIRMED.value,
+                )
+                .order_by(GuestSessionPaymentModel.session_id, GuestSessionPaymentModel.created_at)
+            )
+            grouped: dict[uuid.UUID, list[GuestSessionPayment]] = {}
+            for model in models:
+                assert model.session_id is not None
+                grouped.setdefault(model.session_id, []).append(model.to_domain())
+            return grouped
+
     async def get(self, payment_id: uuid.UUID) -> GuestSessionPayment | None:
         async with open_session(self._engine_provider) as session:
             model = await session.get(GuestSessionPaymentModel, payment_id)
             return model.to_domain() if model else None
+
+    async def get_many(
+        self, payment_ids: typing.Collection[uuid.UUID]
+    ) -> dict[uuid.UUID, GuestSessionPayment]:
+        ids = tuple(payment_ids)
+        if not ids:
+            return {}
+        async with open_session(self._engine_provider) as session:
+            models = await session.scalars(
+                select(GuestSessionPaymentModel).where(GuestSessionPaymentModel.id.in_(ids))
+            )
+            return {model.id: model.to_domain() for model in models}
 
     async def get_by_idempotency_key(self, key: str) -> GuestSessionPayment | None:
         async with open_session(self._engine_provider) as session:

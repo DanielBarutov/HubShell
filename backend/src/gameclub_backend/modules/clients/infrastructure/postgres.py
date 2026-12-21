@@ -1,5 +1,6 @@
 import dataclasses
 import datetime
+import typing
 import uuid
 
 from sqlalchemy import (
@@ -289,6 +290,14 @@ class PostgresClientRepository:
         async with open_session(self._engine_provider) as session:
             model = await session.get(ClientModel, client_id)
             return model.to_domain() if model else None
+
+    async def get_many(self, client_ids: typing.Collection[uuid.UUID]) -> dict[uuid.UUID, Client]:
+        ids = tuple(client_ids)
+        if not ids:
+            return {}
+        async with open_session(self._engine_provider) as session:
+            result = await session.scalars(select(ClientModel).where(ClientModel.id.in_(ids)))
+            return {model.id: model.to_domain() for model in result}
 
     async def get_by_nickname(self, nickname: str) -> Client | None:
         async with open_session(self._engine_provider) as session:

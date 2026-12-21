@@ -121,6 +121,9 @@ class ClientLookup(typing.Protocol):
     async def get(self, client_id: uuid.UUID) -> Client | None:
         """Return a client by ID."""
 
+    async def get_many(self, client_ids: typing.Collection[uuid.UUID]) -> dict[uuid.UUID, Client]:
+        """Return clients for the given IDs keyed by ID."""
+
 
 class GuestLookup(typing.Protocol):
     async def get(self, guest_id: uuid.UUID) -> Guest | None:
@@ -131,8 +134,18 @@ class GuestPaymentLookup(typing.Protocol):
     async def list_for_session(self, session_id: uuid.UUID) -> list[GuestSessionPayment]:
         """Return confirmed additional guest payments in sale order."""
 
+    async def list_for_sessions(
+        self, session_ids: typing.Collection[uuid.UUID]
+    ) -> dict[uuid.UUID, list[GuestSessionPayment]]:
+        """Return confirmed guest payments grouped by session ID."""
+
     async def get(self, payment_id: uuid.UUID) -> GuestSessionPayment | None:
         """Return a confirmed direct payment for a guest session."""
+
+    async def get_many(
+        self, payment_ids: typing.Collection[uuid.UUID]
+    ) -> dict[uuid.UUID, GuestSessionPayment]:
+        """Return direct payments for the given IDs keyed by ID."""
 
 
 class EntitlementLookup(typing.Protocol):
@@ -145,6 +158,11 @@ class EntitlementLookup(typing.Protocol):
     async def list_for_client(self, client_id: uuid.UUID) -> list[Entitlement]:
         """Return the ordered package queue for a client."""
 
+    async def list_for_clients(
+        self, client_ids: typing.Collection[uuid.UUID]
+    ) -> dict[uuid.UUID, list[Entitlement]]:
+        """Return ordered package queues grouped by client ID."""
+
     async def burn_active_for_client(self, client_id: uuid.UUID, reason: str) -> Entitlement | None:
         """Burn the currently active package after an explicit session stop."""
 
@@ -152,6 +170,11 @@ class EntitlementLookup(typing.Protocol):
 class MeterLookup(typing.Protocol):
     async def get(self, session_id: uuid.UUID):
         """Return the current session meter, if one has started."""
+
+    async def get_many(
+        self, session_ids: typing.Collection[uuid.UUID]
+    ) -> dict[uuid.UUID, typing.Any]:
+        """Return session meters for the given session IDs keyed by session ID."""
 
 
 class TariffLookup(typing.Protocol):

@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import dataclasses
 import datetime
+import typing
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 
@@ -83,6 +84,11 @@ class EntitlementService:
 
     async def list_for_client(self, client_id: uuid.UUID) -> list[Entitlement]:
         return await self._repository.list_for_client(client_id)
+
+    async def list_for_clients(
+        self, client_ids: typing.Collection[uuid.UUID]
+    ) -> dict[uuid.UUID, list[Entitlement]]:
+        return await self._repository.list_for_clients(client_ids)
 
     async def read_settled_client_purchases(
         self, client_id: uuid.UUID, start_at: datetime.datetime, end_at: datetime.datetime

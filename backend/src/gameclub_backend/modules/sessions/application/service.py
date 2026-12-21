@@ -5,13 +5,16 @@ import dataclasses
 import datetime
 import math
 import uuid
+from collections.abc import Mapping
 
 from gameclub_backend.application.errors import ApplicationError, ErrorCode
 from gameclub_backend.domain.equipment import EquipmentType
-from gameclub_backend.modules.catalog.domain import TariffAudience
+from gameclub_backend.modules.billing.domain import SessionMeter
+from gameclub_backend.modules.catalog.domain import Tariff, TariffAudience
 from gameclub_backend.modules.clients.application.bonus import BonusEarningsPort
+from gameclub_backend.modules.clients.domain import Client
 from gameclub_backend.modules.direct_payments.domain import DirectPaymentStatus, GuestSessionPayment
-from gameclub_backend.modules.entitlements.domain import Entitlement
+from gameclub_backend.modules.entitlements.domain import Entitlement, EntitlementStatus
 from gameclub_backend.modules.reservations.domain import ReservationStatus
 from gameclub_backend.modules.sessions.application.ports import (
     ClientLookup,
@@ -38,6 +41,7 @@ from gameclub_backend.modules.sessions.domain import (
     SessionTimeNotification,
 )
 from gameclub_backend.modules.workstations.domain import (
+    Workstation,
     WorkstationSessionMode,
     WorkstationStatus,
     effective_workstation_group_id,
@@ -47,6 +51,107 @@ from gameclub_backend.modules.workstations.domain import (
 class UtcClock:
     def now(self) -> datetime.datetime:
         return datetime.datetime.now(datetime.UTC)
+
+
+class _SnapshotSource:
+    """Lazy per-snapshot reads with optional preloaded batch maps."""
+
+    def __init__(
+        self,
+        service: SessionService,
+        *,
+        workstations: dict[uuid.UUID, Workstation | None] | None = None,
+        clients: dict[uuid.UUID, Client | None] | None = None,
+        entitlements: dict[uuid.UUID, tuple[Entitlement | None, list[Entitlement]]] | None = None,
+        meters: dict[uuid.UUID, SessionMeter | None] | None = None,
+        guest_payments: dict[uuid.UUID, GuestSessionPayment | None] | None = None,
+        session_guest_payments: dict[uuid.UUID, list[GuestSessionPayment]] | None = None,
+    ) -> None:
+        self._service = service
+        self._workstations: dict[uuid.UUID, Workstation | None] = dict(workstations or {})
+        self._clients: dict[uuid.UUID, Client | None] = dict(clients or {})
+        self._entitlements = dict(entitlements or {})
+        self._meters = dict(meters or {})
+        self._guest_payments = dict(guest_payments or {})
+        self._session_guest_payments: dict[uuid.UUID, list[GuestSessionPayment]] = {
+            key: list(value) for key, value in (session_guest_payments or {}).items()
+        }
+        self._tariffs: dict[uuid.UUID, Tariff | None] = {}
+        self._per_minute_tariffs: dict[str | None, Tariff | None] = {}
+
+    async def workstation(self, workstation_id: uuid.UUID) -> Workstation | None:
+        if workstation_id not in self._workstations:
+            self._workstations[workstation_id] = await self._service._workstations.get(
+                workstation_id
+            )
+        return self._workstations[workstation_id]
+
+    async def client(self, client_id: uuid.UUID) -> Client | None:
+        if client_id not in self._clients:
+            self._clients[client_id] = await self._service._clients.get(client_id)
+        return self._clients[client_id]
+
+    async def entitlements(
+        self, client_id: uuid.UUID
+    ) -> tuple[Entitlement | None, tuple[Entitlement, ...]]:
+        if client_id not in self._entitlements:
+            lookup = self._service._entitlements
+            assert lookup is not None
+            active = await lookup.get_active_for_client(client_id)
+            items = await lookup.list_for_client(client_id)
+            self._entitlements[client_id] = (active, items)
+        active, items = self._entitlements[client_id]
+        return active, tuple(items)
+
+    async def meter(self, session_id: uuid.UUID) -> SessionMeter | None:
+        if session_id not in self._meters:
+            lookup = self._service._meters
+            assert lookup is not None
+            self._meters[session_id] = await lookup.get(session_id)
+        return self._meters[session_id]
+
+    async def tariff(self, tariff_id: uuid.UUID) -> Tariff | None:
+        if tariff_id not in self._tariffs:
+            lookup = self._service._tariffs
+            assert lookup is not None
+            self._tariffs[tariff_id] = await lookup.get_tariff(tariff_id)
+        return self._tariffs[tariff_id]
+
+    async def per_minute_tariff(
+        self, group_id: str | None, moment: datetime.datetime
+    ) -> Tariff | None:
+        if group_id not in self._per_minute_tariffs:
+            lookup = self._service._tariffs
+            assert lookup is not None
+            self._per_minute_tariffs[group_id] = await lookup.find_per_minute_tariff(
+                group_id, moment
+            )
+        return self._per_minute_tariffs[group_id]
+
+    async def guest_payment(self, payment_id: uuid.UUID) -> GuestSessionPayment | None:
+        if payment_id not in self._guest_payments:
+            lookup = self._service._guest_payments
+            assert lookup is not None
+            self._guest_payments[payment_id] = await lookup.get(payment_id)
+        return self._guest_payments[payment_id]
+
+    async def session_guest_payments(self, session_id: uuid.UUID) -> list[GuestSessionPayment]:
+        if session_id not in self._session_guest_payments:
+            lookup = self._service._guest_payments
+            assert lookup is not None
+            self._session_guest_payments[session_id] = await lookup.list_for_session(session_id)
+        return self._session_guest_payments[session_id]
+
+    async def due_events(
+        self,
+        session_id: uuid.UUID,
+        remaining_minutes: int,
+        source: str,
+        now: datetime.datetime,
+    ) -> tuple[SessionTimeNotification, ...]:
+        lookup = self._service._notifications
+        assert lookup is not None
+        return tuple(await lookup.due_events(session_id, remaining_minutes, source, now))
 
 
 class SessionService:
@@ -526,22 +631,111 @@ class SessionService:
         now: datetime.datetime | None = None,
     ) -> SessionSnapshot:
         session = await self.get(session_id)
-        workstation = await self._workstations.get(session.workstation_id)
+        source = _SnapshotSource(self)
+        workstation = await source.workstation(session.workstation_id)
         if workstation is None:
             raise ApplicationError(ErrorCode.NOT_FOUND, "Workstation not found")
-        client = await self._clients.get(session.client_id) if session.client_id else None
+        return await self._build_snapshot(session, workstation, now, source)
+
+    async def snapshots_for_workstations(
+        self,
+        workstations_by_id: Mapping[uuid.UUID, Workstation],
+        now: datetime.datetime | None = None,
+    ) -> dict[uuid.UUID, SessionSnapshot]:
+        sessions = await self._repository.list(active_only=True)
+        if not sessions:
+            return {}
+        server_time = now or self._clock.now()
+        if server_time.tzinfo is None:
+            raise ApplicationError(
+                ErrorCode.INVALID_ARGUMENT,
+                "Session snapshot time must include timezone",
+            )
+        session_ids = [session.id for session in sessions]
+        client_ids = {session.client_id for session in sessions if session.client_id is not None}
+        payment_ids = {
+            session.guest_payment_id for session in sessions if session.guest_payment_id is not None
+        }
+        guest_package_sessions = [
+            session
+            for session in sessions
+            if session.client_id is None
+            and session.guest_payment_id is not None
+            and session.status is SessionStatus.ACTIVE
+        ]
+        clients: dict[uuid.UUID, Client | None] = {client_id: None for client_id in client_ids}
+        if client_ids:
+            clients.update(await self._clients.get_many(client_ids))
+        entitlements: dict[uuid.UUID, tuple[Entitlement | None, list[Entitlement]]] = {
+            client_id: (None, []) for client_id in client_ids
+        }
+        if client_ids and self._entitlements is not None:
+            grouped_entitlements = await self._entitlements.list_for_clients(client_ids)
+            for client_id in client_ids:
+                items = grouped_entitlements.get(client_id, [])
+                active = next(
+                    (item for item in items if item.status is EntitlementStatus.ACTIVE),
+                    None,
+                )
+                entitlements[client_id] = (active, items)
+        meters: dict[uuid.UUID, SessionMeter | None] = {
+            session_id: None for session_id in session_ids
+        }
+        if self._meters is not None:
+            meters.update(await self._meters.get_many(session_ids))
+        guest_payments: dict[uuid.UUID, GuestSessionPayment | None] = {
+            payment_id: None for payment_id in payment_ids
+        }
+        session_guest_payments: dict[uuid.UUID, list[GuestSessionPayment]] = {
+            session.id: [] for session in guest_package_sessions
+        }
+        if self._guest_payments is not None:
+            if payment_ids:
+                guest_payments.update(await self._guest_payments.get_many(payment_ids))
+            if guest_package_sessions:
+                session_guest_payments.update(
+                    await self._guest_payments.list_for_sessions(
+                        {session.id for session in guest_package_sessions}
+                    )
+                )
+        source = _SnapshotSource(
+            self,
+            workstations=dict(workstations_by_id),
+            clients=clients,
+            entitlements=entitlements,
+            meters=meters,
+            guest_payments=guest_payments,
+            session_guest_payments=session_guest_payments,
+        )
+        snapshots: dict[uuid.UUID, SessionSnapshot] = {}
+        for session in sessions:
+            workstation = await source.workstation(session.workstation_id)
+            if workstation is None:
+                raise ApplicationError(ErrorCode.NOT_FOUND, "Workstation not found")
+            snapshots[session.workstation_id] = await self._build_snapshot(
+                session, workstation, server_time, source
+            )
+        return snapshots
+
+    async def _build_snapshot(
+        self,
+        session: Session,
+        workstation: Workstation,
+        now: datetime.datetime | None,
+        source: _SnapshotSource,
+    ) -> SessionSnapshot:
+        client = await source.client(session.client_id) if session.client_id else None
         active_entitlement = None
         entitlements: tuple[Entitlement, ...] = ()
         if session.client_id is not None and self._entitlements is not None:
-            active_entitlement = await self._entitlements.get_active_for_client(session.client_id)
-            entitlements = tuple(await self._entitlements.list_for_client(session.client_id))
+            active_entitlement, entitlements = await source.entitlements(session.client_id)
         tariff_names: dict[uuid.UUID, str] = {}
         if self._tariffs is not None:
             for tariff_id in {item.tariff_id for item in entitlements}:
-                tariff = await self._tariffs.get_tariff(tariff_id)
+                tariff = await source.tariff(tariff_id)
                 if tariff is not None:
                     tariff_names[tariff.id] = tariff.name
-        meter = await self._meters.get(session.id) if self._meters is not None else None
+        meter = await source.meter(session.id) if self._meters is not None else None
         server_time = now or self._clock.now()
         if server_time.tzinfo is None:
             raise ApplicationError(
@@ -551,7 +745,7 @@ class SessionService:
         active_tariff = None
         snapshot_tariff_id = session.tariff_id or (meter.tariff_id if meter is not None else None)
         if snapshot_tariff_id is not None and self._tariffs is not None:
-            tariff = await self._tariffs.get_tariff(snapshot_tariff_id)
+            tariff = await source.tariff(snapshot_tariff_id)
             if tariff is not None:
                 elapsed_minutes = self._elapsed_minutes(
                     session.started_at,
@@ -585,10 +779,10 @@ class SessionService:
             and session.status is SessionStatus.ACTIVE
             and self._guest_payments is not None
         ):
-            first = await self._guest_payments.get(session.guest_payment_id)
-            payments = (
-                [first] if first is not None else []
-            ) + await self._guest_payments.list_for_session(session.id)
+            first = await source.guest_payment(session.guest_payment_id)
+            payments = ([first] if first is not None else []) + await source.session_guest_payments(
+                session.id
+            )
             # V2 consumes at UTC minute boundaries, not by rounding a partial minute up.
             end = (
                 (session.ended_at or server_time)
@@ -603,7 +797,7 @@ class SessionService:
                 duration = payment.duration_minutes
                 name = payment.tariff_name
                 if duration is None and self._tariffs is not None:
-                    tariff = await self._tariffs.get_tariff(payment.tariff_id)
+                    tariff = await source.tariff(payment.tariff_id)
                     if tariff is not None:
                         duration, name = tariff.duration_minutes, tariff.name
                 total = (duration or 0) * payment.tariff_quantity
@@ -628,7 +822,7 @@ class SessionService:
             )
             total = max(1, int((session.expires_at - session.started_at).total_seconds() // 60))
             first = (
-                await self._guest_payments.get(session.guest_payment_id)
+                await source.guest_payment(session.guest_payment_id)
                 if self._guest_payments and session.guest_payment_id
                 else None
             )
@@ -645,11 +839,11 @@ class SessionService:
         balance_remaining_minutes = None
         if client is not None and self._tariffs is not None:
             per_minute_tariff = (
-                await self._tariffs.get_tariff(snapshot_tariff_id)
+                await source.tariff(snapshot_tariff_id)
                 if snapshot_tariff_id is not None
                 and active_tariff is not None
                 and active_tariff.billing_mode == "per_minute"
-                else await self._tariffs.find_per_minute_tariff(
+                else await source.per_minute_tariff(
                     effective_workstation_group_id(workstation.group_id),
                     server_time,
                 )
@@ -680,13 +874,11 @@ class SessionService:
                 notification_remaining_minutes = None
                 notification_source = ""
             if notification_remaining_minutes is not None:
-                time_notifications = tuple(
-                    await self._notifications.due_events(
-                        session.id,
-                        notification_remaining_minutes,
-                        notification_source,
-                        server_time,
-                    )
+                time_notifications = await source.due_events(
+                    session.id,
+                    notification_remaining_minutes,
+                    notification_source,
+                    server_time,
                 )
         return SessionSnapshot(
             schema_version=1,

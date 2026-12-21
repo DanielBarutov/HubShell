@@ -21,6 +21,7 @@ def test_redis_workstation_snapshot_preserves_v2_session_mode() -> None:
         name="V2 PC",
         map_position=MapPosition(1, 4),
         session_mode=WorkstationSessionMode.LOCAL_LEDGER,
+        maintenance_lift_enabled=True,
     )
 
     restored = RedisWorkstationSnapshotCache._from_payload(
@@ -29,7 +30,8 @@ def test_redis_workstation_snapshot_preserves_v2_session_mode() -> None:
 
     assert restored.session_mode is WorkstationSessionMode.LOCAL_LEDGER
     assert restored.map_position == MapPosition(1, 4)
-    assert RedisWorkstationSnapshotCache._key.endswith(":v5")
+    assert restored.maintenance_lift_enabled is True
+    assert RedisWorkstationSnapshotCache._key.endswith(":v7")
 
 
 async def test_redis_workstation_snapshot_misses_when_session_mode_is_missing() -> None:
@@ -45,7 +47,7 @@ async def test_redis_workstation_snapshot_misses_when_session_mode_is_missing() 
 
     class RedisClient:
         async def get(self, key: str) -> str:
-            assert key.endswith(":v4")
+            assert key.endswith(":v7")
             return json.dumps([payload])
 
     cache = RedisWorkstationSnapshotCache(lambda: RedisClient())

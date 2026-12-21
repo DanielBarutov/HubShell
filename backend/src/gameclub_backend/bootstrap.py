@@ -452,7 +452,7 @@ def build_application_services(
         offline_after_seconds=settings.workstation_offline_after_seconds,
         groups=workstation_group_repository,
         cache=workstation_cache,
-        cache_ttl_seconds=20,
+        cache_ttl_seconds=4,
         relay=DiyHttpRelayControl(),
         has_active_session=has_active_session,
     )

@@ -5,7 +5,7 @@ import datetime
 import uuid
 from collections.abc import Mapping
 
-from sqlalchemy import JSON, DateTime, String, select
+from sqlalchemy import JSON, DateTime, String, select, update
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from sqlalchemy.orm.attributes import flag_modified
@@ -209,7 +209,6 @@ class PostgresWorkstationRepository:
 
     async def record_heartbeat(
         self,
-        workstation_id: uuid.UUID,
         device_id: str,
         now: datetime.datetime,
         client_version: str | None,
@@ -218,30 +217,46 @@ class PostgresWorkstationRepository:
         installation_id: str | None = None,
         windows_restrictions_report: WindowsRestrictionsReport | None = None,
     ) -> Workstation | None:
+        values: dict[str, object] = {
+            "status": WorkstationStatus.ONLINE.value,
+            "last_seen_at": now,
+            "capabilities": list(capabilities),
+        }
+        if client_version:
+            values["client_version"] = client_version
+        if windows_restrictions_report is not None:
+            values["windows_restrictions_report"] = dataclasses.asdict(windows_restrictions_report)
+        conditions = [
+            WorkstationModel.device_id == device_id,
+            WorkstationModel.archived_at.is_(None),
+            WorkstationModel.equipment_type != EquipmentType.XBOX.value,
+            WorkstationModel.status != WorkstationStatus.DISABLED.value,
+        ]
+        if installation_id is not None:
+            conditions.append(WorkstationModel.installation_id == installation_id)
         async with open_session(self._engine_provider) as session, begin_session(session):
-            model = await session.get(
-                WorkstationModel, workstation_id, with_for_update=True, populate_existing=True
+            updated_model = await session.scalar(
+                update(WorkstationModel)
+                .where(*conditions)
+                .values(**values)
+                .returning(WorkstationModel)
             )
-            if model is None or model.device_id != device_id:
+            if updated_model is not None:
+                return updated_model.to_domain()
+            current = await session.scalar(
+                select(WorkstationModel).where(WorkstationModel.device_id == device_id)
+            )
+            if current is None:
                 return None
-            if model.archived_at is not None or (
-                installation_id is not None and model.installation_id != installation_id
+            if current.equipment_type == EquipmentType.XBOX.value:
+                return current.to_domain()
+            if current.archived_at is not None or (
+                installation_id is not None and current.installation_id != installation_id
             ):
                 return None
-            current = model.to_domain()
-            if current.status is WorkstationStatus.DISABLED:
-                return current
-            updated = current.heartbeat(now, client_version, capabilities)
-            model.status = updated.status.value
-            model.last_seen_at = updated.last_seen_at
-            model.client_version = updated.client_version
-            model.capabilities = list(updated.capabilities)
-            if windows_restrictions_report is not None:
-                model.windows_restrictions_report = dataclasses.asdict(windows_restrictions_report)
-                updated = dataclasses.replace(
-                    updated, windows_restrictions_report=windows_restrictions_report
-                )
-            return updated
+            if current.status == WorkstationStatus.DISABLED.value:
+                return current.to_domain()
+            return None
 
     async def save_map_positions(self, positions: Mapping[uuid.UUID, MapPosition]) -> None:
         async with open_session(self._engine_provider) as session:
