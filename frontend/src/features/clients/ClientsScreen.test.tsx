@@ -177,6 +177,31 @@ describe("Группа клиента в карточке", () => {
     ).toBeVisible();
   });
 
+  it("показывает ошибку статистики клиента вместо нулевых часов игр", async () => {
+    const api = clientApi();
+    api.getClientAnalytics = vi.fn().mockRejectedValue(new Error("Нет связи"));
+    render(
+      <ClientPanel
+        client={client}
+        clientGroups={groups}
+        api={api}
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+        onDeposit={vi.fn()}
+        onBonusDeposit={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Не удалось загрузить данные клиента",
+    );
+    expect(screen.queryByText("Игры за период")).not.toBeInTheDocument();
+    expect(screen.queryByText("0 с")).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("Подтверждённых запусков игр за период нет"),
+    ).not.toBeInTheDocument();
+  });
+
   it("перечитывает бонусный кошелёк после успешного ответа лояльности", async () => {
     const api = clientApi();
     const wallet = vi.fn()
