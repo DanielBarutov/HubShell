@@ -4,10 +4,15 @@ import { Provider } from "react-redux";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppShell } from "../../app/AppShell";
 import { api } from "../../app/api";
-import type { BackendWorkstation, Reservation } from "../../api";
+import type {
+  BackendTariff,
+  BackendWorkstation,
+  BackendWorkstationGroup,
+  Reservation,
+} from "../../api";
 import authReducer from "../auth/authSlice";
 import uiReducer, { setSection } from "./uiSlice";
-import workspaceReducer, { refreshMapWorkspace, refreshWorkspace } from "./workspaceSlice";
+import workspaceReducer, { clearWorkspace, refreshMapWorkspace, refreshWorkspace } from "./workspaceSlice";
 
 vi.mock("../../app/config", () => ({ LIVE_MODE: true }));
 
@@ -170,10 +175,12 @@ function reservation(id: string): Reservation {
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((res) => {
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
     resolve = res;
+    reject = rej;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
 describe("Polling workspace in AppShell", () => {
@@ -270,6 +277,55 @@ describe("Polling workspace in AppShell", () => {
     expect(api.listReservations).toHaveBeenCalledTimes(1);
     expect(api.listClients).not.toHaveBeenCalled();
   });
+
+  it("does not duplicate polling timers after repeated hide and show", async () => {
+    // Проверяет, что многократные скрытия и возвраты вкладки не размножают таймеры
+    // и после возврата опрос идёт по одному циклу за тик.
+    usePollingTimers();
+    await renderShell();
+    for (let i = 0; i < 3; i += 1) {
+      setVisibility(true);
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      setVisibility(false);
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await flush();
+    }
+    vi.clearAllMocks();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(api.listWorkstations).toHaveBeenCalledTimes(1);
+    expect(api.listReservations).toHaveBeenCalledTimes(1);
+    expect(api.listClients).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(25_000);
+    });
+    expect(api.listClients).toHaveBeenCalledTimes(1);
+  });
+
+  it("performs at most ten scheduled full refreshes in five minutes", async () => {
+    // Проверяет, что за пять минут на видимой вкладке выполняется не более
+    // десяти плановых полных обновлений, а пятисекундные тики обновляют только карту.
+    usePollingTimers();
+    await renderShell();
+    vi.clearAllMocks();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+    });
+
+    for (const method of referenceMethods) {
+      expect(api[method]).toHaveBeenCalledTimes(10);
+    }
+    expect(api.listWorkstations).toHaveBeenCalledTimes(70);
+    expect(api.listReservations).toHaveBeenCalledTimes(70);
+  });
 });
 
 describe("Workspace refresh race safety", () => {
@@ -335,5 +391,359 @@ describe("Workspace refresh race safety", () => {
     expect(store.getState().workspace.reservations.map((item) => item.id)).toEqual([
       "res-map-newer",
     ]);
+  });
+
+  it("applies an earlier map response while a later full refresh is in flight", async () => {
+    // Проверяет, что ответ карты не теряется, пока полный запрос ждёт медленные
+    // справочники, а затем более новый полный ответ обновляет карту и справочники.
+    const mapPcs = deferred<BackendWorkstation[]>();
+    const mapReservations = deferred<Reservation[]>();
+    const fullPcs = deferred<BackendWorkstation[]>();
+    const fullReservations = deferred<Reservation[]>();
+    const fullTariff: BackendTariff = {
+      id: "tariff-full",
+      name: "Full tariff",
+      group_id: null,
+      duration_minutes: 60,
+      price_cents: 10000,
+      valid_from: "2026-01-01T00:00:00Z",
+      valid_to: null,
+      active: true,
+      tariff_key: "tariff-full",
+      version: 1,
+      lifecycle: "published",
+      billing_mode: "block",
+      price_per_minute_cents: 0,
+      free_minutes: 0,
+    };
+    vi.mocked(api.listWorkstations)
+      .mockImplementationOnce(() => mapPcs.promise)
+      .mockImplementationOnce(() => fullPcs.promise);
+    vi.mocked(api.listReservations)
+      .mockImplementationOnce(() => mapReservations.promise)
+      .mockImplementationOnce(() => fullReservations.promise);
+    vi.mocked(api.listTariffs).mockResolvedValueOnce([fullTariff]);
+    const store = createStore();
+
+    const map = store.dispatch(refreshMapWorkspace());
+    const full = store.dispatch(refreshWorkspace());
+    mapPcs.resolve([backendWorkstation("map-fresh", "Fresh map")]);
+    mapReservations.resolve([reservation("res-map-fresh")]);
+    await map;
+
+    expect(store.getState().workspace.loading).toBe(true);
+    expect(store.getState().workspace.workstations.map((pc) => pc.id)).toEqual([
+      "map-fresh",
+    ]);
+    expect(store.getState().workspace.reservations.map((item) => item.id)).toEqual([
+      "res-map-fresh",
+    ]);
+
+    fullPcs.resolve([backendWorkstation("full-newer", "Newer full")]);
+    fullReservations.resolve([reservation("res-full-newer")]);
+    await full;
+
+    expect(store.getState().workspace.loading).toBe(false);
+    expect(store.getState().workspace.workstations.map((pc) => pc.id)).toEqual([
+      "full-newer",
+    ]);
+    expect(store.getState().workspace.reservations.map((item) => item.id)).toEqual([
+      "res-full-newer",
+    ]);
+    expect(store.getState().workspace.tariffs.map((tariff) => tariff.id)).toEqual([
+      "tariff-full",
+    ]);
+  });
+
+  it("ignores an older map response after a newer full refresh was applied", async () => {
+    // Проверяет, что запоздавший ответ карты не перезаписывает карту
+    // из уже применённого более нового полного ответа.
+    const mapPcs = deferred<BackendWorkstation[]>();
+    const mapReservations = deferred<Reservation[]>();
+    const fullPcs = deferred<BackendWorkstation[]>();
+    const fullReservations = deferred<Reservation[]>();
+    vi.mocked(api.listWorkstations)
+      .mockImplementationOnce(() => mapPcs.promise)
+      .mockImplementationOnce(() => fullPcs.promise);
+    vi.mocked(api.listReservations)
+      .mockImplementationOnce(() => mapReservations.promise)
+      .mockImplementationOnce(() => fullReservations.promise);
+    const store = createStore();
+
+    const map = store.dispatch(refreshMapWorkspace());
+    const full = store.dispatch(refreshWorkspace());
+    fullPcs.resolve([backendWorkstation("full-newer", "Newer full")]);
+    fullReservations.resolve([reservation("res-full-newer")]);
+    await full;
+    mapPcs.resolve([backendWorkstation("map-older", "Older map")]);
+    mapReservations.resolve([reservation("res-map-older")]);
+    await map;
+
+    expect(store.getState().workspace.workstations.map((pc) => pc.id)).toEqual([
+      "full-newer",
+    ]);
+    expect(store.getState().workspace.reservations.map((item) => item.id)).toEqual([
+      "res-full-newer",
+    ]);
+  });
+
+  it("applies an earlier full refresh map data while a later full refresh is pending", async () => {
+    // Проверяет, что ответ раннего полного обновления обновляет карту и брони,
+    // пока более поздний полный запрос ещё в полёте, но не трогает справочники,
+    // loading и error; отказ позднего запроса не стирает применённую карту.
+    const initialGroup: BackendWorkstationGroup = {
+      id: "initial-group",
+      name: "Initial group",
+      theme: "standard",
+      per_minute_price_cents: 1000,
+      updated_at: null,
+    };
+    const r1Group: BackendWorkstationGroup = {
+      ...initialGroup,
+      id: "r1-group",
+      name: "R1 group",
+    };
+    const initialTariff: BackendTariff = {
+      id: "initial-tariff",
+      name: "Initial tariff",
+      group_id: null,
+      duration_minutes: 60,
+      price_cents: 10000,
+      valid_from: "2026-01-01T00:00:00Z",
+      valid_to: null,
+      active: true,
+      tariff_key: "initial-tariff",
+      version: 1,
+      lifecycle: "published",
+      billing_mode: "block",
+      price_per_minute_cents: 0,
+      free_minutes: 0,
+    };
+    const store = createStore();
+    vi.mocked(api.listWorkstationGroups).mockResolvedValue([initialGroup]);
+    vi.mocked(api.listTariffs).mockResolvedValue([initialTariff]);
+    await store.dispatch(refreshWorkspace()).unwrap();
+
+    const r1Pcs = deferred<BackendWorkstation[]>();
+    const r1Reservations = deferred<Reservation[]>();
+    const r2Pcs = deferred<BackendWorkstation[]>();
+    const r2Reservations = deferred<Reservation[]>();
+    vi.mocked(api.listWorkstations)
+      .mockImplementationOnce(() => r1Pcs.promise)
+      .mockImplementationOnce(() => r2Pcs.promise);
+    vi.mocked(api.listReservations)
+      .mockImplementationOnce(() => r1Reservations.promise)
+      .mockImplementationOnce(() => r2Reservations.promise);
+    vi.mocked(api.listWorkstationGroups).mockResolvedValue([r1Group]);
+    vi.mocked(api.listTariffs).mockResolvedValue([{ ...initialTariff, id: "r1-tariff" }]);
+
+    const r1 = store.dispatch(refreshWorkspace());
+    const r2 = store.dispatch(refreshWorkspace());
+    r1Pcs.resolve([backendWorkstation("r1-pc", "R1 PC")]);
+    r1Reservations.resolve([reservation("r1-res")]);
+    await r1;
+
+    expect(store.getState().workspace.workstations.map((pc) => pc.id)).toEqual([
+      "r1-pc",
+    ]);
+    expect(store.getState().workspace.reservations.map((item) => item.id)).toEqual([
+      "r1-res",
+    ]);
+    expect(store.getState().workspace.groups.map((group) => group.id)).toEqual([
+      "initial-group",
+    ]);
+    expect(store.getState().workspace.tariffs.map((tariff) => tariff.id)).toEqual([
+      "initial-tariff",
+    ]);
+    expect(store.getState().workspace.loading).toBe(true);
+
+    r2Pcs.reject(new Error("late full refresh failed"));
+    await r2;
+
+    expect(store.getState().workspace.loading).toBe(false);
+    expect(store.getState().workspace.error).toBe("Не удалось обновить рабочие данные");
+    expect(store.getState().workspace.workstations.map((pc) => pc.id)).toEqual([
+      "r1-pc",
+    ]);
+    expect(store.getState().workspace.reservations.map((item) => item.id)).toEqual([
+      "r1-res",
+    ]);
+    expect(store.getState().workspace.groups.map((group) => group.id)).toEqual([
+      "initial-group",
+    ]);
+    expect(store.getState().workspace.tariffs.map((tariff) => tariff.id)).toEqual([
+      "initial-tariff",
+    ]);
+  });
+
+  it("ignores an in-flight full response after clearWorkspace and applies later revisions", async () => {
+    // Проверяет, что ответ полного обновления, начатый до clearWorkspace, не возвращает
+    // в очищенное состояние карту, брони и справочники, а следующий запрос после сброса ревизий применяется.
+    const staleGroup: BackendWorkstationGroup = {
+      id: "stale-group",
+      name: "Stale group",
+      theme: "standard",
+      per_minute_price_cents: 1000,
+      updated_at: null,
+    };
+    const staleTariff: BackendTariff = {
+      id: "stale-tariff",
+      name: "Stale tariff",
+      group_id: null,
+      duration_minutes: 60,
+      price_cents: 10000,
+      valid_from: "2026-01-01T00:00:00Z",
+      valid_to: null,
+      active: true,
+      tariff_key: "stale-tariff",
+      version: 1,
+      lifecycle: "published",
+      billing_mode: "block",
+      price_per_minute_cents: 0,
+      free_minutes: 0,
+    };
+    vi.mocked(api.listWorkstations).mockResolvedValueOnce([
+      backendWorkstation("map-initial", "Initial map"),
+    ]);
+    vi.mocked(api.listReservations).mockResolvedValueOnce([
+      reservation("res-initial"),
+    ]);
+    const store = createStore();
+    await store.dispatch(refreshMapWorkspace());
+    expect(store.getState().workspace.mapAppliedRevision).toBeGreaterThan(0);
+
+    const stalePcs = deferred<BackendWorkstation[]>();
+    const staleReservations = deferred<Reservation[]>();
+    vi.mocked(api.listWorkstations).mockImplementationOnce(() => stalePcs.promise);
+    vi.mocked(api.listReservations).mockImplementationOnce(
+      () => staleReservations.promise,
+    );
+    vi.mocked(api.listWorkstationGroups).mockResolvedValueOnce([staleGroup]);
+    vi.mocked(api.listTariffs).mockResolvedValueOnce([staleTariff]);
+    const staleFull = store.dispatch(refreshWorkspace());
+    store.dispatch(clearWorkspace());
+    stalePcs.resolve([backendWorkstation("map-stale", "Stale map")]);
+    staleReservations.resolve([reservation("res-stale")]);
+    await staleFull;
+
+    expect(store.getState().workspace.workstations).toEqual([]);
+    expect(store.getState().workspace.reservations).toEqual([]);
+    expect(store.getState().workspace.groups).toEqual([]);
+    expect(store.getState().workspace.tariffs).toEqual([]);
+    expect(store.getState().workspace.lastUpdatedAt).toBeNull();
+
+    vi.mocked(api.listWorkstations).mockResolvedValueOnce([
+      backendWorkstation("map-after-clear", "After clear"),
+    ]);
+    vi.mocked(api.listReservations).mockResolvedValueOnce([
+      reservation("res-after-clear"),
+    ]);
+    await store.dispatch(refreshMapWorkspace());
+
+    expect(store.getState().workspace.workstations.map((pc) => pc.id)).toEqual([
+      "map-after-clear",
+    ]);
+    expect(store.getState().workspace.reservations.map((item) => item.id)).toEqual([
+      "res-after-clear",
+    ]);
+  });
+
+  it("applies the newer full refresh when two successful full refreshes finish in order", async () => {
+    // Проверяет, что при двух последовательных полных обновлениях ранний ответ
+    // применяет только карту и брони, а поздний обновляет карту, справочники,
+    // loading, error и lastUpdatedAt.
+    const r1Group: BackendWorkstationGroup = {
+      id: "r1-group",
+      name: "R1 group",
+      theme: "standard",
+      per_minute_price_cents: 1000,
+      updated_at: null,
+    };
+    const r2Group: BackendWorkstationGroup = {
+      ...r1Group,
+      id: "r2-group",
+      name: "R2 group",
+    };
+    const r1Tariff: BackendTariff = {
+      id: "r1-tariff",
+      name: "R1 tariff",
+      group_id: null,
+      duration_minutes: 60,
+      price_cents: 10000,
+      valid_from: "2026-01-01T00:00:00Z",
+      valid_to: null,
+      active: true,
+      tariff_key: "r1-tariff",
+      version: 1,
+      lifecycle: "published",
+      billing_mode: "block",
+      price_per_minute_cents: 0,
+      free_minutes: 0,
+    };
+    const r2Tariff: BackendTariff = {
+      ...r1Tariff,
+      id: "r2-tariff",
+      name: "R2 tariff",
+      tariff_key: "r2-tariff",
+    };
+    const r1Pcs = deferred<BackendWorkstation[]>();
+    const r1Reservations = deferred<Reservation[]>();
+    const r2Pcs = deferred<BackendWorkstation[]>();
+    const r2Reservations = deferred<Reservation[]>();
+    vi.mocked(api.listWorkstations)
+      .mockRejectedValueOnce(new Error("initial map failure"))
+      .mockImplementationOnce(() => r1Pcs.promise)
+      .mockImplementationOnce(() => r2Pcs.promise);
+    vi.mocked(api.listReservations)
+      .mockResolvedValueOnce([])
+      .mockImplementationOnce(() => r1Reservations.promise)
+      .mockImplementationOnce(() => r2Reservations.promise);
+    vi.mocked(api.listWorkstationGroups)
+      .mockResolvedValueOnce([r1Group])
+      .mockResolvedValueOnce([r2Group]);
+    vi.mocked(api.listTariffs)
+      .mockResolvedValueOnce([r1Tariff])
+      .mockResolvedValueOnce([r2Tariff]);
+    const store = createStore();
+    await store.dispatch(refreshMapWorkspace());
+    expect(store.getState().workspace.error).not.toBeNull();
+
+    const r1 = store.dispatch(refreshWorkspace());
+    const r2 = store.dispatch(refreshWorkspace());
+    r1Pcs.resolve([backendWorkstation("r1-pc", "R1 PC")]);
+    r1Reservations.resolve([reservation("r1-res")]);
+    await r1;
+
+    expect(store.getState().workspace.workstations.map((pc) => pc.id)).toEqual([
+      "r1-pc",
+    ]);
+    expect(store.getState().workspace.reservations.map((item) => item.id)).toEqual([
+      "r1-res",
+    ]);
+    expect(store.getState().workspace.groups).toEqual([]);
+    expect(store.getState().workspace.tariffs).toEqual([]);
+    expect(store.getState().workspace.loading).toBe(true);
+    expect(store.getState().workspace.error).not.toBeNull();
+    expect(store.getState().workspace.lastUpdatedAt).toBeNull();
+
+    r2Pcs.resolve([backendWorkstation("r2-pc", "R2 PC")]);
+    r2Reservations.resolve([reservation("r2-res")]);
+    await r2;
+
+    expect(store.getState().workspace.workstations.map((pc) => pc.id)).toEqual([
+      "r2-pc",
+    ]);
+    expect(store.getState().workspace.reservations.map((item) => item.id)).toEqual([
+      "r2-res",
+    ]);
+    expect(store.getState().workspace.groups.map((group) => group.id)).toEqual([
+      "r2-group",
+    ]);
+    expect(store.getState().workspace.tariffs.map((tariff) => tariff.id)).toEqual([
+      "r2-tariff",
+    ]);
+    expect(store.getState().workspace.loading).toBe(false);
+    expect(store.getState().workspace.error).toBeNull();
+    expect(store.getState().workspace.lastUpdatedAt).not.toBeNull();
   });
 });

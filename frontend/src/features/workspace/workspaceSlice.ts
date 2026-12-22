@@ -52,10 +52,13 @@ export type WorkspaceState = {
   lastUpdatedAt: string | null;
   refreshRequestId: string | null;
   mapRefreshRequestId: string | null;
+  mapRequestSequence: number;
+  mapRequestRevisions: Record<string, number>;
+  mapAppliedRevision: number;
   bookingRequestId: string | null;
 };
 
-type WorkspaceSnapshot = Omit<WorkspaceState, "loading" | "error" | "lastUpdatedAt" | "refreshRequestId" | "mapRefreshRequestId" | "bookingRequestId" | "bookingReservations" | "bookingLoading" | "bookingError">;
+type WorkspaceSnapshot = Omit<WorkspaceState, "loading" | "error" | "lastUpdatedAt" | "refreshRequestId" | "mapRefreshRequestId" | "mapRequestSequence" | "mapRequestRevisions" | "mapAppliedRevision" | "bookingRequestId" | "bookingReservations" | "bookingLoading" | "bookingError">;
 type MapSnapshot = Pick<WorkspaceSnapshot, "workstations" | "reservations">;
 
 const initialState: WorkspaceState = {
@@ -85,6 +88,9 @@ const initialState: WorkspaceState = {
   lastUpdatedAt: null,
   refreshRequestId: null,
   mapRefreshRequestId: null,
+  mapRequestSequence: 0,
+  mapRequestRevisions: {},
+  mapAppliedRevision: 0,
   bookingRequestId: null,
 };
 
@@ -258,6 +264,9 @@ const workspaceSlice = createSlice({
       state.lastUpdatedAt = null;
       state.refreshRequestId = null;
       state.mapRefreshRequestId = null;
+      state.mapRequestSequence = 0;
+      state.mapRequestRevisions = {};
+      state.mapAppliedRevision = 0;
       state.bookingRequestId = null;
     },
     applyWorkstationPositions(state, action: { payload: WorkstationMapChange[] }) {
@@ -276,16 +285,20 @@ const workspaceSlice = createSlice({
       .addCase(refreshWorkspace.pending, (state, action) => {
         state.refreshRequestId = action.meta.requestId;
         state.mapRefreshRequestId = action.meta.requestId;
+        state.mapRequestSequence += 1;
+        state.mapRequestRevisions[action.meta.requestId] = state.mapRequestSequence;
         state.loading = true;
       })
       .addCase(refreshWorkspace.fulfilled, (state, action) => {
+        const revision = state.mapRequestRevisions[action.meta.requestId];
+        delete state.mapRequestRevisions[action.meta.requestId];
+        if (action.payload && revision !== undefined && revision > state.mapAppliedRevision) {
+          state.workstations = action.payload.workstations;
+          state.reservations = action.payload.reservations;
+          state.mapAppliedRevision = revision;
+        }
         if (state.refreshRequestId !== action.meta.requestId) return;
-        const ownsMap = state.mapRefreshRequestId === action.meta.requestId;
         if (action.payload) {
-          if (ownsMap) {
-            state.workstations = action.payload.workstations;
-            state.reservations = action.payload.reservations;
-          }
           state.groups = action.payload.groups;
           state.clients = action.payload.clients;
           state.auditEvents = action.payload.auditEvents;
@@ -308,6 +321,7 @@ const workspaceSlice = createSlice({
         state.error = null;
       })
       .addCase(refreshWorkspace.rejected, (state, action) => {
+        delete state.mapRequestRevisions[action.meta.requestId];
         if (state.refreshRequestId !== action.meta.requestId) return;
         state.loading = false;
         state.revenueCents = null;
@@ -316,16 +330,24 @@ const workspaceSlice = createSlice({
       })
       .addCase(refreshMapWorkspace.pending, (state, action) => {
         state.mapRefreshRequestId = action.meta.requestId;
+        state.mapRequestSequence += 1;
+        state.mapRequestRevisions[action.meta.requestId] = state.mapRequestSequence;
       })
       .addCase(refreshMapWorkspace.fulfilled, (state, action) => {
-        if (state.mapRefreshRequestId !== action.meta.requestId) return;
+        const revision = state.mapRequestRevisions[action.meta.requestId];
+        delete state.mapRequestRevisions[action.meta.requestId];
+        // Более ранний ответ применяет карту, пока более поздний запрос ещё в полёте;
+        // после применения более нового ответа запоздавшие ответы игнорируются.
+        if (revision === undefined || revision <= state.mapAppliedRevision) return;
         if (action.payload) {
           state.workstations = action.payload.workstations;
           state.reservations = action.payload.reservations;
+          state.mapAppliedRevision = revision;
         }
-        state.error = null;
+        if (state.mapRefreshRequestId === action.meta.requestId) state.error = null;
       })
       .addCase(refreshMapWorkspace.rejected, (state, action) => {
+        delete state.mapRequestRevisions[action.meta.requestId];
         if (state.mapRefreshRequestId !== action.meta.requestId) return;
         state.error = action.payload ?? "Не удалось обновить рабочие данные";
       })
