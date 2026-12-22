@@ -285,14 +285,17 @@ JSONB `server_default`, health, read-only транзакция, выборки/�
 Проверено: `docker compose config --quiet` для обоих файлов, рендер
 `docker compose config --format json`, паритет local/deploy, переопределения
 портов, `python3 scripts/check-compose.py` (включая мутационную проверку
-healthcheck на временной копии), `git diff --check`.
+healthcheck на временной копии), `git diff --check`. Живой запуск проверен на
+сервере после синхронизации git stack `hubshell` до `main` (`3cac854`) и полного
+deploy: `hubshell-kafka-ui-1` healthy, порт `192.168.0.21:3301->8080`, health
+`UP`, кластер `ONLINE`/`readOnly=true`, видны топики `v2.*` и группы
+`client_session_facts` и `confirmed_analytics` (`STABLE`, lag 0), read-only API
+возвращает `405` (`This cluster is in read-only mode.`) на создание/публикацию и
+удаление.
 
-Не проверено: живой запуск `kafka`/`kafka-v2-topics`/`kafka-ui` — Docker daemon
-недоступен (`permission denied` на `/var/run/docker.sock`), поэтому не
-подтверждены реальный healthcheck/wget в образе, наличие топиков `v2.*`, двух
-групп и лага, а также отказ create/delete/publish в read-only. При добавлении
-сервиса на сервер нужен полный Dockhand-стек: app-only CD обновляет только
-application services.
+Примечание: app-only CD обновляет только сервисы образов релиза и не создаёт
+новый `kafka-ui`; при добавлении сервиса требуется полный deploy стека в
+Dockhand.
 
 ## CP-038 — 2026-12-21: без `*_created` и панели FastStream/Kafka (TASK-76)
 
