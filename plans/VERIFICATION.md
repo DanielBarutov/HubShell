@@ -1,5 +1,129 @@
 # Verification matrix
 
+### 2026-12-22 — проверка polling карты и гонки обновлений (TASK-86)
+
+Frontend: развёрнутая сборка `3cac854` содержит исправление TASK-69
+(`7a2ad0a`: `setInterval(...,5e3)` для карты, `setInterval(...,3e4)` для полного
+обновления, `visibilitychange`); причиной 60 запросов/5 мин на справочники
+оказалась старая открытая вкладка `192.168.0.47` со старым бандлом
+(`index-BPkBWqLV.js` с 20.12 19:57; после выкладки 21.12 09:15 от IP нет
+запросов `/` и новых ассетов по Loki). В `workspaceSlice.ts` введены ревизии
+map-запросов: ранний map/full ответ применяет `workstations`/`reservations`,
+если более новый снимок ещё не применён; ранний full при перекрытии двух полных
+refresh обновляет карту/брони, но не справочники/`loading`/`error`/
+`lastUpdatedAt`; rejected позднего запроса не стирает применённую карту;
+`clearWorkspace` сбрасывает ревизии и идентификаторы. В
+`workspacePolling.test.tsx` добавлены регрессии: повторные hide/show не
+размножают таймеры, ≤10 плановых полных обновлений за 5 минут, map/full,
+full/map, full/full, rejected и `clearWorkspace`.
+
+Проверки: `npm --prefix ./frontend test -- src/features/workspace/workspacePolling.test.tsx src/features/workspace/workspaceSlice.test.ts` — 2 файла, 16 tests passed; `npm --prefix ./frontend run typecheck` — passed; `npm --prefix ./frontend run build` — passed; `git diff --check` — чисто. `Tester` подтвердил покрытие приёмки; `Bughunter` — `APPROVED` после трёх раундов (гонка map/full, гонка full/full, усиление тестов). Не проверены: замер Prometheus/Network после выкладки новой сборки и жёсткой перезагрузки вкладки на `192.168.0.47`; `graphify update .` не выполнен — бинарник недоступен в PATH.
+
+### 2026-12-22 — нагрузка polling пересадки и гостевого доступа (TASK-87)
+
+Backend: добавлен `DeviceWorkstation` и `WorkstationService.get_device_workstation`
+без загрузки группы/темы; `V2TransferPreparationService` и
+`V2GuestAccessService.redeem/stop` переведены на узкое чтение. Пустые
+`GetPendingTransfer`/`RedeemGuestAccess` больше не читают `workstation_groups`
+(остаются необходимые `workstations` и reservations/grants), проверка устройства,
+архива и прав сохранена; частоты опросов и Heartbeat не менялись, клиент не
+менялся. Tester добавил проверки суммарных чтений места (in-memory и PostgreSQL),
+архивного устройства в гостевом `redeem`, необходимых чтений гранта и повторного
+`stop`. `uv run --directory ./backend pytest tests/test_v2_guest_access.py
+tests/test_v2_transfer_targets.py tests/test_session_admission_postgres.py -q` без
+DSN — 6 passed, 26 skipped; с реальным PostgreSQL 16 (временная БД
+`gameclub_task87`, `alembic upgrade head`) — 32 passed. Ruff check . и
+`git diff --check` чистые; изменённые тесты отформатированы (`ruff format --check`
+по ним чист), полный `ruff format --check .` указывает 5 предсуществующих файлов
+(включая несвязанный с TASK-87 хунк `ports.py`). `Bughunter` — `APPROVED`
+(повторный независимый обзор после доработок Tester). Не проверены: 15-минутный
+замер SQL/p95 после деплоя (до — из замера TASK-87 за 3 минуты), native Windows
+(объёмом не требуется). `graphify update` не выполнялся: бинарник недоступен в
+PATH.
+
+### 2026-12-22 — правила акций и источники прогресса (TASK-85)
+
+Согласованы и внесены в `plans/52-loyalty-tasks/PLAN.md` и
+`backend/PRODUCT-CONTRACT.md`: срок `[starts_at, ends_at)` UTC с обрезкой
+пересекающих сессий/интервалов; локальные даты `Europe/Moscow` для
+визитов/серий; повторяемые серии по непрерывным сериям; источники и
+доступность по плану 49 (`game_time` только по интервалам `COMPLETED`-сессий,
+списания во время активной сессии ждут её завершения, долг — по `paid_cents`
+ретроспективно, возвраты описаны для будущего механизма); поздние события и
+выдача при `active=true`; изменение/остановка с сохранением истории и
+монотонных номеров; совместимость акций; суммарный лимит 100 новых наград за
+оценку; права (`settings.manage`/`clients.manage`) и бессрочное хранение без
+автоочистки. Атомарная выдача (`issue_reward_if_active`, проверка активности
+под блокировкой акции, бонусная операция и строка награды со снимком названия
+в одной транзакции; в памяти — под `_mutation_lock`).
+
+Backend: `uv run --directory ./backend pytest tests/test_loyalty.py
+tests/test_loyalty_acceptance.py tests/test_loyalty_portal_tasks.py
+tests/test_loyalty_task85.py -q` — 76 passed, 1 skipped (PostgreSQL без
+`GAMECLUB_TEST_POSTGRES_DSN`); `test_loyalty_task85.py` — 22 passed; Ruff
+check/format по изменённым файлам — чисто; `git diff --check` чисто;
+`graphify update .` выполнен.
+
+Bughunter: `CHANGES_REQUIRED` (3 находки: начисление после остановки акции
+из-за гонки снимка, подмена названия при восстановлении после сбоя, визит при
+нулевой завершённой сессии на нижней границе срока) → исправления
+`issue_reward_if_active`/атомарной записи награды/выборки сессий и регрессии
+Tester → все 3 подтверждены Tester (22 теста); свежий прогон Bughunter после
+исправлений не запрашивался пользователем. Не проверены: PostgreSQL-адаптеры
+и транзакционный rollback без `GAMECLUB_TEST_POSTGRES_DSN`/живой БД; механизм
+возвратов продаж отсутствует (правило зафиксировано на будущее).
+
+### 2026-12-22 — прогресс и выдача наград лояльности (TASK-82)
+
+Backend: `uv run --directory ./backend pytest tests/test_loyalty.py
+tests/test_loyalty_acceptance.py tests/test_v2_portal_tasks.py
+tests/test_loyalty_portal_tasks.py -q` — 54 passed, 1 skipped (PostgreSQL-тест
+без `GAMECLUB_TEST_POSTGRES_DSN`); `ruff check .` — чисто (форматирование —
+только 5 чужих предсуществующих файлов); `alembic heads` — одна голова
+`20261223_0101`; `git diff --check` чисто; `graphify update .` выполнен.
+
+Покрыто тестами: границы CS2 19:59:59/20:00:00/45:00; `total_time` без
+суммирования параллельных игр при `games` по каждой игре; UTC-визиты и серия с
+пропуском дня; `spend` после скидок без бонусной части/пополнений/двойного
+учёта пакета и с погашением долга; уникальность награды на
+`(client_id, promotion_id, achievement_number)`, журнал с ключом/причиной,
+восстановление после сбоя, гонка чтений, проброс чужих конфликтов (включая
+`Different storage limit constraint`), типизированное переполнение кошелька,
+неизменность кешбэка; общий лимит 100 новых наград за чтение по всем акциям с
+добором на следующих чтениях; заполнение `ClientPortalSnapshot.tasks`
+(active+current, порядок, шаблоны, остаток/кап, выданные суммы, актуальные
+профиль/кошелёк первого снимка) и пустые задачи в `v2_offline_snapshot_for_device`.
+
+Bughunter: `CHANGES_REQUIRED` (3 находки: старый баланс/кошелёк в первом снимке
+портала, подавление конфликта по подстроке `storage limit`, неограниченное число
+выдач за чтение) → исправления и регрессии Tester → повторный `CHANGES_REQUIRED`
+(лимит на акцию вместо общего лимита чтения) → исправление и регрессии Tester →
+`APPROVED`. Не проверены: PostgreSQL-адаптер и применение миграции `20261223_0101`
+на реальной БД, живой портал/браузер, нативная Windows-приёмка; правила
+`TASK-85` (часовой пояс визитов остаётся UTC) открыты.
+
+### 2026-12-22 — акции и прогресс клиента (TASK-81)
+
+Backend: `uv run --directory ./backend pytest tests/test_loyalty.py
+tests/test_loyalty_acceptance.py tests/test_bonus_http.py -q` — 46 passed,
+1 skipped (PostgreSQL-тест без `GAMECLUB_TEST_POSTGRES_DSN`); Ruff check/format
+по затронутым файлам; `alembic heads` — одна голова `20261222_0101`.
+
+Frontend: целевые vitest (`LoyaltyPromotionsSettings.test.tsx`,
+`ClientLoyalty.test.tsx`, `ClientsScreen.test.tsx`) — 19 passed; typecheck и
+production build; `git diff --check` чисто.
+
+Tester: проверил приёмку CS2-примера (45 ч/20 ч → 2×100, остаток 5 ч,
+повторное чтение идемпотентно), условия `total_time`/`visits`/`streak`/`spend`,
+границы порога и срока, неактивные акции, права 401/403, 404, 400/422, аудит,
+пустые состояния; затем независимо перепроверил исправления всех раундов
+Bughunter (включая гонку правки суммы и выдачи). BugHunter: три раунда
+`CHANGES_REQUIRED` (7, 3 и 1 находка), все исправлены; свежий вердикт после
+последнего исправления не запрашивался по решению пользователя. Не проверены:
+PostgreSQL-адаптер и миграция на реальной БД, ручной браузер и Windows;
+сквозная приёмка с фактами TASK-83 не подключена (TASK-83 хранит свои
+интервалы, `record_game_interval` лояльности пока без потребителя).
+
 ### 2026-12-22 — интервалы запуска игр и отчёт клуба/клиента (TASK-83/84/79)
 
 Backend: `uv run --directory ./backend pytest tests/test_game_launch_intervals.py
@@ -22,7 +146,6 @@ BugHunter: `CHANGES_REQUIRED` три раза (8, 4 и 2 находки), все
 проверены Tester; по решению пользователя финальный свежий прогон после
 последних двух исправлений не запускался. Не проверены PostgreSQL с реальным
 DSN/миграциями, живой Kafka/Compose, ручной браузер, нативный Windows.
-
 
 ### 2026-12-22 — задания и награды в Windows-клиенте (TASK-80)
 
@@ -61,28 +184,6 @@ snapshot помечается устаревшим; при смене клиен
 карточки и живой сквозной сценарий на целевом ПК. Отдельный прямой тест
 C#-маппера `V2PortalSnapshotMapper` не добавлен: покрыты backend-маппинг и
 поведение ViewModel/транспорта.
-
-### 2026-12-22 — акции и прогресс клиента (TASK-81)
-
-Backend: `uv run --directory ./backend pytest tests/test_loyalty.py
-tests/test_loyalty_acceptance.py tests/test_bonus_http.py -q` — 46 passed,
-1 skipped (PostgreSQL-тест без `GAMECLUB_TEST_POSTGRES_DSN`); Ruff check/format
-по затронутым файлам; `alembic heads` — одна голова `20261222_0101`.
-
-Frontend: целевые vitest (`LoyaltyPromotionsSettings.test.tsx`,
-`ClientLoyalty.test.tsx`, `ClientsScreen.test.tsx`) — 19 passed; typecheck и
-production build; `git diff --check` чисто.
-
-Tester: проверил приёмку CS2-примера (45 ч/20 ч → 2×100, остаток 5 ч,
-повторное чтение идемпотентно), условия `total_time`/`visits`/`streak`/`spend`,
-границы порога и срока, неактивные акции, права 401/403, 404, 400/422, аудит,
-пустые состояния; затем независимо перепроверил исправления всех раундов
-Bughunter (включая гонку правки суммы и выдачи). BugHunter: три раунда
-`CHANGES_REQUIRED` (7, 3 и 1 находка), все исправлены; свежий вердикт после
-последнего исправления не запрашивался по решению пользователя. Не проверены:
-PostgreSQL-адаптер и миграция на реальной БД, ручной браузер и Windows;
-сквозная приёмка с фактами TASK-83 не подключена (TASK-83 хранит свои
-интервалы, `record_game_interval` лояльности пока без потребителя).
 
 ### 2026-12-21 — без `*_created` и панели FastStream/Kafka (TASK-76)
 
@@ -129,12 +230,19 @@ Kafka (exporter, lag, диск) вне задачи.
 паритет local/deploy, переопределения портов), `python3 scripts/check-compose.py`
 (включая мутационную проверку healthcheck на временной копии) и `git diff --check`.
 
-Не проверено: живой запуск `kafka`/`kafka-v2-topics`/`kafka-ui` — Docker daemon
-недоступен (`permission denied` на `/var/run/docker.sock`), поэтому не
-подтверждены фактический healthcheck/wget в образе v1.5.1, наличие топиков
-`v2.*`, двух consumer groups и лага, а также отказ API на запись/удаление в
-read-only. При выкладке полный Dockhand-стек нужно применить отдельно: app-only
-CD обновляет только application services.
+Проверено на сервере (`Production`, TrueNAS) после синхронизации git stack
+`hubshell` до `main` (`3cac854`) и полного deploy: контейнер
+`hubshell-kafka-ui-1` запущен и healthy, образ `ghcr.io/kafbat/kafka-ui:v1.5.1`,
+порт `192.168.0.21:3301->8080`; `/actuator/health` — `UP`, кластер `hubshell`
+`ONLINE` с `readOnly=true`; видны топики `v2.client-events`,
+`v2.server-events`, `v2.confirmed-domain-events`, `v2.failed-events` и группы
+`client_session_facts` и `confirmed_analytics` (`STABLE`, lag 0). Read-only API
+отклоняет создание топика, публикацию сообщения и удаление топика — HTTP 405,
+`code=4003`, `This cluster is in read-only mode.`
+
+Примечание: приложение было обновлено app-only CD раньше, поэтому новый сервис
+не появился до полного применения стека через Dockhand; app-only CD по-прежнему
+обновляет только сервисы образов релиза.
 
 ### 2026-12-21 — порог входа при применении ограничений Windows (TASK-73)
 

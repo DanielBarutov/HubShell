@@ -1,57 +1,89 @@
 # GameClub / HubShell — сводка проекта
 
-### 2026-12-22 — подтверждённые интервалы запуска игр и отчёт (TASK-83/84/79)
+### 2026-12-22 — проверка polling карты и гонки обновлений (TASK-86)
 
-V2-событие `game_launch_interval` (`events.proto` enum 13) с payload только
-`game_key`/`started_at`/`ended_at` и snapshot binding; каталог 8 известных игр.
-Sessions хранит подтверждённые интервалы в `game_launch_intervals`
-(additive-миграция `20261219_0101`), reconciliation проверяет lease/device/
-snapshot/sequence/hash-chain, строгий набор ключей и обрезает интервалы по
-границам сессии и `occurred_at` (включая закрытую сессию). Аналитика отдаёт
-`games` (`game_key`, `game_name`, `played_seconds`, `unique_player_count`) в
-`/api/v1/analytics/overview` и `/api/v1/analytics/clients/{id}`: объединение
-пересечений/соседних интервалов, обрезка по периоду `[start_at, end_at)`,
-точные доли секунд до суммирования. Frontend показывает «Популярность игр» на
-вкладке «Обзор» и игры в карточке клиента с info-подсказками, форматом
-0 с/минуты/часы и предупреждением, что сумма часов разных игр может превышать
-длительность сессий. Windows-клиент ведёт 60-секундные замеры известных игр
-только в пользовательской сессии, пишет интервалы в durable V2 outbox;
-плановые монотонные тики, проверка режима User и identity ledger в точке
-фиксации записи.
+Развёрнутый frontend `3cac854` уже содержит исправление TASK-69 (`7a2ad0a`:
+5 с — только `workstations`+брони, 30 с — полное обновление, скрытая вкладка
+не опрашивает); в контейнере бандл `index-8PI-DQ-l.js` содержит интервалы
+`5e3`/`3e4` и `visibilitychange`. Наблюдаемые 60 запросов/5 мин на каждый
+справочник создавал один клиент `192.168.0.47` со старой открытой вкладкой:
+nginx-логи — полный набор каждые 5 с, Loki — последняя загрузка старого бандла
+`index-BPkBWqLV.js` 20.12 19:57, после выкладки 21.12 09:15 запросов `/` и
+новых ассетов от этого IP нет. В `workspaceSlice.ts` исправлены две гонки:
+ранний map/full ответ теперь применяет карту/брони по ревизии, не дожидаясь
+полного запроса; ранний full при перекрытии двух полных обновляет карту/брони,
+но не справочники/loading; rejected не стирает применённый снимок;
+`clearWorkspace` сбрасывает ревизии. В `workspacePolling.test.tsx` добавлены
+регрессии (16 тестов всего). Уточнено: лимит ≤10 полных обновлений/5 мин
+относится к плановому 30-секундному таймеру, старт/возврат/мутации — внеплановые.
 
-Проверено на Linux: backend targeted 68 passed / 2 skipped (PostgreSQL без
-`GAMECLUB_TEST_POSTGRES_DSN`), Ruff/format, `alembic heads` — `20261222_0101`;
-frontend 27 тестов, typecheck и production build; .NET scoped 17/17, полный
-`GameClub.Client.Tests` — 497/497 с внешним исключением чужого некомпилируемого
-`PortalTaskDisplayTests.cs`, сборка Windows-проекта Release x64 без
-предупреждений/ошибок; `git diff --check`. BugHunter: три раунда
-(`CHANGES_REQUIRED` → 8, 4 и 2 находки), все исправлены и подтверждены Tester;
-свежий BugHunter после последних двух исправлений не запускался по решению
-пользователя (`APPROVED` не выносился). Не проверены PostgreSQL с DSN, живой
-Kafka/Compose, браузер и нативный Windows.
+Проверено на Linux: targeted Vitest 2 файла / 16 passed, typecheck,
+production build, `git diff --check`; Tester подтвердил покрытие приёмки;
+Bughunter — `APPROVED` (3 раунда находок: гонка map/full, гонка full/full,
+усиление тестов). Не проверены: замер после выкладки новой сборки и жёсткой
+перезагрузки вкладки на `192.168.0.47`, сама выкладка новой сборки; `graphify`
+недоступен в PATH. Детали — `plans/01-workstations/PLAN.md`.
 
+### 2026-12-22 — нагрузка polling пересадки и гостевого доступа (TASK-87)
 
-### 2026-12-22 — задания и награды в Windows-клиенте (TASK-80)
+`WorkstationService.get_device_workstation` возвращает `DeviceWorkstation`
+(`id`, `session_mode`, `group_id`) без чтения темы группы; на него переведены
+все методы `V2TransferPreparationService` и `V2GuestAccessService.redeem/stop`.
+Пустые `GetPendingTransfer` и `RedeemGuestAccess` больше не читают
+`workstation_groups`, проверки устройства/архива/прав и payload сохранены;
+частоты RPC и Heartbeat, клиент и proto не менялись. Проверено на Linux: целевые
+pytest без DSN — 6 passed, 26 skipped; с реальным PostgreSQL 16 на временной БД
+(`alembic upgrade head`) — 32 passed; `ruff check .` и `git diff --check` чистые,
+изменённые тесты отформатированы; `Bughunter` — `APPROVED`. Не проверен
+15-минутный замер до/после после деплоя (до — 3-минутный замер из TASK-87);
+native Windows не требуется, клиент не менялся. Детали —
+`plans/33-session-transfer/V2-PLAN.md`.
 
-В `OfflinePortalSnapshot` добавлен read-only `tasks = 18` (`OfflinePortalTask`):
-условие, срок, единица и подтверждённый прогресс, повторяемость, награда и
-суммарно выданные бонусы. Backend `ClientPortalSnapshot.tasks` и
-`to_v2_portal_snapshot_proto` переносят список (заполнение — TASK-82), старый
-сервер без поля даёт пустой список. C# DTO/маппер и `MainViewModel` показывают
-задания в карточке «Задания»: после повторного порога явно виден остаток,
-без связи данные помечаются устаревшими, при смене клиента/выходе/госте
-скрываются; локального начисления и изменений бонусного кошелька/ledger нет.
-Запоздалые V2 Refresh/Resume/активация пакета и V2-выход защищены проверкой
-поколения/сессии и владельца снимка. Контракт зафиксирован в
-`plans/52-loyalty-tasks/PLAN.md` и продуктовых контрактах.
+### 2026-12-22 — правила акций и источники прогресса (TASK-85)
 
-Проверено на Linux: backend 34 passed (включая маппинг задач и
-`award_count` uint32), Ruff/format; сборка `GameClub.Client.sln` без
-предупреждений; целевые `PortalTaskDisplayTests` 15/15; полный .NET-прогон
-508/508; `git diff --check`. Bughunter провёл три раунда, все замечания
-исправлены и покрыты тестами; финальный `APPROVED` не запрошен решением
-пользователя. Не проверены native Windows UI, реальные данные до
-TASK-82/TASK-84 и сквозной сценарий на целевом ПК.
+Согласованы правила акций в `plans/52-loyalty-tasks/PLAN.md` и
+`backend/PRODUCT-CONTRACT.md`: срок `[starts_at, ends_at)` UTC с обрезкой
+пересекающих сессий; локальный день визита/серии — `Europe/Moscow`; повторяемая
+серия считает полные блоки каждой непрерывной серии и остаток самой поздней;
+`game_time` — только подтверждённые интервалы `COMPLETED`-сессий; доступность
+`spend` по плану 49 (вне сессии сразу, во время активной сессии — после её
+завершения, долг по `paid_cents` ретроспективно; возвраты — правило для
+будущего механизма); поздние события по времени факта при `active=true`;
+изменение/остановка сохраняют прошлые выдачи и монотонные номера; акции
+совместимы независимо, лимит 100 новых наград суммарно за оценку; права
+`settings.manage`/`clients.manage`, бессрочное хранение без автоочистки.
+Выдача награды, проверка активности и снимок названия/суммы фиксируются
+атомарно (`issue_reward_if_active`), остановка сериализуется с выдачей;
+нулевая завершённая сессия на нижней границе даёт визит. Тесты:
+`tests/test_loyalty_task85.py` — 22 passed; целевой набор — 76 passed, 1 skipped
+(PostgreSQL без `GAMECLUB_TEST_POSTGRES_DSN`), Ruff/format, `git diff --check`,
+`graphify update .` чистые. Bughunter: 3 находки → исправления → подтверждены
+Tester; свежий прогон Bughunter не запрашивался. Не проверены PostgreSQL/
+rollback без DSN, возвраты продаж (механизм отсутствует), Windows-приёмка.
+
+### 2026-12-22 — прогресс заданий и выдача наград (TASK-82)
+
+Прогресс лояльности и `games` в карточке читаются из подтверждённых интервалов
+Sessions (`game_launch_intervals`) через адаптер в bootstrap; временная таблица
+`client_loyalty_game_intervals` и `record_game_interval` удалены миграцией
+`20261223_0101`. Ленивая идемпотентная выдача наград через Clients сохраняет
+ключ/причину/журнал, восстанавливает историю после сбоя, пробрасывает чужие
+конфликты; переполнение кошелька различается типом `BonusStorageLimitError`.
+За одно чтение выдаётся не более 100 новых наград суммарно по всем акциям,
+остальные добираются последующими чтениями. `ClientPortalSnapshot.tasks`
+заполняется для активных действующих акций (порядок новых сверху, остаток/кап
+прогресса, подтверждённые выдачи), профиль/кошелёк в первом снимке уже
+актуальны; `v2_offline_snapshot_for_device` задачи не заполняет. Обновлены
+`backend/PRODUCT-CONTRACT.md`, планы 52 и `VERIFICATION.md`.
+
+Проверено на Linux: backend targeted `54 passed / 1 skipped` (PostgreSQL без
+`GAMECLUB_TEST_POSTGRES_DSN`), Ruff check чисто (format — только 5 чужих
+предсуществующих файлов), `alembic heads` — `20261223_0101`, `git diff --check`,
+`graphify update .`. Tester подтвердил регрессии; Bughunter: три находки →
+исправления → ещё одна находка (лимит на акцию вместо чтения) → исправление →
+`APPROVED`. Не проверены PostgreSQL с DSN и применение миграции на БД, живой
+портал/браузер, нативная Windows-приёмка; часовой пояс визитов по-прежнему UTC
+до согласования `TASK-85`.
 
 ### 2026-12-22 — акции и прогресс в карточке клиента (TASK-81)
 
@@ -82,6 +114,58 @@ build; `git diff --check`. `Bughunter`: три раунда `CHANGES_REQUIRED`
 Windows и подключение подтверждённых фактов TASK-83 к лояльности (вход
 `record_game_interval` пока без потребителя; правила TASK-85/82/85 остаются
 открытыми).
+
+### 2026-12-22 — задания и награды в Windows-клиенте (TASK-80)
+
+В `OfflinePortalSnapshot` добавлен read-only `tasks = 18` (`OfflinePortalTask`):
+условие, срок, единица и подтверждённый прогресс, повторяемость, награда и
+суммарно выданные бонусы. Backend `ClientPortalSnapshot.tasks` и
+`to_v2_portal_snapshot_proto` переносят список (заполнение — TASK-82), старый
+сервер без поля даёт пустой список. C# DTO/маппер и `MainViewModel` показывают
+задания в карточке «Задания»: после повторного порога явно виден остаток,
+без связи данные помечаются устаревшими, при смене клиента/выходе/госте
+скрываются; локального начисления и изменений бонусного кошелька/ledger нет.
+Запоздалые V2 Refresh/Resume/активация пакета и V2-выход защищены проверкой
+поколения/сессии и владельца снимка. Контракт зафиксирован в
+`plans/52-loyalty-tasks/PLAN.md` и продуктовых контрактах.
+
+Проверено на Linux: backend 34 passed (включая маппинг задач и
+`award_count` uint32), Ruff/format; сборка `GameClub.Client.sln` без
+предупреждений; целевые `PortalTaskDisplayTests` 15/15; полный .NET-прогон
+508/508; `git diff --check`. Bughunter провёл три раунда, все замечания
+исправлены и покрыты тестами; финальный `APPROVED` не запрошен решением
+пользователя. Не проверены native Windows UI, реальные данные до
+TASK-82/TASK-84 и сквозной сценарий на целевом ПК.
+
+### 2026-12-22 — подтверждённые интервалы запуска игр и отчёт (TASK-83/84/79)
+
+V2-событие `game_launch_interval` (`events.proto` enum 13) с payload только
+`game_key`/`started_at`/`ended_at` и snapshot binding; каталог 8 известных игр.
+Sessions хранит подтверждённые интервалы в `game_launch_intervals`
+(additive-миграция `20261219_0101`), reconciliation проверяет lease/device/
+snapshot/sequence/hash-chain, строгий набор ключей и обрезает интервалы по
+границам сессии и `occurred_at` (включая закрытую сессию). Аналитика отдаёт
+`games` (`game_key`, `game_name`, `played_seconds`, `unique_player_count`) в
+`/api/v1/analytics/overview` и `/api/v1/analytics/clients/{id}`: объединение
+пересечений/соседних интервалов, обрезка по периоду `[start_at, end_at)`,
+точные доли секунд до суммирования. Frontend показывает «Популярность игр» на
+вкладке «Обзор» и игры в карточке клиента с info-подсказками, форматом
+0 с/минуты/часы и предупреждением, что сумма часов разных игр может превышать
+длительность сессий. Windows-клиент ведёт 60-секундные замеры известных игр
+только в пользовательской сессии, пишет интервалы в durable V2 outbox;
+плановые монотонные тики, проверка режима User и identity ledger в точке
+фиксации записи.
+
+Проверено на Linux: backend targeted 68 passed / 2 skipped (PostgreSQL без
+`GAMECLUB_TEST_POSTGRES_DSN`), Ruff/format, `alembic heads` — `20261222_0101`;
+frontend 27 тестов, typecheck и production build; .NET scoped 17/17, полный
+`GameClub.Client.Tests` — 497/497 с внешним исключением чужого некомпилируемого
+`PortalTaskDisplayTests.cs`, сборка Windows-проекта Release x64 без
+предупреждений/ошибок; `git diff --check`. BugHunter: три раунда
+(`CHANGES_REQUIRED` → 8, 4 и 2 находки), все исправлены и подтверждены Tester;
+свежий BugHunter после последних двух исправлений не запускался по решению
+пользователя (`APPROVED` не выносился). Не проверены PostgreSQL с DSN, живой
+Kafka/Compose, браузер и нативный Windows.
 
 ### 2026-12-21 — несколько единиц Xbox-тарифа в одной продаже (TASK-68)
 
@@ -120,10 +204,11 @@ bind-host, не замена метрикам/алертам) и `plans/50-cicd-
 
 Проверено на Linux: `docker compose config` для обоих файлов,
 `python3 scripts/check-compose.py` (включая мутационную проверку healthcheck) и
-`git diff --check`. Живой запуск не выполнен: Docker daemon недоступен
-(`permission denied` на `/var/run/docker.sock`). Осталось проверить на машине с
-Docker здоровье контейнера, топики `v2.*`, две группы и лаг, а также отказ
-создания/удаления топиков и публикации сообщений через read-only UI/API.
+`git diff --check`. На сервере после синхронизации git stack `hubshell` и полного
+deploy: `hubshell-kafka-ui-1` healthy на `192.168.0.21:3301`, UI API видит
+читаемый кластер `hubshell`, топики `v2.*`, группы `client_session_facts` и
+`confirmed_analytics` с lag 0; запись/удаление отклоняются (`405`, read-only).
+App-only CD новый сервис не создаёт — нужен полный стек в Dockhand.
 
 ### 2026-12-21 — без `*_created` и панели FastStream/Kafka (TASK-76)
 
@@ -165,6 +250,27 @@ check/format, `python3 scripts/check-compose.py`, валидный JSON дашб
 прогоны шли с отдельным `TMPDIR`/`DOTNET_CLI_HOME` и `-m:1`. Не проверены связка
 координатора с реальным Windows-циклом ACL/реестра/Chrome и ручной сценарий на
 Windows; логи PC9/VIP3 остаются открытыми.
+
+### 2026-12-21 — нагрузка от карты и heartbeat (TASK-69)
+
+Кэш `GET /api/v1/workstations` TTL 4 с и статус по `last_seen_at` на чтении;
+успешный heartbeat больше не сбрасывает список и делает один атомарный
+`UPDATE ... RETURNING` с fallback-чтением для прежних ошибок. Список мест и
+групп читается без N+1, gRPC heartbeat переиспользует уже загруженное место и
+не читает группу повторно. `GET /workstations` собирает session snapshots
+батчами: активные сессии и места один раз, клиенты/пакеты/метры/гостевые
+оплаты пачками, тарифы и `find_per_minute_tariff` мемоизируются в запросе;
+внешние поля ответа не менялись. Frontend обновляет карту (workstations +
+брони на сегодня) каждые 5 с, полный `refreshWorkspace` — раз в 30 с и после
+мутаций, скрытые вкладки не опрашивают сервер, гонки ответов защищены.
+
+Проверено на Linux: backend targeted pytest 200+ passed (36 skip без DSN и
+Redis), Ruff check чистый; `ruff format --check` ругается только на 5
+baseline-файлов, не затронутых изменениями; новые backend-тесты 10/10,
+frontend polling 9/9, typecheck и production build прошли. Не проверены:
+живой замер до/после по pg_stat_statements и p99 GET /workstations,
+PostgreSQL/Redis-ветки, ручная регрессия старта/стопа, продления и кассы на
+стенде; `due_events` уведомлений остался per-session.
 
 ### 2026-12-21 — временные окна Xbox-тарифов и сессий (TASK-72)
 
