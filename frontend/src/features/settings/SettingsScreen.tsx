@@ -15,6 +15,7 @@ import { PanelHeader } from "../../shared/components/PanelHeader";
 import type { Workstation } from "../../types";
 import { BonusProgramSettings } from "./BonusProgramSettings";
 import { ClientUpdateStatus } from "./ClientUpdateStatus";
+import { LoyaltyPromotionsSettings } from "./LoyaltyPromotionsSettings";
 import { RightPanel } from "../../shared/components/RightPanel";
 import { ClientGroupEditor, NotificationRuleEditor } from "./SettingsResourceEditors";
 import { ZoneWallpaperSettings } from "./ZoneWallpaperSettings";
@@ -163,6 +164,7 @@ const settingsTabs = [
   { id: "clients", label: "Группы клиентов" },
   { id: "notifications", label: "Уведомления" },
   { id: "bonus", label: "Бонусы", liveOnly: true },
+  { id: "loyalty", label: "Акции", liveOnly: true },
   { id: "updates", label: "Обновления", liveOnly: true },
 ] as const;
 
@@ -417,6 +419,9 @@ function LiveSettingsLayout({
       {api && <>
       <div id="settings-panel-bonus" role="tabpanel" aria-labelledby="settings-tab-bonus" hidden={activeTab !== "bonus"} tabIndex={0}>
         {api && <BonusProgramSettings api={api} />}
+      </div>
+      <div id="settings-panel-loyalty" role="tabpanel" aria-labelledby="settings-tab-loyalty" hidden={activeTab !== "loyalty"} tabIndex={0}>
+        {api && <LoyaltyPromotionsSettings api={api} />}
       </div>
       <div id="settings-panel-updates" role="tabpanel" aria-labelledby="settings-tab-updates" hidden={activeTab !== "updates"} tabIndex={0}>
         {api && activeTab === "updates" && <ClientUpdateStatus api={api} pcs={pcs} />}

@@ -441,6 +441,27 @@ class PostgresClientRepository:
             )
             return [(operation.to_domain(), source_key) for operation, source_key in rows]
 
+    async def read_debit_total(
+        self, client_id: uuid.UUID, start_at: datetime.datetime, end_at: datetime.datetime
+    ) -> int:
+        async with open_session(self._engine_provider) as session:
+            total = await session.scalar(
+                select(func.coalesce(func.sum(BonusDebitModel.paid_cents), 0))
+                .select_from(BalanceOperationModel)
+                .outerjoin(
+                    BonusDebitModel,
+                    (BonusDebitModel.operation_id == BalanceOperationModel.id)
+                    & (BonusDebitModel.client_id == BalanceOperationModel.client_id),
+                )
+                .where(
+                    BalanceOperationModel.client_id == client_id,
+                    BalanceOperationModel.operation_type == BalanceOperationType.DEBIT.value,
+                    BalanceOperationModel.created_at >= start_at,
+                    BalanceOperationModel.created_at < end_at,
+                )
+            )
+            return int(total)
+
     async def apply_balance_operation(
         self,
         client: Client,
@@ -516,6 +537,20 @@ class PostgresClientRepository:
                 if client is None:
                     raise ValueError("Client not found")
                 return await apply_bonus_locked(session, client, command, now)
+
+    async def read_bonus_operations_by_prefix(
+        self, client_id: uuid.UUID, prefix: str
+    ) -> list[BonusOperation]:
+        async with open_session(self._engine_provider) as session:
+            rows = await session.scalars(
+                select(BonusOperationModel)
+                .where(
+                    BonusOperationModel.client_id == client_id,
+                    BonusOperationModel.idempotency_key.startswith(prefix, autoescape=True),
+                )
+                .order_by(BonusOperationModel.created_at.desc(), BonusOperationModel.id.desc())
+            )
+            return [row.to_domain() for row in rows]
 
     async def list_bonus_operations(
         self, client_id: uuid.UUID, limit: int = 100

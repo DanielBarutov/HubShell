@@ -93,6 +93,10 @@ from gameclub_backend.modules.client_updates.infrastructure.postgres import (
 )
 from gameclub_backend.modules.client_updates.infrastructure.releases import LocalClientReleaseStore
 from gameclub_backend.modules.clients.application.guests import GuestService
+from gameclub_backend.modules.clients.application.loyalty import (
+    LoyaltyRepository,
+    LoyaltyService,
+)
 from gameclub_backend.modules.clients.application.portal import ClientPortalService
 from gameclub_backend.modules.clients.application.ports import ClientRepository, GuestRepository
 from gameclub_backend.modules.clients.application.service import ClientService
@@ -100,11 +104,18 @@ from gameclub_backend.modules.clients.infrastructure.balance_transaction import 
     PostgresClientBalanceTransactionWriter,
 )
 from gameclub_backend.modules.clients.infrastructure.guests_memory import InMemoryGuestRepository
+from gameclub_backend.modules.clients.infrastructure.loyalty_memory import (
+    InMemoryLoyaltyRepository,
+)
+from gameclub_backend.modules.clients.infrastructure.loyalty_postgres import (
+    PostgresLoyaltyRepository,
+)
 from gameclub_backend.modules.clients.infrastructure.memory import InMemoryClientRepository
 from gameclub_backend.modules.clients.infrastructure.postgres import (
     PostgresClientRepository,
     PostgresGuestRepository,
 )
+from gameclub_backend.modules.clients.loyalty import CompletedSession
 from gameclub_backend.modules.direct_payments.application.ports import GuestSessionPaymentRepository
 from gameclub_backend.modules.direct_payments.application.service import GuestSessionPaymentService
 from gameclub_backend.modules.direct_payments.application.xbox import XboxService
@@ -215,6 +226,7 @@ from gameclub_backend.modules.sessions.application.v2_transfer import (
     V2TransferPreparationService,
     V2TransferTargetService,
 )
+from gameclub_backend.modules.sessions.domain import SessionStatus
 from gameclub_backend.modules.sessions.infrastructure.memory import InMemorySessionRepository
 from gameclub_backend.modules.sessions.infrastructure.postgres import (
     PostgresSessionAdmission,
@@ -267,11 +279,27 @@ from gameclub_backend.modules.workstations.infrastructure.postgres import (
 )
 
 
+class _LoyaltySessionHistory:
+    def __init__(self, sessions: SessionRepository) -> None:
+        self._sessions = sessions
+
+    async def read_completed_sessions(
+        self, client_id: uuid.UUID, start_at: datetime.datetime, end_at: datetime.datetime
+    ) -> list[CompletedSession]:
+        rows = await self._sessions.read_client_session_history(client_id, start_at, end_at)
+        return [
+            CompletedSession(row.started_at, row.ended_at)
+            for row in rows
+            if row.status is SessionStatus.COMPLETED and row.ended_at is not None
+        ]
+
+
 @dataclass(slots=True)
 class ApplicationServices:
     workstations: WorkstationService
     workstation_groups: WorkstationGroupService
     clients: ClientService
+    loyalty: LoyaltyService
     client_groups: ClientGroupService
     notifications: NotificationRuleService
     guests: GuestService
@@ -328,6 +356,7 @@ def build_application_services(
             PostgresWorkstationGroupRepository(postgres_engine_provider)
         )
         client_repository: ClientRepository = PostgresClientRepository(postgres_engine_provider)
+        loyalty_repository: LoyaltyRepository = PostgresLoyaltyRepository(postgres_engine_provider)
         client_group_repository: ClientGroupRepository = PostgresClientGroupRepository(
             postgres_engine_provider
         )
@@ -405,6 +434,7 @@ def build_application_services(
         workstation_repository = InMemoryWorkstationRepository()
         workstation_group_repository = InMemoryWorkstationGroupRepository()
         client_repository = InMemoryClientRepository()
+        loyalty_repository = InMemoryLoyaltyRepository()
         client_group_repository = InMemoryClientGroupRepository()
         notification_repository = InMemoryNotificationRuleRepository()
         guest_repository = InMemoryGuestRepository()
@@ -460,6 +490,13 @@ def build_application_services(
     notifications = NotificationRuleService(notification_repository)
     session_notifications = SessionTimeNotificationLookup(notifications)
     clients = ClientService(client_repository, groups=client_group_repository)
+    loyalty = LoyaltyService(
+        loyalty_repository,
+        clients,
+        client_repository,
+        sessions=_LoyaltySessionHistory(session_repository),
+        audit=audit_repository,
+    )
     guests = GuestService(guest_repository)
     catalog = CatalogService(catalog_repository, zones=workstation_group_repository)
     cash_shifts = CashShiftService(cash_shift_repository, approvals=cash_approval_repository)
@@ -725,6 +762,7 @@ def build_application_services(
         workstations=workstations,
         workstation_groups=workstation_groups,
         clients=clients,
+        loyalty=loyalty,
         client_groups=client_groups,
         notifications=notifications,
         guests=guests,

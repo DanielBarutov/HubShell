@@ -68,6 +68,10 @@ from gameclub_backend.modules.clients.presentation.http import (
 from gameclub_backend.modules.clients.presentation.http import (
     create_router as create_clients_router,
 )
+from gameclub_backend.modules.clients.presentation.loyalty_http import (
+    create_client_loyalty_router,
+    create_loyalty_router,
+)
 from gameclub_backend.modules.direct_payments.presentation.http import (
     create_router as create_guest_payment_router,
 )
@@ -234,6 +238,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.state.workstations = services.workstations
     application.state.workstation_groups = services.workstation_groups
     application.state.clients = services.clients
+    application.state.loyalty = services.loyalty
     application.state.v2_deposit_credits = services.v2_deposit_credits
     application.state.client_groups = services.client_groups
     application.state.notifications = services.notifications
@@ -386,6 +391,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
     )
     application.include_router(create_bonus_program_router(services.clients))
+    application.include_router(create_loyalty_router(services.loyalty))
+    application.include_router(create_client_loyalty_router(services.loyalty))
     application.include_router(create_client_groups_router(services.client_groups))
     application.include_router(create_notification_rules_router(services.notifications))
     application.include_router(create_entitlements_router(services.entitlements))

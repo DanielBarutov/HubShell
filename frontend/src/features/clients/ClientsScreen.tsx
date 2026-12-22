@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -25,6 +25,7 @@ import type {
 import { toUiClient } from "../../adapters";
 import { BonusWalletSummary } from "./BonusWalletSummary";
 import { ClientHistory } from "./ClientHistory";
+import { ClientLoyalty } from "./ClientLoyalty";
 import { formatRussianPhone, getSearchField } from "../../shared/formatters";
 import { PanelHeader } from "../../shared/components/PanelHeader";
 import { MetricDecoration } from "../../shared/components/MetricCard";
@@ -390,6 +391,8 @@ export function ClientPanel({
   const [passwordMessage, setPasswordMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(Boolean(api));
   const [saving, setSaving] = useState(false);
+  const [walletRefresh, setWalletRefresh] = useState(0);
+  const refreshWallet = useCallback(() => setWalletRefresh((value) => value + 1), []);
 
   useEffect(() => {
     setClientGroupId(client.clientGroupId ?? defaultGroupId);
@@ -656,7 +659,7 @@ export function ClientPanel({
               {client.bonus.toLocaleString("ru-RU")} ₽
             </strong>
           </div>}
-          {api && <BonusWalletSummary key={client.id} api={api} clientId={client.id} />}
+          {api && <BonusWalletSummary key={`${client.id}:${walletRefresh}`} api={api} clientId={client.id} />}
         </div>
         <div className="client-action-grid grid grid-cols-2 gap-2 mt-4">
           <button
@@ -784,6 +787,7 @@ export function ClientPanel({
           {error}
         </div>
       )}
+      {api && <ClientLoyalty key={`loyalty-${client.id}`} api={api} clientId={client.id} onLoaded={refreshWallet} />}
       <ClientHistory key={client.id} api={api} clientId={client.id} tariffs={tariffs} workstations={workstations} paymentMethods={paymentMethods} />
       <button
         className="danger-button client-delete-button btn btn-error btn-outline w-full"

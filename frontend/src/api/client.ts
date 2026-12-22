@@ -58,6 +58,10 @@ import type {
   BackendCashMovement,
   BackendCashApproval,
   BackendCashShiftSchedule,
+  BackendLoyaltyGame,
+  BackendLoyaltyPromotion,
+  LoyaltyPromotionPayload,
+  BackendClientLoyalty,
 } from "./types";
 
 export class ApiError extends Error {
@@ -1056,6 +1060,35 @@ export class GameClubApi {
 
   async listCashShiftSchedules(): Promise<BackendCashShiftSchedule[]> {
     return this.request<BackendCashShiftSchedule[]>("/cash-shifts/schedules");
+  }
+
+  async listLoyaltyGames(): Promise<BackendLoyaltyGame[]> {
+    return this.request<BackendLoyaltyGame[]>("/loyalty/games");
+  }
+
+  async listLoyaltyPromotions(): Promise<BackendLoyaltyPromotion[]> {
+    return this.request<BackendLoyaltyPromotion[]>("/loyalty/promotions");
+  }
+
+  async createLoyaltyPromotion(payload: LoyaltyPromotionPayload): Promise<BackendLoyaltyPromotion> {
+    return this.request<BackendLoyaltyPromotion>("/loyalty/promotions", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async updateLoyaltyPromotion(
+    promotionId: string,
+    payload: LoyaltyPromotionPayload,
+  ): Promise<BackendLoyaltyPromotion> {
+    return this.request<BackendLoyaltyPromotion>(`/loyalty/promotions/${encodeURIComponent(promotionId)}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async getClientLoyalty(clientId: string): Promise<BackendClientLoyalty> {
+    return this.request<BackendClientLoyalty>(`/clients/${encodeURIComponent(clientId)}/loyalty`);
   }
 
   async saveCashShiftSchedule(registerId: string, payload: Omit<BackendCashShiftSchedule, "register_id">): Promise<BackendCashShiftSchedule> {

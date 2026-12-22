@@ -584,6 +584,11 @@ class ClientService:
         await self.get(client_id)
         return await self._repository.list_bonus_operations(client_id, limit)
 
+    async def list_bonus_operations_by_prefix(
+        self, client_id: uuid.UUID, prefix: str
+    ) -> list[BonusOperation]:
+        return await self._repository.read_bonus_operations_by_prefix(client_id, prefix)
+
     async def begin_bonus_session(self, client_id: uuid.UUID, session_id: uuid.UUID) -> BonusPolicy:
         try:
             return await self._repository.begin_bonus_session(client_id, session_id)

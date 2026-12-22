@@ -1,6 +1,6 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import type { GameClubApi } from "../../api";
+import type { BackendClientLoyalty, GameClubApi } from "../../api";
 import type { BackendClientGroup } from "../../api";
 import type { Client } from "../../types";
 import { ClientPanel, NewClientPanel } from "./ClientsScreen";
@@ -31,6 +31,7 @@ function clientApi(updateClient = vi.fn().mockResolvedValue({})): GameClubApi {
     listClientHistory: vi.fn().mockResolvedValue({ items: [], next_cursor: null }),
     listDiscountRules: vi.fn().mockResolvedValue([]),
     getClientAnalytics: vi.fn().mockResolvedValue(null),
+    getClientLoyalty: vi.fn().mockResolvedValue({ games: [], promotions: [], rewards: [] }),
   } as unknown as GameClubApi;
 }
 
@@ -73,6 +74,57 @@ describe("Группа клиента в карточке", () => {
     expect(remove).toHaveBeenLastCalledWith(client.id, "queued", "Зависший пакет");
     expect(confirm).toHaveBeenCalledWith(expect.stringContaining("без возврата оплаты"));
     confirm.mockRestore();
+  });
+
+  it("перечитывает бонусный кошелёк после успешного ответа лояльности", async () => {
+    const api = clientApi();
+    const wallet = vi.fn()
+      .mockResolvedValueOnce({ total_cents: 100, available_cents: 100, reserved_cents: 0, pending_cents: 0 })
+      .mockResolvedValueOnce({ total_cents: 1500, available_cents: 1500, reserved_cents: 0, pending_cents: 0 });
+    api.getBonusWallet = wallet;
+    let resolveLoyalty!: (value: BackendClientLoyalty) => void;
+    const readLoyalty = vi.fn(
+      () => new Promise<BackendClientLoyalty>((resolve) => { resolveLoyalty = resolve; }),
+    );
+    api.getClientLoyalty = readLoyalty;
+    render(
+      <ClientPanel
+        client={client}
+        clientGroups={groups}
+        api={api}
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+        onDeposit={vi.fn()}
+        onBonusDeposit={vi.fn()}
+      />,
+    );
+
+    expect((await screen.findAllByText("1,00 ₽")).length).toBeGreaterThan(0);
+    expect(wallet).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveLoyalty({
+        games: [{ game_key: "cs2", title: "CS2", minutes: 90 }],
+        promotions: [],
+        rewards: [{
+          id: "reward-1",
+          promotion_id: "promo-1",
+          promotion_title: "За CS2",
+          achievement_number: 1,
+          reward_cents: 10000,
+          issued_at: "2026-12-22T10:00:00Z",
+          bonus_operation_id: "op-1",
+        }],
+      });
+    });
+
+    expect(await screen.findByText(/За CS2/)).toBeInTheDocument();
+    await waitFor(() => expect(wallet).toHaveBeenCalledTimes(2));
+    expect((await screen.findAllByText("15,00 ₽")).length).toBeGreaterThan(0);
+    expect(screen.queryByText("1,00 ₽")).not.toBeInTheDocument();
+    await act(async () => {});
+    expect(readLoyalty).toHaveBeenCalledTimes(1);
+    expect(wallet).toHaveBeenCalledTimes(2);
   });
 
   it("передаёт выбранную группу при создании клиента", async () => {

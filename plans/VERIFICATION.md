@@ -1,5 +1,27 @@
 # Verification matrix
 
+### 2026-12-22 — акции и прогресс клиента (TASK-81)
+
+Backend: `uv run --directory ./backend pytest tests/test_loyalty.py
+tests/test_loyalty_acceptance.py tests/test_bonus_http.py -q` — 46 passed,
+1 skipped (PostgreSQL-тест без `GAMECLUB_TEST_POSTGRES_DSN`); Ruff check/format
+по затронутым файлам; `alembic heads` — одна голова `20261222_0101`.
+
+Frontend: целевые vitest (`LoyaltyPromotionsSettings.test.tsx`,
+`ClientLoyalty.test.tsx`, `ClientsScreen.test.tsx`) — 19 passed; typecheck и
+production build; `git diff --check` чисто.
+
+Tester: проверил приёмку CS2-примера (45 ч/20 ч → 2×100, остаток 5 ч,
+повторное чтение идемпотентно), условия `total_time`/`visits`/`streak`/`spend`,
+границы порога и срока, неактивные акции, права 401/403, 404, 400/422, аудит,
+пустые состояния; затем независимо перепроверил исправления всех раундов
+Bughunter (включая гонку правки суммы и выдачи). BugHunter: три раунда
+`CHANGES_REQUIRED` (7, 3 и 1 находка), все исправлены; свежий вердикт после
+последнего исправления не запрашивался по решению пользователя. Не проверены:
+PostgreSQL-адаптер и миграция на реальной БД, ручной браузер и Windows;
+сквозная приёмка с фактами TASK-83 не подключена (TASK-83 хранит свои
+интервалы, `record_game_interval` лояльности пока без потребителя).
+
 ### 2026-12-21 — без `*_created` и панели FastStream/Kafka (TASK-76)
 
 В `compose.local.yml` и `compose.deploy.yml` добавлено

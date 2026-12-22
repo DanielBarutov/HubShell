@@ -21,7 +21,11 @@ from gameclub_backend.modules.clients.bonus import (
     BonusPolicy,
     BonusWallet,
 )
-from gameclub_backend.modules.clients.domain import BalanceOperation, Client
+from gameclub_backend.modules.clients.domain import (
+    BalanceOperation,
+    BalanceOperationType,
+    Client,
+)
 
 
 class InMemoryClientRepository:
@@ -169,6 +173,22 @@ class InMemoryClientRepository:
             for debit in (self._bonus_debits.get(operation.id),)
         ]
 
+    async def read_debit_total(
+        self, client_id: uuid.UUID, start_at: datetime.datetime, end_at: datetime.datetime
+    ) -> int:
+        total = 0
+        for operation in self._operations.values():
+            if (
+                operation.client_id != client_id
+                or operation.operation_type is not BalanceOperationType.DEBIT
+                or not start_at <= operation.created_at < end_at
+            ):
+                continue
+            debt = self._bonus_debits.get(operation.id)
+            if debt is not None:
+                total += min(debt.paid_cents, debt.money_cents)
+        return total
+
     async def apply_balance_operation(
         self,
         client: Client,
@@ -273,6 +293,18 @@ class InMemoryClientRepository:
         self._items[client.id] = updated_client
         self._bonus_operations[command.idempotency_key] = operation
         return operation
+
+    async def read_bonus_operations_by_prefix(
+        self, client_id: uuid.UUID, prefix: str
+    ) -> list[BonusOperation]:
+        async with self._balance_lock:
+            rows = [
+                op
+                for op in self._bonus_operations.values()
+                if op.command.client_id == client_id
+                and op.command.idempotency_key.startswith(prefix)
+            ]
+            return sorted(rows, key=lambda op: (op.created_at, op.id), reverse=True)
 
     async def list_bonus_operations(
         self, client_id: uuid.UUID, limit: int = 100

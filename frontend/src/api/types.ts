@@ -1070,3 +1070,67 @@ export interface BackendBonusReport {
   reserved_cents: number;
   pending_cents: number;
 }
+
+export type BackendLoyaltyGame = {
+  key: string;
+  title: string;
+};
+
+export type LoyaltyCondition = "game_time" | "total_time" | "visits" | "streak" | "spend";
+
+export type BackendLoyaltyPromotion = {
+  id: string;
+  title: string;
+  starts_at: string;
+  ends_at: string;
+  condition: LoyaltyCondition;
+  game_key: string | null;
+  threshold: number;
+  reward_cents: number;
+  repeatable: boolean;
+  active: boolean;
+  created_at: string;
+  updated_at: string;
+};
+
+export type LoyaltyPromotionPayload = Omit<
+  BackendLoyaltyPromotion,
+  "id" | "created_at" | "updated_at"
+>;
+
+export type BackendClientLoyaltyPromotion = {
+  id: string;
+  title: string;
+  starts_at: string;
+  ends_at: string;
+  condition: LoyaltyCondition;
+  game_key: string | null;
+  threshold: number;
+  reward_cents: number;
+  repeatable: boolean;
+  active: boolean;
+  progress: number;
+  awarded_count: number;
+  rewarded_cents: number;
+  status: "active" | "upcoming" | "ended";
+};
+
+export type BackendClientLoyaltyReward = {
+  id: string;
+  promotion_id: string;
+  promotion_title: string;
+  achievement_number: number;
+  reward_cents: number;
+  issued_at: string;
+  bonus_operation_id: string;
+};
+
+export type BackendClientLoyalty = {
+  games: Array<{
+    game_key: string;
+    title: string;
+    minutes: number;
+  }>;
+  promotions: BackendClientLoyaltyPromotion[];
+  rewards: BackendClientLoyaltyReward[];
+};

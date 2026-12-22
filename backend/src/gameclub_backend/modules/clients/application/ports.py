@@ -66,6 +66,11 @@ class ClientRepository(typing.Protocol):
     ) -> list[tuple[BalanceOperation, str | None]]:
         """Return period ledger rows and stored metered session links."""
 
+    async def read_debit_total(
+        self, client_id: uuid.UUID, start_at: datetime.datetime, end_at: datetime.datetime
+    ) -> int:
+        """Return the paid part of monetary debits in the period, in kopecks."""
+
     async def apply_balance_operation(
         self,
         client: Client,
@@ -86,6 +91,11 @@ class ClientRepository(typing.Protocol):
         self, client_id: uuid.UUID, limit: int = 100
     ) -> list[BonusOperation]:
         """Return the latest immutable bonus journal entries."""
+
+    async def read_bonus_operations_by_prefix(
+        self, client_id: uuid.UUID, prefix: str
+    ) -> list[BonusOperation]:
+        """Return bonus journal entries for a client with an idempotency-key prefix."""
 
     async def begin_bonus_session(self, client_id: uuid.UUID, session_id: uuid.UUID) -> BonusPolicy:
         """Capture current settings only when Sessions opens a new session."""

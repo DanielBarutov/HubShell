@@ -1,5 +1,5 @@
 import { BarChart3, Banknote, CalendarDays, LayoutDashboard, LayoutGrid, Settings, Users, WalletCards, type LucideIcon } from "lucide-react";
-import type { BackendCashMovement, BackendWorkstationGroup } from "../api";
+import type { BackendCashMovement, BackendWorkstationGroup, LoyaltyCondition } from "../api";
 import type { PcStatus, Section } from "../types";
 
 export const navItems: { id: Section; label: string; icon: LucideIcon }[] = [
@@ -31,6 +31,14 @@ export const cashDirectionLabels: Record<BackendCashMovement["direction"], strin
   cash_in: "Приход",
   cash_out: "Расход",
   correction: "Коррекция",
+};
+
+export const loyaltyConditionLabels: Record<LoyaltyCondition, string> = {
+  game_time: "Время в игре",
+  total_time: "Общее игровое время",
+  visits: "Визиты",
+  streak: "Серия дней подряд",
+  spend: "Расходы",
 };
 
 export { Settings };
