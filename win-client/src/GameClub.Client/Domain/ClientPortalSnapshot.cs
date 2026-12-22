@@ -23,9 +23,23 @@ public sealed record ClientPortalSnapshot(
     IReadOnlyList<ClientPortalPaymentMethod>? PaymentMethods = null,
     V2LocalSessionLedger? PurchasedPackage = null,
     ClientBonusWallet? BonusWallet = null,
-    V2LocalSessionLedger? ActivePackage = null);
+    V2LocalSessionLedger? ActivePackage = null,
+    IReadOnlyList<ClientPortalTask>? Tasks = null);
 
 public sealed record ClientBonusWallet(long TotalCents, long AvailableCents, long ReservedCents, long PendingCents);
+
+public sealed record ClientPortalTask(
+    string Id,
+    string Title,
+    string ConditionSummary,
+    string ProgressUnit,
+    long ProgressValue,
+    long ThresholdValue,
+    bool Repeatable,
+    string DeadlineAt,
+    long RewardBonusCents,
+    long AwardedBonusCents,
+    long AwardCount);
 
 public sealed record ClientPortalPaymentMethod(string Key, string Name);
 

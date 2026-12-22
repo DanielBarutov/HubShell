@@ -25,7 +25,8 @@ internal static class V2PortalSnapshotMapper
                 .ToArray(),
             BonusWallet: source.BonusWallet is { } wallet
                 ? new(wallet.TotalCents, wallet.AvailableCents, wallet.ReservedCents, wallet.PendingCents)
-                : null);
+                : null,
+            Tasks: source.Tasks.Select(ToTask).ToArray());
 
     private static ClientPortalBalanceOperation ToBalanceOperation(OfflineBalanceOperation item) =>
         new(
@@ -117,4 +118,18 @@ internal static class V2PortalSnapshotMapper
 
     private static ClientPortalPaymentPart ToPaymentPart(OfflinePaymentPart item) =>
         new(item.Method, item.AmountCents, string.IsNullOrWhiteSpace(item.Reference) ? null : item.Reference);
+
+    private static ClientPortalTask ToTask(OfflinePortalTask item) =>
+        new(
+            item.Id,
+            item.Title,
+            item.ConditionSummary,
+            item.ProgressUnit,
+            item.ProgressValue,
+            item.ThresholdValue,
+            item.Repeatable,
+            item.DeadlineAt,
+            item.RewardBonusCents,
+            item.AwardedBonusCents,
+            item.AwardCount);
 }

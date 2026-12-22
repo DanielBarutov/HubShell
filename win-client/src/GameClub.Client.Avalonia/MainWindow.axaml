@@ -638,6 +638,28 @@
           </Border>
 <Border Name="UpcomingBookingPanel" IsVisible="{Binding IsUpcomingBookingVisible}" Background="#1B2733" BorderBrush="{DynamicResource PortalAccentMutedBrush}" BorderThickness="1" CornerRadius="10" Padding="11"><StackPanel Spacing="3"><TextBlock Text="БЛИЖАЙШАЯ БРОНЬ НА ЭТОМ МЕСТЕ" Foreground="{DynamicResource SignalBrush}" FontSize="9" /><TextBlock Text="{Binding UpcomingBookingTitle}" Foreground="{DynamicResource PrimaryTextBrush}" FontWeight="SemiBold" /><TextBlock Text="{Binding UpcomingBookingDetails}" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="10" TextWrapping="Wrap" /></StackPanel></Border>
 
+          <Border Classes="widget-card" Name="WidgetTasksPanel" IsVisible="{Binding ArePortalTasksVisible}" Padding="8">
+            <StackPanel Spacing="6">
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                <TextBlock Text="Задания" FontSize="17" FontWeight="Bold" Foreground="{DynamicResource PrimaryTextBrush}" VerticalAlignment="Center"/>
+                <TextBlock Grid.Column="1" IsVisible="{Binding IsTasksStale}" Text="{Binding TasksStaleSummary}" FontSize="11" Foreground="{DynamicResource SignalBrush}" VerticalAlignment="Center"/>
+              </Grid>
+              <ItemsControl Name="PortalTaskList" ItemsSource="{Binding PortalTaskRows}">
+                <ItemsControl.ItemTemplate><DataTemplate>
+                  <Border Classes="widget-row">
+                    <StackPanel Spacing="3">
+                      <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource PrimaryTextBrush}" TextWrapping="Wrap"/>
+                      <TextBlock Text="{Binding ConditionSummary}" FontSize="11" Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap"/>
+                      <TextBlock Text="{Binding ProgressSummary}" FontSize="11" Foreground="{DynamicResource PrimaryTextBrush}" TextWrapping="Wrap"/>
+                      <TextBlock Text="{Binding RewardSummary}" FontSize="11" Foreground="{DynamicResource PortalAccentBrush}" TextWrapping="Wrap"/>
+                      <TextBlock Text="{Binding DeadlineSummary}" FontSize="10" Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap"/>
+                    </StackPanel>
+                  </Border>
+                </DataTemplate></ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </StackPanel>
+          </Border>
+
           <Border Classes="widget-card" Name="WidgetActiveSessionPanel" IsVisible="{Binding IsActiveSessionVisible}" BorderBrush="{DynamicResource PortalAccentBrush}">
             <StackPanel Spacing="10">
               <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">

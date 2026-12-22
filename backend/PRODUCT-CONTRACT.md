@@ -1021,6 +1021,25 @@ BURNED не расширен. Терминальный статус/причин
 что освобождение бонусов ждёт подтверждения списаний. Рабочие сервисы не
 пересобирались; старый зависший резерв автоматически не освобождался.
 
+### Задания и награды в V2 portal — TASK-80
+
+`OfflinePortalSnapshot.tasks = 18` — read-only список `OfflinePortalTask`
+для зарегистрированного клиента (гостя и Xbox правило не касается): `id`,
+`title`, `condition_summary`, `progress_unit` (`minutes`/`visits`/`days`/
+`cents`), `progress_value`, `threshold_value`, `repeatable`, `deadline_at`
+(RFC3339, пустая строка без срока), `reward_bonus_cents`,
+`awarded_bonus_cents` и `award_count`.
+
+Сервер передаёт только доступные клиенту актуальные акции в своём порядке;
+для повторяемого задания `progress_value` — остаток текущего цикла
+(`0 <= progress_value < threshold_value`), для разового — до порога
+включительно; `awarded_bonus_cents`/`award_count` — только подтверждённые
+выдачи. Клиент отображает значения без локального расчёта и начисления.
+Ответ старого сервера без поля читается как пустой список. Заполнение списка
+из расчёта прогресса и выдач выполняет `TASK-82`, используя бонусный счёт и
+журнал Clients; `to_v2_portal_snapshot_proto` уже сериализует переданные
+`ClientPortalSnapshot.tasks`.
+
 ### Подтверждение активации пакета V2 — 2026-10-19
 
 `OfflinePortalSnapshot.active_package = 17` в ответах активации и обновления

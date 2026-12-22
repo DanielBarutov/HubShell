@@ -1,5 +1,43 @@
 # Verification matrix
 
+### 2026-12-22 — задания и награды в Windows-клиенте (TASK-80)
+
+Добавлен read-only `OfflinePortalSnapshot.tasks = 18` (`OfflinePortalTask`):
+`id`, `title`, `condition_summary`, `progress_unit`, `progress_value`,
+`threshold_value`, `repeatable`, `deadline_at`, `reward_bonus_cents`,
+`awarded_bonus_cents`, `award_count`. Backend `ClientPortalSnapshot.tasks` и
+`to_v2_portal_snapshot_proto` переносят список (заполнение — TASK-82), ответ
+старого сервера без поля читается как пустой список. C# DTO/маппер и
+`MainViewModel` показывают задания, условия, срок, подтверждённый
+прогресс/остаток повторяемого порога и выданные бонусы в карточке «Задания».
+Блок скрыт для гостя, пустого списка и сброса пароля; без связи и до свежего
+snapshot помечается устаревшим; при смене клиента прежние данные не
+переносятся; локального расчёта начисления и изменений кошелька/ledger нет.
+Запоздалые V2 Refresh/Resume/активация пакета и V2-выход защищены проверкой
+поколения/сессии и владельца снимка. Обновлены `plans/52-loyalty-tasks/PLAN.md`,
+`plans/README.md`, `win-client/PRODUCT-CONTRACT.md`, `backend/PRODUCT-CONTRACT.md`.
+
+Проверено на Linux:
+- `uv run --directory ./backend python scripts/generate_proto.py`;
+  `uv run --directory ./backend pytest tests/test_v2_portal_tasks.py
+  tests/test_v2_offline_login.py tests/test_v2_generated_imports.py -q` —
+  34 passed, 0 skipped; Ruff check/format новых файлов — чисто.
+- `dotnet build win-client/GameClub.Client.sln --configuration Debug` —
+  0 предупреждений/ошибок. `dotnet test win-client/tests/GameClub.Client.Tests.csproj
+  -p:Platform=x64 --filter "FullyQualifiedName~PortalTaskDisplayTests"` —
+  15 passed, 0 failed. Полный `dotnet test` — 508 passed, 0 failed, 0 skipped.
+- `git diff --check` — чисто.
+- Bughunter: три раунда `CHANGES_REQUIRED` (гонки позднего Refresh/Resume/
+  активации, stale-защёлка, ложный stale при ошибке ledger, сужение
+  `award_count`, поздний Resume/выход) — все замечания исправлены и покрыты
+  тестами. Финальный `APPROVED` не запрошен по решению пользователя.
+
+Не проверено: реальное заполнение заданий сервером и выдача бонусов
+(`TASK-82`), учёт запусков игр (`TASK-84`), native Windows UI/Avalonia-рендер
+карточки и живой сквозной сценарий на целевом ПК. Отдельный прямой тест
+C#-маппера `V2PortalSnapshotMapper` не добавлен: покрыты backend-маппинг и
+поведение ViewModel/транспорта.
+
 ### 2026-12-22 — акции и прогресс клиента (TASK-81)
 
 Backend: `uv run --directory ./backend pytest tests/test_loyalty.py

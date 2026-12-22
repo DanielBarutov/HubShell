@@ -492,6 +492,22 @@ def to_v2_portal_snapshot_proto(
         )
         for reservation in snapshot.reservations
     )
+    response.tasks.extend(
+        offline_session_service_pb2.OfflinePortalTask(
+            id=task.id,
+            title=task.title,
+            condition_summary=task.condition_summary,
+            progress_unit=task.progress_unit,
+            progress_value=task.progress_value,
+            threshold_value=task.threshold_value,
+            repeatable=task.repeatable,
+            deadline_at=task.deadline_at,
+            reward_bonus_cents=task.reward_bonus_cents,
+            awarded_bonus_cents=task.awarded_bonus_cents,
+            award_count=task.award_count,
+        )
+        for task in snapshot.tasks
+    )
     return response
 
 

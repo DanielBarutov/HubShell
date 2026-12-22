@@ -164,6 +164,21 @@ class UtcClock:
 
 
 @dataclasses.dataclass(frozen=True)
+class ClientPortalTask:
+    id: str
+    title: str
+    condition_summary: str
+    progress_unit: str
+    progress_value: int
+    threshold_value: int
+    repeatable: bool
+    deadline_at: str
+    reward_bonus_cents: int
+    awarded_bonus_cents: int
+    award_count: int
+
+
+@dataclasses.dataclass(frozen=True)
 class ClientPortalSnapshot:
     client: Client
     balance_operations: tuple[BalanceOperation, ...]
@@ -181,6 +196,7 @@ class ClientPortalSnapshot:
     purchased_entitlement: Entitlement | None = None
     purchased_tariff: Tariff | None = None
     bonus_wallet: BonusWalletSnapshot | None = None
+    tasks: tuple[ClientPortalTask, ...] = ()
 
 
 class ClientPortalService:

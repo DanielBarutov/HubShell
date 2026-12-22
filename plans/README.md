@@ -82,6 +82,7 @@ Windows сохраняют свои короткие owner-level входы в `
 | 49 | [`49-bonus-program/PLAN.md`](49-bonus-program/PLAN.md) | начисление, оплата игры бонусами и V2-резерв | `in_progress` |
 | 50 | [`50-cicd-client-updates/PLAN.md`](50-cicd-client-updates/PLAN.md) | CI/CD TrueNAS/Dockhand и независимое обновление Windows-ПК | `in_progress` |
 | 51 | [`51-bot-api/PLAN.md`](51-bot-api/PLAN.md) | внешний API для Telegram, VK и MAX: занятость, брони, баланс и визиты | `in_progress` |
+| 52 | [`52-loyalty-tasks/PLAN.md`](52-loyalty-tasks/PLAN.md) | задания и вознаграждения за активность, прогресс и выдача бонусов | `in_progress` |
 | 52 | [`52-loyalty/PLAN.md`](52-loyalty/PLAN.md) | акции, задания, прогресс и награды бонусами | `in_progress` |
 
 План 50: watchdog loop/bootstrap реализованы в исходниках; 236 .NET и 5

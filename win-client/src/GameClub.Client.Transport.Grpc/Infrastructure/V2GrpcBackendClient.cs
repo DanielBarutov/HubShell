@@ -24,6 +24,8 @@ public sealed partial class V2GrpcBackendClient :
     private readonly DevicesV2.DeviceControlService.DeviceControlServiceClient _deviceControlClient;
     private readonly DevicesV2.DeviceControlService.DeviceControlServiceClient _wallpaperClient;
     private readonly ITokenProvider _tokenProvider;
+    private readonly object _clientPortalTokenGate = new();
+    private int _clientPortalSessionVersion;
     private string? _clientPortalAccessToken;
 
     public V2GrpcBackendClient(Uri backendAddress, ITokenProvider tokenProvider)
@@ -78,13 +80,21 @@ public sealed partial class V2GrpcBackendClient :
         }
         if (snapshot.PasswordResetRequired)
         {
-            _clientPortalAccessToken = null;
+            lock (_clientPortalTokenGate)
+            {
+                _clientPortalSessionVersion++;
+                _clientPortalAccessToken = null;
+            }
             return new V2OfflineLoginResult(
                 Ledger: null,
                 PasswordResetRequired: true,
                 PasswordResetToken: snapshot.PasswordResetToken);
         }
-        _clientPortalAccessToken = snapshot.PortalAccessToken;
+        lock (_clientPortalTokenGate)
+        {
+            _clientPortalSessionVersion++;
+            _clientPortalAccessToken = snapshot.PortalAccessToken;
+        }
         return new V2OfflineLoginResult(
             V2OfflineSessionSnapshotReader.VerifyAndCreateLedger(snapshot, signatureVerifier),
             PasswordResetRequired: false,
@@ -112,7 +122,11 @@ public sealed partial class V2GrpcBackendClient :
             headers: await CreateDeviceMetadataAsync(cancellationToken),
             deadline: DateTime.UtcNow.AddSeconds(10),
             cancellationToken: cancellationToken);
-        _clientPortalAccessToken = snapshot.PortalAccessToken;
+        lock (_clientPortalTokenGate)
+        {
+            _clientPortalSessionVersion++;
+            _clientPortalAccessToken = snapshot.PortalAccessToken;
+        }
         return new V2OfflineLoginResult(
             V2OfflineSessionSnapshotReader.VerifyAndCreateLedger(snapshot, signatureVerifier),
             PasswordResetRequired: false,
@@ -334,6 +348,11 @@ public sealed partial class V2GrpcBackendClient :
         string clientId,
         CancellationToken cancellationToken = default, IOfflineSnapshotSignatureVerifier? signatureVerifier = null)
     {
+        int sessionVersion;
+        lock (_clientPortalTokenGate)
+        {
+            sessionVersion = _clientPortalSessionVersion;
+        }
         var metadata = await CreateDeviceMetadataAsync(cancellationToken);
         var response = await _offlineSessionClient.ResumePortalAsync(
             new GameClub.Client.Contracts.Events.V2.ResumeOfflinePortalRequest
@@ -351,7 +370,23 @@ public sealed partial class V2GrpcBackendClient :
             throw new InvalidOperationException("V2 portal resume response does not match its session");
         }
 
-        _clientPortalAccessToken = response.PortalAccessToken;
+        var discarded = false;
+        lock (_clientPortalTokenGate)
+        {
+            if (sessionVersion != _clientPortalSessionVersion)
+            {
+                discarded = true;
+            }
+            else
+            {
+                _clientPortalAccessToken = response.PortalAccessToken;
+            }
+        }
+        if (discarded)
+        {
+            ClientLog.Info("v2.portal", "resume response discarded: client session changed");
+            throw new OperationCanceledException("V2 portal resume was superseded by a newer client session");
+        }
         ClientLog.Info(
             "v2.portal",
             $"resume accepted session_id={sessionId} client_id={clientId} " +
@@ -585,7 +620,14 @@ public sealed partial class V2GrpcBackendClient :
         string idempotencyKey,
         CancellationToken cancellationToken) => Unsupported<ClientPortalSnapshot>();
 
-    public void Logout() => _clientPortalAccessToken = null;
+    public void Logout()
+    {
+        lock (_clientPortalTokenGate)
+        {
+            _clientPortalSessionVersion++;
+            _clientPortalAccessToken = null;
+        }
+    }
     public async IAsyncEnumerable<WorkstationCommandSnapshot> WatchDeviceCommandsAsync(
         string deviceId,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)

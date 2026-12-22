@@ -94,6 +94,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
     private string _portalPasswordSetup = string.Empty;
     private string _portalPasswordSetupConfirmation = string.Empty;
     private bool _portalPasswordResetRequired;
+    private bool _portalTasksStale;
     private string _portalMessage = string.Empty;
     private string _workstationName = string.Empty;
     private string _transferTargetWorkstationId = string.Empty;
@@ -522,6 +523,21 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         .ToArray();
     public IReadOnlyList<ClientPortalTariff> PortalTariffs => _portalSnapshot?.Tariffs
         ?? Array.Empty<ClientPortalTariff>();
+    public bool ArePortalTasksVisible => _portalSnapshot?.Tasks is { Count: > 0 }
+        && !_portalPasswordResetRequired
+        && _activeV2Ledger?.IsGuest != true;
+    public bool IsTasksStale => ArePortalTasksVisible && (!IsOnline || _portalTasksStale);
+    public string TasksStaleSummary => IsTasksStale ? "Данные устарели" : string.Empty;
+    public IReadOnlyList<PortalTaskRow> PortalTaskRows => _portalSnapshot?.Tasks
+        ?.Select(task => new PortalTaskRow(
+            task.Title,
+            task.ConditionSummary,
+            task.Repeatable
+                ? $"Остаток: {FormatTaskValues(task)}"
+                : $"Прогресс: {FormatTaskValues(task)}",
+            FormatTaskReward(task),
+            FormatTaskDeadline(task.DeadlineAt)))
+        .ToArray() ?? Array.Empty<PortalTaskRow>();
     public bool HasPortalTariffs => PortalTariffs.Count > 0;
     public bool IsTariffsVisible => HasPortalTariffs && !_portalPasswordResetRequired
         && _activeV2Ledger?.IsGuest != true;
@@ -766,6 +782,10 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
     public async Task RefreshConnectionAsync(CancellationToken cancellationToken = default)
     {
         _connection = await _session.CheckConnectionAsync(cancellationToken);
+        if (_connection.State != ClientConnectionState.Online && _portalSnapshot is not null)
+        {
+            _portalTasksStale = true;
+        }
         if (_connection.State == ClientConnectionState.AuthenticationRequired)
         {
             _accessGate.Lock("Требуется повторная авторизация устройства");
@@ -786,6 +806,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         OnPropertyChanged(nameof(IsManagerEntryVisible));
         OnPropertyChanged(nameof(AccessTitle));
         OnPropertyChanged(nameof(AccessSubtitle));
+        PublishPortalTasksState();
     }
 
     public void SetDeviceIdentity(
@@ -928,6 +949,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         {
             ClientLog.Exception("v2.recovery", error, "restore local V2 session");
             _activeV2Ledger = null;
+            LogoutPortalClients();
             _accessGate.LockSession("V2 ledger требует проверки после перезапуска");
             _portalMessage = "Локальная сессия требует проверки. Доступ заблокирован.";
             PublishSessionState();
@@ -1416,7 +1438,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
                 return true;
             }
 
-            _clientPortal.Logout();
+            LogoutPortalClients();
             _portalMessage = decision.Reason switch
             {
                 "workstation_disabled" => "Это место отключено администратором",
@@ -1434,7 +1456,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         }
         catch (Exception)
         {
-            _clientPortal.Logout();
+            LogoutPortalClients();
             _portalMessage = "Не удалось проверить доступ к этому месту";
             OnPropertyChanged(nameof(AccessMessage));
             return false;
@@ -1451,20 +1473,35 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
             return;
         }
 
+        var expectedLedger = _activeV2Ledger;
+        var expectedPortalClientId = _portalSnapshot?.ClientId;
+        var snapshotApplied = false;
         try
         {
             if (_activeV2Ledger is not null && _v2ClientPortal is not null)
             {
+                ClientPortalSnapshot snapshot;
                 try
                 {
-                    SetPortalSnapshot(_portalSnapshot is null
+                    snapshot = _portalSnapshot is null
                         ? await ResumeV2PortalSnapshotAsync(_lifetime.Token)
-                        : await _v2ClientPortal.RefreshAsync(DeviceId, cancellationToken: _lifetime.Token, signatureVerifier: _v2SignatureVerifier));
+                        : await _v2ClientPortal.RefreshAsync(DeviceId, cancellationToken: _lifetime.Token, signatureVerifier: _v2SignatureVerifier);
                 }
                 catch (RpcException error) when (error.StatusCode == StatusCode.Unauthenticated)
                 {
-                    SetPortalSnapshot(await ResumeV2PortalSnapshotAsync(_lifetime.Token));
+                    if (!IsPortalContextCurrent(expectedLedger, expectedPortalClientId))
+                    {
+                        return;
+                    }
+                    snapshot = await ResumeV2PortalSnapshotAsync(_lifetime.Token);
                 }
+                if (!IsPortalContextCurrent(expectedLedger, expectedPortalClientId)
+                    || !IsSnapshotOwnedByExpectedClient(snapshot, expectedLedger, expectedPortalClientId))
+                {
+                    return;
+                }
+                snapshotApplied = true;
+                SetPortalSnapshot(snapshot);
             }
             else
             {
@@ -1472,45 +1509,101 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
                 {
                     return;
                 }
-                SetPortalSnapshot(await RefreshPortalSnapshotAsync(DeviceId, _lifetime.Token));
+                var snapshot = await RefreshPortalSnapshotAsync(DeviceId, _lifetime.Token);
+                if (!IsPortalContextCurrent(expectedLedger, expectedPortalClientId)
+                    || !IsSnapshotOwnedByExpectedClient(snapshot, expectedLedger, expectedPortalClientId))
+                {
+                    return;
+                }
+                snapshotApplied = true;
+                SetPortalSnapshot(snapshot);
             }
             if (await StopV2SessionIfServerCompletedAsync())
             {
                 return;
             }
+            if (!IsPortalContextCurrent(expectedLedger, expectedPortalClientId))
+            {
+                return;
+            }
             await RetryPendingV2PackagePurchaseAsync(_lifetime.Token);
+            if (!IsPortalContextCurrent(expectedLedger, expectedPortalClientId))
+            {
+                return;
+            }
             await ApplyPortalActivePackageAsync();
+            if (!IsPortalContextCurrent(expectedLedger, expectedPortalClientId))
+            {
+                return;
+            }
             if (_activeSession is not null && _activeSession.ActivePackage is null)
             {
                 await ActivateQueuedPortalEntitlementQuietlyAsync();
+            }
+            if (!IsPortalContextCurrent(expectedLedger, expectedPortalClientId))
+            {
+                return;
             }
             await SynchronizePendingMinuteBonusAsync();
         }
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
         {
+            if (!IsPortalContextCurrent(expectedLedger, expectedPortalClientId))
+            {
+                return;
+            }
+            if (!snapshotApplied)
+            {
+                MarkPortalTasksStale();
+            }
         }
         catch (RpcException error) when (
             _activeV2Ledger is not null
             && error.StatusCode is StatusCode.Unavailable or StatusCode.DeadlineExceeded)
         {
+            if (!IsPortalContextCurrent(expectedLedger, expectedPortalClientId))
+            {
+                return;
+            }
             ClientLog.RpcFailure("v2.portal", error, "refresh or resume portal");
             _portalMessage = "Портал временно недоступен; локальная сессия продолжает работать.";
             OnPropertyChanged(nameof(AccessMessage));
+            if (!snapshotApplied)
+            {
+                MarkPortalTasksStale();
+            }
         }
         catch (RpcException error) when (
             _activeV2Ledger is not null
             && error.StatusCode is StatusCode.AlreadyExists or StatusCode.NotFound or StatusCode.PermissionDenied)
         {
+            if (!IsPortalContextCurrent(expectedLedger, expectedPortalClientId))
+            {
+                return;
+            }
             ClientLog.RpcFailure("v2.portal", error, "resume active V2 session");
             _activeV2Ledger = null;
+            LogoutPortalClients();
             _accessGate.LockSession("Сессия не подтверждена сервером; требуется оператор");
             _portalMessage = "Сервер не подтвердил активную сессию. Обратитесь к оператору.";
             PublishSessionState();
             PublishAccessState();
             PublishPortalState();
+            if (!snapshotApplied)
+            {
+                MarkPortalTasksStale();
+            }
         }
         catch (DeviceAuthenticationRequiredException)
         {
+            if (!IsPortalContextCurrent(expectedLedger, expectedPortalClientId))
+            {
+                return;
+            }
+            if (!snapshotApplied)
+            {
+                MarkPortalTasksStale();
+            }
             if (_activeV2Ledger is not null)
             {
             _portalMessage = "Не удалось восстановить portal-доступ; локальная сессия сохранена.";
@@ -1524,9 +1617,48 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         }
         catch (Exception)
         {
+            if (!IsPortalContextCurrent(expectedLedger, expectedPortalClientId))
+            {
+                return;
+            }
             _portalMessage = "История временно недоступна";
             OnPropertyChanged(nameof(AccessMessage));
+            if (!snapshotApplied)
+            {
+                MarkPortalTasksStale();
+            }
         }
+    }
+
+    private bool IsPortalContextCurrent(
+        V2LocalSessionLedger? expectedLedger,
+        string? expectedPortalClientId)
+    {
+        if (expectedLedger is not null)
+        {
+            if (_activeV2Ledger is not { } currentLedger
+                || currentLedger.SessionId != expectedLedger.SessionId
+                || currentLedger.ClientId != expectedLedger.ClientId)
+            {
+                return false;
+            }
+        }
+        else if (_activeV2Ledger is not null)
+        {
+            return false;
+        }
+        return expectedPortalClientId is null
+            || string.Equals(_portalSnapshot?.ClientId, expectedPortalClientId, StringComparison.Ordinal);
+    }
+
+    private static bool IsSnapshotOwnedByExpectedClient(
+        ClientPortalSnapshot snapshot,
+        V2LocalSessionLedger? expectedLedger,
+        string? expectedPortalClientId)
+    {
+        var expectedClientId = expectedPortalClientId ?? expectedLedger?.ClientId.ToString();
+        return expectedClientId is null
+            || string.Equals(snapshot.ClientId, expectedClientId, StringComparison.OrdinalIgnoreCase);
     }
 
     private async Task<bool> StopV2SessionIfServerCompletedAsync()
@@ -1560,6 +1692,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
             ClientLog.Exception("v2.ledger", error, "persist operator session stop");
             _portalMessage = "Сервер завершил сеанс; клиент заблокирован до проверки локального ledger.";
             _isV2ServerStopPending = true;
+            LogoutPortalClients();
             _accessGate.LockSession("Требуется сохранить завершение сессии");
             OnPropertyChanged(nameof(AccessMessage));
             PublishSessionState();
@@ -1643,14 +1776,19 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
 
     private async Task ApplyPortalActivePackageAsync(bool required = false)
     {
-        if (_activeV2Ledger is null || _v2Ledger is null) return;
+        var expectedLedger = _activeV2Ledger;
+        if (expectedLedger is null || _v2Ledger is null) return;
+        var expectedPortalClientId = _portalSnapshot?.ClientId;
         if (_portalSnapshot?.ActivePackage is not { } package)
         {
             if (required) throw new InvalidOperationException("Server did not confirm the active package for this ledger");
             return;
         }
+        if (!IsPortalContextCurrent(expectedLedger, expectedPortalClientId)) return;
         if (await _v2Ledger.ReadPendingPortalPackagePurchaseAsync(_lifetime.Token) is not null) return;
+        if (!IsPortalContextCurrent(expectedLedger, expectedPortalClientId)) return;
         var transition = await _v2Ledger.ApplyActivePackageAsync(package, _lifetime.Token);
+        if (!IsPortalContextCurrent(expectedLedger, expectedPortalClientId)) return;
         _activeV2Ledger = transition.Ledger;
         PublishSessionState();
     }
@@ -1668,9 +1806,17 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
             return;
         }
 
+        var expectedLedger = _activeV2Ledger;
+        var expectedPortalClientId = _portalSnapshot?.ClientId;
         try
         {
-            SetPortalSnapshot(await ActivatePortalEntitlementAsync(DeviceId, queued.Id, _lifetime.Token));
+            var snapshot = await ActivatePortalEntitlementAsync(DeviceId, queued.Id, _lifetime.Token);
+            if (!IsPortalContextCurrent(expectedLedger, expectedPortalClientId)
+                || !IsSnapshotOwnedByExpectedClient(snapshot, expectedLedger, expectedPortalClientId))
+            {
+                return;
+            }
+            SetPortalSnapshot(snapshot);
             await ApplyPortalActivePackageAsync(required: true);
         }
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
@@ -1679,6 +1825,10 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         }
         catch (Exception)
         {
+            if (!IsPortalContextCurrent(expectedLedger, expectedPortalClientId))
+            {
+                return;
+            }
             // Пакет может быть вне временного окна или не подходить для зоны.
             // В этом случае сессия всё равно запускается в обычном режиме.
         }
@@ -1694,11 +1844,27 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
             return;
         }
 
+        var expectedLedger = _activeV2Ledger;
+        var expectedPortalClientId = _portalSnapshot?.ClientId;
         try
         {
-            SetPortalSnapshot(await ActivatePortalEntitlementAsync(DeviceId, entitlement.Id, _lifetime.Token));
+            var snapshot = await ActivatePortalEntitlementAsync(DeviceId, entitlement.Id, _lifetime.Token);
+            if (!IsPortalContextCurrent(expectedLedger, expectedPortalClientId)
+                || !IsSnapshotOwnedByExpectedClient(snapshot, expectedLedger, expectedPortalClientId))
+            {
+                return;
+            }
+            SetPortalSnapshot(snapshot);
             await ApplyPortalActivePackageAsync(required: true);
+            if (!IsPortalContextCurrent(expectedLedger, expectedPortalClientId))
+            {
+                return;
+            }
             await RefreshActiveSessionSnapshotQuietlyAsync();
+            if (!IsPortalContextCurrent(expectedLedger, expectedPortalClientId))
+            {
+                return;
+            }
             _portalMessage = string.Empty;
             OnPropertyChanged(nameof(AccessMessage));
         }
@@ -1707,6 +1873,10 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         }
         catch (Exception)
         {
+            if (!IsPortalContextCurrent(expectedLedger, expectedPortalClientId))
+            {
+                return;
+            }
             _portalMessage = "Не удалось активировать пакет. Обновите снимок и повторите.";
             OnPropertyChanged(nameof(AccessMessage));
         }
@@ -2022,7 +2192,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         _activeSession = null;
         _activeV2Ledger = null;
         _sessionTimeProjection.Reset();
-        _clientPortal.Logout();
+        LogoutPortalClients();
         _portalSnapshot = null;
         _portalPasswordResetRequired = false;
         PortalPasswordSetup = string.Empty;
@@ -2330,7 +2500,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         _transferOfferToken = string.Empty;
         _activeSession = null;
         _portalSessionIdempotencyKey = null;
-        _clientPortal.Logout();
+        LogoutPortalClients();
         _portalSnapshot = null;
         _portalPasswordResetRequired = false;
         _accessGate.LockSession("Сессия перенесена на новый ПК. Этот экран будет перезапущен.");
@@ -2438,6 +2608,10 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
                 ? DateTimeOffset.UtcNow
                 : _connection.LastSuccessfulContact,
         };
+        if (state != ClientConnectionState.Online && _portalSnapshot is not null)
+        {
+            _portalTasksStale = true;
+        }
         OnPropertyChanged(nameof(ConnectionMessage));
         OnPropertyChanged(nameof(IsOnline));
         OnPropertyChanged(nameof(CanOpenTransfer));
@@ -2447,6 +2621,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         OnPropertyChanged(nameof(IsPortalRegistrationVisible));
         OnPropertyChanged(nameof(IsManagerEntryVisible));
         OnPropertyChanged(nameof(AccessMessage));
+        PublishPortalTasksState();
     }
 
     public void ApplyV2ServerEventPollResult(int rejectedCount)
@@ -2793,6 +2968,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         _activeSession = null;
         _activeV2Ledger = null;
         _sessionTimeProjection.Reset();
+        LogoutPortalClients();
         _portalSnapshot = null;
         _portalPasswordResetRequired = true;
         _portalMessage = "Администратор сбросил пароль. Задайте новый пароль, чтобы продолжить.";
@@ -2854,6 +3030,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
                 $"stack={error.StackTrace}");
             _isV2MinuteBillingPaused = true;
             _portalMessage = "Не удалось безопасно обновить V2 ledger. Доступ заблокирован до проверки";
+            LogoutPortalClients();
             _accessGate.LockSession("V2 ledger требует проверки");
             PublishSessionState();
             PublishAccessState();
@@ -2939,8 +3116,27 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
     private void SetPortalSnapshot(ClientPortalSnapshot snapshot)
     {
         _portalSnapshot = snapshot;
+        _portalTasksStale = false;
         PublishPortalState();
         PublishSessionState();
+    }
+
+    private void MarkPortalTasksStale()
+    {
+        if (_portalSnapshot is null)
+        {
+            return;
+        }
+        _portalTasksStale = true;
+        PublishPortalTasksState();
+    }
+
+    private void PublishPortalTasksState()
+    {
+        OnPropertyChanged(nameof(ArePortalTasksVisible));
+        OnPropertyChanged(nameof(IsTasksStale));
+        OnPropertyChanged(nameof(TasksStaleSummary));
+        OnPropertyChanged(nameof(PortalTaskRows));
     }
 
     private void PublishPortalState()
@@ -2979,6 +3175,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         OnPropertyChanged(nameof(UpcomingBookingTitle));
         OnPropertyChanged(nameof(UpcomingBookingDetails));
         OnPropertyChanged(nameof(CanActivatePortalEntitlement));
+        PublishPortalTasksState();
     }
 
     private string FormatActivePackageSummary(SessionPackageSnapshot package)
@@ -3052,6 +3249,55 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
 
     private static string FormatMoney(long cents) =>
         (cents / 100m).ToString("N2", CultureInfo.GetCultureInfo("ru-RU")) + " ₽";
+
+    private static string FormatTaskValues(ClientPortalTask task) => task.ProgressUnit switch
+    {
+        "minutes" => $"{FormatTaskMinutes(task.ProgressValue)} из {FormatTaskMinutes(task.ThresholdValue)}",
+        "visits" => $"{task.ProgressValue} из {task.ThresholdValue} визитов",
+        "days" => $"{task.ProgressValue} из {task.ThresholdValue} дней",
+        "cents" => $"{FormatMoney(task.ProgressValue)} из {FormatMoney(task.ThresholdValue)}",
+        _ => $"{task.ProgressValue} из {task.ThresholdValue}",
+    };
+
+    private static string FormatTaskMinutes(long minutes)
+    {
+        var hours = minutes / 60;
+        var remainder = minutes % 60;
+        if (hours > 0)
+        {
+            return remainder == 0 ? $"{hours} ч" : $"{hours} ч {remainder} мин";
+        }
+        return $"{remainder} мин";
+    }
+
+    private static string FormatTaskReward(ClientPortalTask task)
+    {
+        var summary = $"Награда: {FormatMoney(task.RewardBonusCents)}";
+        if (task.AwardedBonusCents > 0)
+        {
+            summary += $" · получено {FormatMoney(task.AwardedBonusCents)}";
+        }
+        if (task.AwardCount > 1)
+        {
+            summary += $" ({task.AwardCount}×)";
+        }
+        return summary;
+    }
+
+    private static string FormatTaskDeadline(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return "Без срока";
+        }
+        return DateTimeOffset.TryParse(
+            value,
+            CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeUniversal,
+            out var timestamp)
+            ? $"Срок: {timestamp.ToLocalTime().ToString("dd.MM.yyyy HH:mm", CultureInfo.GetCultureInfo("ru-RU"))}"
+            : $"Срок: {value}";
+    }
 
     private static string FormatDuration(long minutes)
     {
@@ -3151,7 +3397,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
             && snapshot.ClientId is null
             && !string.IsNullOrWhiteSpace(snapshot.GuestName))
         {
-            _clientPortal.Logout();
+            LogoutPortalClients();
             _portalSnapshot = null;
             _portalMessage = string.Empty;
             _accessGate.OpenUserSession("Гостевая сессия открыта");
@@ -3263,12 +3509,19 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
     private static bool IsInsufficientBalance(RpcException error) =>
         error.Status.Detail.Contains("Insufficient balance", StringComparison.OrdinalIgnoreCase);
 
+    private void LogoutPortalClients()
+    {
+        _clientPortal.Logout();
+        (_v2ClientPortal as IClientPortalGateway)?.Logout();
+    }
+
     private void ApplySessionStopPolicy(bool clearV1PortalState = true)
     {
         if (clearV1PortalState)
         {
             _clientPortal.Logout();
         }
+        (_v2ClientPortal as IClientPortalGateway)?.Logout();
         _portalSnapshot = null;
         _portalPasswordResetRequired = false;
         PortalPasswordSetup = string.Empty;
@@ -3295,3 +3548,10 @@ public sealed record PortalEntitlementRow(
     string StatusSummary,
     string RemainingSummary,
     bool IsActive);
+
+public sealed record PortalTaskRow(
+    string Title,
+    string ConditionSummary,
+    string ProgressSummary,
+    string RewardSummary,
+    string DeadlineSummary);

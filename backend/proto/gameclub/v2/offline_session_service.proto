@@ -273,6 +273,7 @@ message OfflinePortalSnapshot {
   OfflineBonusWallet bonus_wallet = 16;
   // Подтверждённая активация без повторной покупки или замены ledger.
   SignedOfflineSessionSnapshot active_package = 17;
+  repeated OfflinePortalTask tasks = 18;
 }
 
 message OfflineBonusWallet {
@@ -280,6 +281,20 @@ message OfflineBonusWallet {
   sint64 available_cents = 2;
   sint64 reserved_cents = 3;
   sint64 pending_cents = 4;
+}
+
+message OfflinePortalTask {
+  string id = 1;
+  string title = 2;
+  string condition_summary = 3;
+  string progress_unit = 4;
+  sint64 progress_value = 5;
+  sint64 threshold_value = 6;
+  bool repeatable = 7;
+  string deadline_at = 8;
+  sint64 reward_bonus_cents = 9;
+  sint64 awarded_bonus_cents = 10;
+  uint32 award_count = 11;
 }
 
 message OfflinePaymentPart {
