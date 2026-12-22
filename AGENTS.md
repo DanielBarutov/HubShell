@@ -17,7 +17,8 @@ Use the ponytail plugin for all work, without exception.
 
 - Any new task is first recorded in YouGile via MCP `yougile` (HubShell project/board, project prefix `TASK`): create the card and move it to `В работе`, then start changes. All work must be reflected in YouGile.
 - YouGile task IDs look like `TASK-66`. For a known ID call `get_task_data({id: "TASK-66", cursor: null})` directly: do not use `PRI-`, `taskId`, or `search_tasks` for it. YouGile schemas are strict — pass all required parameters, using `null` for unused ones (including `cursor` on the first page).
-- Use `<type>(<scope>): <description>` for new YouGile card and GitHub issue titles (scope required), e.g. `fix(updater): explain rollback`. Do not rename existing cards or issues.
+- At grooming, title new YouGile tasks as `<type>(<scope>): <description>`: write `type` and the required `scope` in lowercase English and the description in Russian, e.g. `fix(updater): объяснить откат`.
+- Use `<type>(<scope>): <description>` for new GitHub issue titles (scope required), e.g. `fix(updater): explain rollback`. Do not rename existing cards or issues.
 - Board columns: `Backlog → В работе → На проверку на Windows → Выполнено`. Keep status current and move the task across the board: start — `В работе`; ready for verification — `На проверку на Windows` (if no Windows check is required and the result is already verified — `Выполнено`); after acceptance/completion — `Выполнено`. Never leave a task in a stale status.
 - If a task sent to `На проверку на Windows` is taken back into work, move it back to `В работе` first, then continue working on it.
 - Keep the card current: subtasks, checklists, GitHub issue links, verification results, and blockers. Split large tasks (>~500 lines or multiple PRs) into an epic and subtasks. At the end, status and checklists must match reality.
@@ -34,7 +35,7 @@ Use the ponytail plugin for all work, without exception.
 ## Repository work
 
 - Run all commands from the HubShell root: Python — `uv run --directory ./backend ...`, web — `npm --prefix ./frontend ...`, Windows scripts — `./win-client/scripts/...` (PowerShell: build paths from `$PSScriptRoot`).
-- All commit messages must follow Conventional Commits: `<type>(<scope>): <description>` (scope required), e.g. `fix(updater): handle rollback`.
+- Write Git commit messages in English, including squash commits. Use Conventional Commits `<type>(<scope>): <description>` with a lowercase English type and a required lowercase English scope, e.g. `fix(updater): handle rollback`. Check outgoing commit titles before pushing.
 - First study existing code, interfaces, and Git changes. Do not overwrite others' work or refactor neighboring modules without a task.
 - Make small, verifiable changes. Do not add "for future" services, dependencies, abstraction layers, or screens.
 - Accompany behavior changes with contracts, plans, migrations, and tests. Keep shared protobuf schemas in one place.
