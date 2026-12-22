@@ -288,6 +288,10 @@ public sealed class WindowsClientHost : IClientHost
         ViewModel.TrackBackgroundTask(ViewModel.RunHeartbeatLoopAsync());
         ViewModel.TrackBackgroundTask(ViewModel.RunAccessLockLoopAsync());
         ViewModel.TrackBackgroundTask(ViewModel.RunSessionCountdownLoopAsync());
+        ViewModel.TrackBackgroundTask(new V2GameLaunchTracker(
+            _v2Ledger,
+            new ProcessGameProbe(),
+            () => ViewModel.AccessMode == AccessMode.User).RunAsync(ViewModel.LifetimeToken));
         ViewModel.TrackBackgroundTask(ActivateEnrollmentAsync());
     }
 

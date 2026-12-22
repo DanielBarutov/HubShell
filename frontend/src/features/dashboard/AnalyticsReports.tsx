@@ -5,6 +5,7 @@ import {
   CalendarDays,
   Clock3,
   Computer,
+  Gamepad2,
   ShoppingCart,
   Timer,
   TrendingUp,
@@ -21,13 +22,19 @@ import type {
   BackendAnalyticsOverview,
   BackendAnalyticsV2Dashboard,
   BackendAnalyticsV2Metric,
+  BackendGameUsage,
   BackendPaymentMethod,
   BackendTopClient,
   BackendTopProduct,
   FinanceJournalMetric,
 } from "../../api";
 import { MetricCard } from "../../shared/components/MetricCard";
-import type { MetricInfoData } from "../../shared/components/MetricInfo";
+import { MetricInfo, type MetricInfoData } from "../../shared/components/MetricInfo";
+import {
+  GAME_HOURS_INFO,
+  GAME_PLAYERS_INFO,
+  formatGamePlayedTime,
+} from "../../shared/gameUsage";
 import { productCategoryLabel, type AnalyticsDataState } from "./analytics";
 
 export type AnalyticsSeries = {
@@ -465,6 +472,71 @@ export function TopProductsTable({
   );
 }
 
+export function GameUsageTable({
+  games,
+  info,
+}: {
+  games: BackendGameUsage[];
+  info: MetricInfoData;
+}) {
+  return (
+    <section className="card gap-3 border border-primary/25! bg-base-100/85! p-4 text-base-content! shadow-[0_14px_38px_rgba(0,0,0,0.2)] backdrop-blur-md">
+      <header className="flex items-start justify-between gap-3">
+        <div className="flex items-start gap-2.5">
+          <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary/12 text-primary">
+            <Gamepad2 size={16} />
+          </span>
+          <div>
+            <h3>Популярность игр</h3>
+            <p>Часы запуска и уникальные игроки за период</p>
+          </div>
+        </div>
+        <MetricInfo title="Популярность игр" info={info} />
+      </header>
+      <p className="text-xs text-base-content/60!">
+        Часы запуска: учитывается время работы процесса игры; при параллельном
+        запуске сумма часов разных игр может превышать длительность сессий.
+      </p>
+      <div className="flex flex-wrap items-center gap-3 text-xs text-base-content/60!">
+        <span className="inline-flex items-center gap-1">
+          Часы запуска
+          <MetricInfo title="Часы запуска игр" info={GAME_HOURS_INFO} />
+        </span>
+        <span className="inline-flex items-center gap-1">
+          Уникальные игроки
+          <MetricInfo title="Уникальные игроки" info={GAME_PLAYERS_INFO} />
+        </span>
+      </div>
+      {games.length ? (
+        <div className="analytics-table-scroll overflow-x-auto">
+          <table className="analytics-data-table table table-sm w-full text-sm">
+            <thead>
+              <tr>
+                <th scope="col">Игра</th>
+                <th scope="col">Часы запуска</th>
+                <th scope="col">Уникальных игроков</th>
+              </tr>
+            </thead>
+            <tbody>
+              {games.map((game) => (
+                <tr key={game.game_key}>
+                  <th scope="row">{game.game_name}</th>
+                  <td>{formatGamePlayedTime(game.played_seconds)}</td>
+                  <td>{game.unique_player_count.toLocaleString("ru-RU")}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <div className="analytics-report-empty rounded-lg border border-dashed border-primary/25! bg-base-200/35 p-5 text-center text-sm text-base-content/60!">
+          Нет подтверждённых запусков игр за период
+        </div>
+      )}
+    </section>
+  );
+}
+
 export function TopClientsTable({
   clients,
   onClient,
@@ -725,6 +797,7 @@ export function AnalyticsReportContent({
     guests: MetricInfoData;
     productRevenue: MetricInfoData;
     productSales: MetricInfoData;
+    games: MetricInfoData;
   };
   stateLabel: (state: AnalyticsDataState) => string;
   money: (cents: number) => string;
@@ -1431,6 +1504,9 @@ export function AnalyticsReportContent({
       <div className="analytics-report-grid mb-4 grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.6fr)_minmax(280px,0.75fr)]">
         <PaymentMethodsTable finance={finance} methods={paymentMethods} />
         <TopClientsTable clients={overview.top_clients} onClient={onClient} />
+      </div>
+      <div className="mb-4">
+        <GameUsageTable games={overview.games} info={metricInfo.games} />
       </div>
     </>
   );

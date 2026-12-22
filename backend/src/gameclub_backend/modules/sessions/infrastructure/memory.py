@@ -3,10 +3,11 @@ from __future__ import annotations
 import asyncio
 import builtins
 import datetime
+import typing
 import uuid
 
 from gameclub_backend.modules.sessions.application.ports import CompletedVisit, VisitPosition
-from gameclub_backend.modules.sessions.domain import Session, SessionStatus
+from gameclub_backend.modules.sessions.domain import GameLaunchInterval, Session, SessionStatus
 
 
 class InMemorySessionRepository:
@@ -119,3 +120,34 @@ class InMemorySessionRepository:
             if session.idempotency_key:
                 self._idempotency[session.idempotency_key] = session.id
             return session
+
+
+class InMemoryGameLaunchIntervalRepository:
+    """Подтверждённые интервалы запуска игр для локального режима и тестов."""
+
+    def __init__(self) -> None:
+        self._items: dict[uuid.UUID, GameLaunchInterval] = {}
+        self._by_operation: dict[uuid.UUID, uuid.UUID] = {}
+        self._lock = asyncio.Lock()
+
+    async def save(self, transaction: typing.Any, interval: GameLaunchInterval) -> None:
+        del transaction
+        async with self._lock:
+            if interval.event_id in self._items or interval.operation_id in self._by_operation:
+                return
+            self._items[interval.event_id] = interval
+            self._by_operation[interval.operation_id] = interval.event_id
+
+    async def list_overlapping(
+        self,
+        start_at: datetime.datetime,
+        end_at: datetime.datetime,
+        client_id: uuid.UUID | None = None,
+    ) -> builtins.list[GameLaunchInterval]:
+        return [
+            item
+            for item in self._items.values()
+            if item.started_at < end_at
+            and item.ended_at > start_at
+            and (client_id is None or item.client_id == client_id)
+        ]

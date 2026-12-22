@@ -1,14 +1,23 @@
+import dataclasses
 import datetime
 import uuid
 
 from gameclub_backend.application.errors import ApplicationError, ErrorCode
-from gameclub_backend.modules.analytics.application.ports import AnalyticsRepository
+from gameclub_backend.modules.analytics.application.ports import (
+    AnalyticsRepository,
+    GameUsageReadPort,
+)
 from gameclub_backend.modules.analytics.domain import AnalyticsOverview, ClientAnalytics
 
 
 class AnalyticsService:
-    def __init__(self, repository: AnalyticsRepository) -> None:
+    def __init__(
+        self,
+        repository: AnalyticsRepository,
+        game_usage: GameUsageReadPort | None = None,
+    ) -> None:
         self._repository = repository
+        self._game_usage = game_usage
 
     async def overview(
         self,
@@ -17,7 +26,13 @@ class AnalyticsService:
         limit: int = 10,
     ) -> AnalyticsOverview:
         start_at, end_at = self._validate_period(start_at, end_at)
-        return await self._repository.overview(start_at, end_at, max(1, min(limit, 50)))
+        result = await self._repository.overview(start_at, end_at, max(1, min(limit, 50)))
+        if self._game_usage is not None:
+            result = dataclasses.replace(
+                result,
+                games=await self._game_usage.club_games(start_at, end_at),
+            )
+        return result
 
     async def client(
         self,
@@ -30,6 +45,11 @@ class AnalyticsService:
         result = await self._repository.client(client_id, start_at, end_at, max(1, min(limit, 50)))
         if result is None:
             raise ApplicationError(ErrorCode.NOT_FOUND, "Client not found")
+        if self._game_usage is not None:
+            result = dataclasses.replace(
+                result,
+                games=await self._game_usage.client_games(client_id, start_at, end_at),
+            )
         return result
 
     @staticmethod

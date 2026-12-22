@@ -1,5 +1,29 @@
 # Verification matrix
 
+### 2026-12-22 — интервалы запуска игр и отчёт клуба/клиента (TASK-83/84/79)
+
+Backend: `uv run --directory ./backend pytest tests/test_game_launch_intervals.py
+tests/test_game_launch_intervals_api.py tests/test_game_launch_intervals_postgres.py
+tests/test_v2_event_contract.py tests/test_v2_generated_imports.py
+tests/test_analytics_v2_api.py tests/test_sales_analytics.py -q` — 68 passed,
+2 skipped (PostgreSQL без `GAMECLUB_TEST_POSTGRES_DSN`); Ruff check/format по
+изменённым файлам; `alembic heads` — `20261222_0101 (head)`.
+
+Frontend: `typecheck`, 27 тестов (`GamesAnalytics.test.tsx`,
+`ClientsScreen.test.tsx`, `analytics.test.ts`), production build.
+
+Win-client: `dotnet test win-client/tests/GameClub.Client.Tests.csproj -c Release
+-p:Platform=x64` с внешним исключением чужого `PortalTaskDisplayTests.cs`
+(`CustomBeforeMicrosoftCommonTargets=.../exclude-portal.targets`) — 497 passed;
+scoped `V2GameLaunchTracker` — 17 passed; сборка
+`GameClub.Client.Windows.csproj` Release x64 без предупреждений/ошибок.
+
+BugHunter: `CHANGES_REQUIRED` три раза (8, 4 и 2 находки), все исправлены и
+проверены Tester; по решению пользователя финальный свежий прогон после
+последних двух исправлений не запускался. Не проверены PostgreSQL с реальным
+DSN/миграциями, живой Kafka/Compose, ручной браузер, нативный Windows.
+
+
 ### 2026-12-22 — задания и награды в Windows-клиенте (TASK-80)
 
 Добавлен read-only `OfflinePortalSnapshot.tasks = 18` (`OfflinePortalTask`):

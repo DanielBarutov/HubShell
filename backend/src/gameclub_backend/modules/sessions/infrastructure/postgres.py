@@ -30,7 +30,11 @@ from gameclub_backend.modules.sessions.application.v2_transfer import (
     V2TransferReservation,
     V2TransferStatus,
 )
-from gameclub_backend.modules.sessions.domain import Session, SessionStatus
+from gameclub_backend.modules.sessions.domain import (
+    GameLaunchInterval,
+    Session,
+    SessionStatus,
+)
 
 
 class SessionBase(DeclarativeBase):
@@ -193,6 +197,52 @@ class SessionModel(SessionBase):
         )
 
 
+class GameLaunchIntervalModel(SessionBase):
+    __tablename__ = "game_launch_intervals"
+
+    event_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    operation_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False, unique=True)
+    session_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False, index=True)
+    client_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False, index=True)
+    device_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    game_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    started_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, index=True
+    )
+    ended_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    occurred_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    confirmed_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    def to_domain(self) -> GameLaunchInterval:
+        return GameLaunchInterval(
+            event_id=self.event_id,
+            operation_id=self.operation_id,
+            session_id=self.session_id,
+            client_id=self.client_id,
+            device_id=self.device_id,
+            game_key=self.game_key,
+            started_at=self.started_at,
+            ended_at=self.ended_at,
+            occurred_at=self.occurred_at,
+            confirmed_at=self.confirmed_at,
+        )
+
+    @classmethod
+    def from_domain(cls, interval: GameLaunchInterval) -> GameLaunchIntervalModel:
+        return cls(
+            event_id=interval.event_id,
+            operation_id=interval.operation_id,
+            session_id=interval.session_id,
+            client_id=interval.client_id,
+            device_id=interval.device_id,
+            game_key=interval.game_key,
+            started_at=interval.started_at,
+            ended_at=interval.ended_at,
+            occurred_at=interval.occurred_at,
+            confirmed_at=interval.confirmed_at,
+        )
+
+
 async def read_session_in_transaction(
     transaction: AsyncSession, session_id: uuid.UUID, *, for_update: bool = False
 ) -> Session | None:
@@ -316,6 +366,36 @@ class PostgresSessionRepository:
                 return await PostgresSessionTransactionWriter(self._release_admission).save(
                     db_session, session
                 )
+
+
+class PostgresGameLaunchIntervalTransactionWriter:
+    """Пишет подтверждённый интервал игры в транзакции вызывающего кода."""
+
+    async def save(self, transaction: AsyncSession, interval: GameLaunchInterval) -> None:
+        transaction.add(GameLaunchIntervalModel.from_domain(interval))
+
+
+class PostgresGameLaunchIntervalRepository:
+    """Читает подтверждённые интервалы игр для отчётов без доступа к чужим моделям."""
+
+    def __init__(self, engine_provider: EngineProvider) -> None:
+        self._engine_provider = engine_provider
+
+    async def list_overlapping(
+        self,
+        start_at: datetime.datetime,
+        end_at: datetime.datetime,
+        client_id: uuid.UUID | None = None,
+    ) -> builtins.list[GameLaunchInterval]:
+        query = select(GameLaunchIntervalModel).where(
+            GameLaunchIntervalModel.started_at < end_at,
+            GameLaunchIntervalModel.ended_at > start_at,
+        )
+        if client_id is not None:
+            query = query.where(GameLaunchIntervalModel.client_id == client_id)
+        async with open_session(self._engine_provider) as session:
+            rows = await session.scalars(query.order_by(GameLaunchIntervalModel.started_at))
+            return [row.to_domain() for row in rows]
 
 
 class PostgresSessionTransactionWriter:

@@ -1,5 +1,36 @@
 # GameClub / HubShell — сводка проекта
 
+### 2026-12-22 — подтверждённые интервалы запуска игр и отчёт (TASK-83/84/79)
+
+V2-событие `game_launch_interval` (`events.proto` enum 13) с payload только
+`game_key`/`started_at`/`ended_at` и snapshot binding; каталог 8 известных игр.
+Sessions хранит подтверждённые интервалы в `game_launch_intervals`
+(additive-миграция `20261219_0101`), reconciliation проверяет lease/device/
+snapshot/sequence/hash-chain, строгий набор ключей и обрезает интервалы по
+границам сессии и `occurred_at` (включая закрытую сессию). Аналитика отдаёт
+`games` (`game_key`, `game_name`, `played_seconds`, `unique_player_count`) в
+`/api/v1/analytics/overview` и `/api/v1/analytics/clients/{id}`: объединение
+пересечений/соседних интервалов, обрезка по периоду `[start_at, end_at)`,
+точные доли секунд до суммирования. Frontend показывает «Популярность игр» на
+вкладке «Обзор» и игры в карточке клиента с info-подсказками, форматом
+0 с/минуты/часы и предупреждением, что сумма часов разных игр может превышать
+длительность сессий. Windows-клиент ведёт 60-секундные замеры известных игр
+только в пользовательской сессии, пишет интервалы в durable V2 outbox;
+плановые монотонные тики, проверка режима User и identity ledger в точке
+фиксации записи.
+
+Проверено на Linux: backend targeted 68 passed / 2 skipped (PostgreSQL без
+`GAMECLUB_TEST_POSTGRES_DSN`), Ruff/format, `alembic heads` — `20261222_0101`;
+frontend 27 тестов, typecheck и production build; .NET scoped 17/17, полный
+`GameClub.Client.Tests` — 497/497 с внешним исключением чужого некомпилируемого
+`PortalTaskDisplayTests.cs`, сборка Windows-проекта Release x64 без
+предупреждений/ошибок; `git diff --check`. BugHunter: три раунда
+(`CHANGES_REQUIRED` → 8, 4 и 2 находки), все исправлены и подтверждены Tester;
+свежий BugHunter после последних двух исправлений не запускался по решению
+пользователя (`APPROVED` не выносился). Не проверены PostgreSQL с DSN, живой
+Kafka/Compose, браузер и нативный Windows.
+
+
 ### 2026-12-22 — задания и награды в Windows-клиенте (TASK-80)
 
 В `OfflinePortalSnapshot` добавлен read-only `tasks = 18` (`OfflinePortalTask`):

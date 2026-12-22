@@ -12,5 +12,18 @@ public interface IV2LocalLedgerStore
 
     Task WriteAsync(
         V2LocalLedgerStorageSnapshot snapshot,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Func<bool>? canCommit = null);
+}
+
+/// <summary>
+/// Запись отклонена проверкой <c>canCommit</c> непосредственно перед атомарной
+/// заменой файла: новый снимок не зафиксирован.
+/// </summary>
+public sealed class V2LocalLedgerCommitRejectedException : Exception
+{
+    public V2LocalLedgerCommitRejectedException()
+        : base("V2 local ledger commit was rejected")
+    {
+    }
 }

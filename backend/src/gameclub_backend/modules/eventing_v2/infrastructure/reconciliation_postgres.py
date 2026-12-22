@@ -12,6 +12,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from gameclub.v2 import offline_session_snapshot_pb2
 from gameclub_backend.application.audit import AuditEvent
+from gameclub_backend.game_catalog import is_known_game
 from gameclub_backend.infrastructure.audit_postgres import AuditEventModel
 from gameclub_backend.infrastructure.database import EngineProvider, open_session
 from gameclub_backend.infrastructure.postgres_locks import lock_advisory_xact
@@ -43,12 +44,20 @@ from gameclub_backend.modules.eventing_v2.infrastructure.postgres import (
     lock_v2_client_session,
 )
 from gameclub_backend.modules.sessions.application.ports import (
+    GameLaunchIntervalTransactionWriter,
     SessionTransactionReader,
     SessionTransactionWriter,
 )
-from gameclub_backend.modules.sessions.domain import SessionStatus
+from gameclub_backend.modules.sessions.domain import (
+    GameLaunchInterval,
+    SessionStatus,
+    game_launch_bounds,
+)
 
 CONSUMER_NAME = "client_session_facts"
+GAME_LAUNCH_INTERVAL_FIELDS = frozenset(
+    {"game_key", "started_at", "ended_at", "snapshot_id", "snapshot_version"}
+)
 ALLOWED_CLIENT_FACT_TYPES = frozenset(
     {
         V2EventType.LOGIN_GRANT_CONSUMED,
@@ -59,6 +68,7 @@ ALLOWED_CLIENT_FACT_TYPES = frozenset(
         V2EventType.BONUS_PAYMENT_DISABLED,
         V2EventType.PACKAGE_BURNED,
         V2EventType.SESSION_STOPPED,
+        V2EventType.GAME_LAUNCH_INTERVAL,
     }
 )
 
@@ -161,12 +171,14 @@ class PostgresV2ClientFactReconciliationRepository:
         *,
         clients: ClientBalanceTransactionWriter,
         read_session: SessionTransactionReader,
+        game_launch_intervals: GameLaunchIntervalTransactionWriter | None = None,
     ) -> None:
         self._engine_provider = engine_provider
         self._clients = clients
         self._session_writer = session_writer
         self._entitlement_writer = entitlement_writer
         self._read_session = read_session
+        self._game_launch_intervals = game_launch_intervals
 
     async def accept(self, event: V2Event) -> V2ClientFactResult:
         if event.event_type not in ALLOWED_CLIENT_FACT_TYPES:
@@ -237,6 +249,50 @@ class PostgresV2ClientFactReconciliationRepository:
                     )
 
                 now = datetime.datetime.now(datetime.UTC)
+                if event.event_type is V2EventType.GAME_LAUNCH_INTERVAL:
+                    payload = json.loads(event.payload_json)
+                    server_session = await self._read_session(session, event.session_id)
+                    if server_session is None:
+                        return V2ClientFactResult(
+                            V2ClientFactStatus.CONFLICT,
+                            event.event_id,
+                            event.operation_id,
+                            "Сессия для интервала игры не найдена",
+                        )
+                    bounds = game_launch_bounds(
+                        datetime.datetime.fromisoformat(payload["started_at"]),
+                        datetime.datetime.fromisoformat(payload["ended_at"]),
+                        session_started_at=server_session.started_at,
+                        session_ended_at=(
+                            server_session.ended_at
+                            if server_session.status is SessionStatus.COMPLETED
+                            else None
+                        ),
+                        occurred_at=event.occurred_at,
+                    )
+                    if bounds is not None:
+                        if self._game_launch_intervals is None:
+                            return V2ClientFactResult(
+                                V2ClientFactStatus.CONFLICT,
+                                event.event_id,
+                                event.operation_id,
+                                "Хранилище интервалов игры недоступно",
+                            )
+                        await self._game_launch_intervals.save(
+                            session,
+                            GameLaunchInterval(
+                                event_id=event.event_id,
+                                operation_id=event.operation_id,
+                                session_id=event.session_id,
+                                client_id=event.client_id,
+                                device_id=event.device_id,
+                                game_key=payload["game_key"],
+                                started_at=bounds[0],
+                                ended_at=bounds[1],
+                                occurred_at=event.occurred_at,
+                                confirmed_at=now,
+                            ),
+                        )
                 if (
                     event.event_type in (V2EventType.PACKAGE_CONSUMED, V2EventType.PACKAGE_BURNED)
                     and self._entitlement_writer is not None
@@ -475,6 +531,13 @@ class PostgresV2ClientFactReconciliationRepository:
             and server_session.ended_at is not None
             and event.occurred_at <= server_session.ended_at
         )
+        late_game_interval = (
+            lease_matches
+            and session_matches
+            and server_session.status is SessionStatus.COMPLETED
+            and server_session.ended_at is not None
+            and event.event_type is V2EventType.GAME_LAUNCH_INTERVAL
+        )
         acknowledges_closed_session = (
             lease_matches
             and session_matches
@@ -483,7 +546,12 @@ class PostgresV2ClientFactReconciliationRepository:
             and event.occurred_at > server_session.ended_at
             and event.event_type is V2EventType.SESSION_STOPPED
         )
-        if not (active_session_lease or fact_occurred_before_stop or acknowledges_closed_session):
+        if not (
+            active_session_lease
+            or fact_occurred_before_stop
+            or late_game_interval
+            or acknowledges_closed_session
+        ):
             return None, False
         return lease, acknowledges_closed_session
 
@@ -511,6 +579,7 @@ class PostgresV2ClientFactReconciliationRepository:
             V2EventType.BONUS_PAYMENT_DISABLED,
             V2EventType.PACKAGE_CONSUMED,
             V2EventType.PACKAGE_BURNED,
+            V2EventType.GAME_LAUNCH_INTERVAL,
         ):
             return True
         try:
@@ -519,6 +588,27 @@ class PostgresV2ClientFactReconciliationRepository:
             return False
         if not isinstance(payload, dict):
             return False
+        if event.event_type is V2EventType.GAME_LAUNCH_INTERVAL:
+            if set(payload) != GAME_LAUNCH_INTERVAL_FIELDS:
+                return False
+            started_raw = payload.get("started_at")
+            ended_raw = payload.get("ended_at")
+            if not (
+                is_known_game(payload.get("game_key"))
+                and isinstance(started_raw, str)
+                and isinstance(ended_raw, str)
+            ):
+                return False
+            try:
+                started_at = datetime.datetime.fromisoformat(started_raw)
+                ended_at = datetime.datetime.fromisoformat(ended_raw)
+            except ValueError:
+                return False
+            return (
+                started_at.tzinfo is not None
+                and ended_at.tzinfo is not None
+                and started_at < ended_at
+            )
         if event.event_type is V2EventType.BONUS_PAYMENT_DISABLED:
             try:
                 uuid.UUID(payload.get("bonus_grant_id", ""))

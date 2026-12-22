@@ -31,6 +31,7 @@ from gameclub_backend.modules.eventing_v2.infrastructure.reconciliation_postgres
     PostgresV2ClientFactReconciliationRepository,
 )
 from gameclub_backend.modules.sessions.infrastructure.postgres import (
+    PostgresGameLaunchIntervalTransactionWriter,
     PostgresSessionTransactionWriter,
     read_session_in_transaction,
 )
@@ -97,6 +98,7 @@ async def prepare_client_facts_consumer() -> None:
             entitlement_writer=PostgresEntitlementTransactionWriter(),
             clients=PostgresClientBalanceTransactionWriter(),
             read_session=read_session_in_transaction,
+            game_launch_intervals=PostgresGameLaunchIntervalTransactionWriter(),
         )
     )
     _consumer = V2ClientFactsConsumer(

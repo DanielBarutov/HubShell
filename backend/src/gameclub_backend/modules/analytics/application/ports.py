@@ -2,7 +2,7 @@ import datetime
 import typing
 import uuid
 
-from gameclub_backend.modules.analytics.domain import AnalyticsOverview, ClientAnalytics
+from gameclub_backend.modules.analytics.domain import AnalyticsOverview, ClientAnalytics, GameUsage
 from gameclub_backend.modules.analytics.finance import (
     FinanceFactsSnapshot,
     FinanceFilters,
@@ -29,6 +29,21 @@ class AnalyticsRepository(typing.Protocol):
         limit: int,
     ) -> ClientAnalytics | None:
         """Aggregate one client without changing any business data."""
+
+
+class GameUsageReadPort(typing.Protocol):
+    async def club_games(
+        self, start_at: datetime.datetime, end_at: datetime.datetime
+    ) -> tuple[GameUsage, ...]:
+        """Read confirmed club game usage for the period."""
+
+    async def client_games(
+        self,
+        client_id: uuid.UUID,
+        start_at: datetime.datetime,
+        end_at: datetime.datetime,
+    ) -> tuple[GameUsage, ...]:
+        """Read confirmed game usage of one client for the period."""
 
 
 class FinanceAnalyticsRepository(typing.Protocol):

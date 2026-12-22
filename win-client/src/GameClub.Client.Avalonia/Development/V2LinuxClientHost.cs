@@ -18,6 +18,7 @@ public sealed class V2LinuxClientHost : IClientHost
         "test-contour=11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=";
 
     private readonly V2DeviceEnrollmentTokenProvider _enrollment;
+    private readonly V2LocalLedgerCoordinator _ledger;
     private readonly V2LocalLedgerRecoveryCoordinator _recovery;
     private readonly HttpClient _eventsHttpClient;
     private readonly V2ClientOutboxWorker _outboxWorker;
@@ -41,7 +42,7 @@ public sealed class V2LinuxClientHost : IClientHost
             $"v2 linux host configured environment={environment} grpc={grpcAddress} events={eventsAddress}");
         _enrollment = new V2DeviceEnrollmentTokenProvider(grpcAddress, environment);
         var backend = new V2GrpcBackendClient(grpcAddress, _enrollment);
-        var ledger = new V2LocalLedgerCoordinator(new JsonV2LocalLedgerStore());
+        var ledger = _ledger = new V2LocalLedgerCoordinator(new JsonV2LocalLedgerStore());
         _recovery = new V2LocalLedgerRecoveryCoordinator(ledger);
         _eventsHttpClient = new HttpClient();
         _outboxWorker = new V2ClientOutboxWorker(
@@ -96,6 +97,10 @@ public sealed class V2LinuxClientHost : IClientHost
             ViewModel.TrackBackgroundTask(ViewModel.RunHeartbeatLoopAsync());
             ViewModel.TrackBackgroundTask(ViewModel.RunAccessLockLoopAsync());
             ViewModel.TrackBackgroundTask(ViewModel.RunSessionCountdownLoopAsync());
+            ViewModel.TrackBackgroundTask(new V2GameLaunchTracker(
+                _ledger,
+                new ProcessGameProbe(),
+                () => ViewModel.AccessMode == AccessMode.User).RunAsync(ViewModel.LifetimeToken));
             ViewModel.TrackBackgroundTask(ActivateEnrollmentAsync());
         }
         catch (Exception error)

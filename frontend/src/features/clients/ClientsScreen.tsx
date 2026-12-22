@@ -28,7 +28,9 @@ import { ClientHistory } from "./ClientHistory";
 import { ClientLoyalty } from "./ClientLoyalty";
 import { formatRussianPhone, getSearchField } from "../../shared/formatters";
 import { PanelHeader } from "../../shared/components/PanelHeader";
+import { MetricInfo } from "../../shared/components/MetricInfo";
 import { MetricDecoration } from "../../shared/components/MetricCard";
+import { GAME_USAGE_INFO, formatGamePlayedTime } from "../../shared/gameUsage";
 import type { Client, Workstation } from "../../types";
 
 export function ClientsView({
@@ -772,6 +774,36 @@ export function ClientPanel({
               ))}
             </div>
           )}
+          <div className="client-games mt-2">
+            <div className="flex items-center gap-1">
+              <span className="text-sm text-base-content/40!">
+                Игры за период
+              </span>
+              <MetricInfo title="Игры за период" info={GAME_USAGE_INFO} />
+            </div>
+            <p className="mt-1 text-xs text-base-content/60!">
+              Часы запуска: учитывается время работы процесса игры; при
+              параллельном запуске сумма часов разных игр может превышать
+              длительность сессий.
+            </p>
+            {analytics.games.length > 0 ? (
+              <ul className="mt-1 flex flex-col gap-1 text-sm">
+                {analytics.games.map((game) => (
+                  <li
+                    className="flex items-center justify-between gap-2"
+                    key={game.game_key}
+                  >
+                    <span>{game.game_name}</span>
+                    <strong>{formatGamePlayedTime(game.played_seconds)}</strong>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-xs text-base-content/60!">
+                Подтверждённых запусков игр за период нет
+              </p>
+            )}
+          </div>
         </div>
       )}
       {loading && (

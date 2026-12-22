@@ -12,6 +12,7 @@ from gameclub_backend.modules.direct_payments.domain import GuestSessionPayment
 from gameclub_backend.modules.entitlements.domain import Entitlement
 from gameclub_backend.modules.reservations.domain import Reservation
 from gameclub_backend.modules.sessions.domain import (
+    GameLaunchInterval,
     Session,
     SessionTimeNotification,
     SessionTransferOffer,
@@ -26,6 +27,21 @@ class CompletedVisit:
     id: uuid.UUID
     started_at: datetime.datetime
     ended_at: datetime.datetime
+
+
+class GameLaunchIntervalTransactionWriter(typing.Protocol):
+    async def save(self, transaction: typing.Any, interval: GameLaunchInterval) -> None:
+        """Save a confirmed launch interval in a caller-owned transaction."""
+
+
+class GameLaunchIntervalRepository(typing.Protocol):
+    async def list_overlapping(
+        self,
+        start_at: datetime.datetime,
+        end_at: datetime.datetime,
+        client_id: uuid.UUID | None = None,
+    ) -> builtins.list[GameLaunchInterval]:
+        """Return confirmed intervals overlapping [start_at, end_at)."""
 
 
 class SessionRepository(typing.Protocol):

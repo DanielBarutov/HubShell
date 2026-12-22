@@ -25,6 +25,7 @@ class V2EventType(enum.StrEnum):
     SESSION_STOPPED = "session_stopped"
     BALANCE_CREDIT_APPLIED = "balance_credit_applied"
     RECONCILIATION_COMPLETED = "reconciliation_completed"
+    GAME_LAUNCH_INTERVAL = "game_launch_interval"
 
 
 class V2InboxStatus(enum.StrEnum):

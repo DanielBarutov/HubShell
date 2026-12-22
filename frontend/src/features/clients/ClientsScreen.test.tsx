@@ -76,6 +76,107 @@ describe("Группа клиента в карточке", () => {
     confirm.mockRestore();
   });
 
+  it("показывает часы игр в статистике клиента", async () => {
+    const api = clientApi();
+    api.getClientAnalytics = vi.fn().mockResolvedValue({
+      client_id: client.id,
+      nickname: client.nickname,
+      phone: client.phone,
+      start_at: "2026-11-01T00:00:00.000Z",
+      end_at: "2026-12-01T00:00:00.000Z",
+      played_minutes: 120,
+      played_hours: 2,
+      session_count: 1,
+      average_session_minutes: 120,
+      session_spend_cents: 0,
+      product_spend_cents: 0,
+      total_spend_cents: 0,
+      product_units: 0,
+      product_cost_cents: 0,
+      first_session_at: null,
+      last_session_at: null,
+      last_purchase_at: null,
+      favorite_products: [],
+      daily_activity: [],
+      payment_methods: [],
+      games: [
+        { game_key: "cs2", game_name: "CS2", played_seconds: 5400, unique_player_count: 1 },
+        { game_key: "dota2", game_name: "Dota 2", played_seconds: 60, unique_player_count: 1 },
+      ],
+    });
+    render(
+      <ClientPanel
+        client={client}
+        clientGroups={groups}
+        api={api}
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+        onDeposit={vi.fn()}
+        onBonusDeposit={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText("CS2")).toBeVisible();
+    expect(screen.getByText("1,5 ч")).toBeVisible();
+    expect(screen.getByText("Dota 2")).toBeVisible();
+    expect(screen.getByText("1 мин")).toBeVisible();
+    expect(
+      screen.getByText(
+        /при параллельном запуске сумма часов разных игр может превышать длительность сессий/,
+      ),
+    ).toBeVisible();
+    fireEvent.focus(
+      screen.getByRole("button", { name: "Описание метрики: Игры за период" }),
+    );
+    const tooltip = await screen.findByRole("tooltip");
+    expect(tooltip).toHaveTextContent("Часы запуска известных игр за период.");
+    expect(tooltip).toHaveTextContent("Формула:");
+    expect(tooltip).toHaveTextContent("объединения пересечений");
+    expect(tooltip).toHaveTextContent("Если данных нет:");
+  });
+
+  it("показывает пустое состояние игр в статистике клиента", async () => {
+    const api = clientApi();
+    api.getClientAnalytics = vi.fn().mockResolvedValue({
+      client_id: client.id,
+      nickname: client.nickname,
+      phone: client.phone,
+      start_at: "2026-11-01T00:00:00.000Z",
+      end_at: "2026-12-01T00:00:00.000Z",
+      played_minutes: 0,
+      played_hours: 0,
+      session_count: 0,
+      average_session_minutes: 0,
+      session_spend_cents: 0,
+      product_spend_cents: 0,
+      total_spend_cents: 0,
+      product_units: 0,
+      product_cost_cents: 0,
+      first_session_at: null,
+      last_session_at: null,
+      last_purchase_at: null,
+      favorite_products: [],
+      daily_activity: [],
+      payment_methods: [],
+      games: [],
+    });
+    render(
+      <ClientPanel
+        client={client}
+        clientGroups={groups}
+        api={api}
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+        onDeposit={vi.fn()}
+        onBonusDeposit={vi.fn()}
+      />,
+    );
+
+    expect(
+      await screen.findByText("Подтверждённых запусков игр за период нет"),
+    ).toBeVisible();
+  });
+
   it("перечитывает бонусный кошелёк после успешного ответа лояльности", async () => {
     const api = clientApi();
     const wallet = vi.fn()

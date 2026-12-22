@@ -35,6 +35,7 @@ const emptyOverview: BackendAnalyticsOverview = {
   tariffs: [],
   payment_methods: [],
   product_categories: [],
+  games: [],
 };
 
 const emptyFinance: BackendAnalyticsFinanceResponse = {

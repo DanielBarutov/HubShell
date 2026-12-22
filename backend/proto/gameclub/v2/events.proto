@@ -23,6 +23,7 @@ enum V2EventType {
   V2_EVENT_TYPE_RECONCILIATION_COMPLETED = 10;
   V2_EVENT_TYPE_LOGIN_GRANT_BURNED = 11;
   V2_EVENT_TYPE_BONUS_PAYMENT_DISABLED = 12;
+  V2_EVENT_TYPE_GAME_LAUNCH_INTERVAL = 13;
 }
 
 // Общий неизменяемый V2-конверт для Kafka. payload_json — канонический JSON

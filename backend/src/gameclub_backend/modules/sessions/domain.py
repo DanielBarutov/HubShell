@@ -78,6 +78,115 @@ class Session:
 
 
 @dataclasses.dataclass(frozen=True)
+class GameLaunchInterval:
+    """Подтверждённый сервером интервал запуска известной игры в сессии."""
+
+    event_id: uuid.UUID
+    operation_id: uuid.UUID
+    session_id: uuid.UUID
+    client_id: uuid.UUID
+    device_id: str
+    game_key: str
+    started_at: datetime.datetime
+    ended_at: datetime.datetime
+    occurred_at: datetime.datetime
+    confirmed_at: datetime.datetime
+
+    def __post_init__(self) -> None:
+        if not self.game_key.strip():
+            raise ValueError("Game launch interval game key is required")
+        for name in ("started_at", "ended_at", "occurred_at", "confirmed_at"):
+            if getattr(self, name).tzinfo is None:
+                raise ValueError(f"Game launch interval {name} must include timezone")
+        if self.started_at >= self.ended_at:
+            raise ValueError("Game launch interval must start before it ends")
+
+
+def game_launch_bounds(
+    started_at: datetime.datetime,
+    ended_at: datetime.datetime,
+    *,
+    session_started_at: datetime.datetime,
+    session_ended_at: datetime.datetime | None,
+    occurred_at: datetime.datetime,
+) -> tuple[datetime.datetime, datetime.datetime] | None:
+    """Ограничить интервал игры границами сессии и моментом подтверждения факта."""
+    start = max(started_at, session_started_at)
+    end = min(
+        ended_at,
+        session_ended_at if session_ended_at is not None else occurred_at,
+        occurred_at,
+    )
+    return (start, end) if start < end else None
+
+
+def clip_intervals(
+    intervals: typing.Iterable[tuple[datetime.datetime, datetime.datetime]],
+    start_at: datetime.datetime,
+    end_at: datetime.datetime,
+) -> tuple[tuple[datetime.datetime, datetime.datetime], ...]:
+    """Обрезать интервалы полуоткрытым периодом [start_at, end_at)."""
+    clipped = []
+    for start, end in intervals:
+        clipped_start = max(start, start_at)
+        clipped_end = min(end, end_at)
+        if clipped_start < clipped_end:
+            clipped.append((clipped_start, clipped_end))
+    return tuple(clipped)
+
+
+def merge_intervals(
+    intervals: typing.Iterable[tuple[datetime.datetime, datetime.datetime]],
+) -> tuple[tuple[datetime.datetime, datetime.datetime], ...]:
+    """Объединить пересекающиеся и соседние интервалы."""
+    ordered = sorted((start, end) for start, end in intervals if start < end)
+    if not ordered:
+        return ()
+    merged: list[tuple[datetime.datetime, datetime.datetime]] = [ordered[0]]
+    for start, end in ordered[1:]:
+        last_start, last_end = merged[-1]
+        if start <= last_end:
+            merged[-1] = (last_start, max(last_end, end))
+        else:
+            merged.append((start, end))
+    return tuple(merged)
+
+
+def interval_duration(
+    intervals: typing.Iterable[tuple[datetime.datetime, datetime.datetime]],
+    start_at: datetime.datetime,
+    end_at: datetime.datetime,
+) -> datetime.timedelta:
+    """Точная суммарная длительность объединённых интервалов внутри периода."""
+    merged = merge_intervals(clip_intervals(intervals, start_at, end_at))
+    return sum((end - start for start, end in merged), datetime.timedelta())
+
+
+def interval_seconds(
+    intervals: typing.Iterable[tuple[datetime.datetime, datetime.datetime]],
+    start_at: datetime.datetime,
+    end_at: datetime.datetime,
+) -> int:
+    """Сумма секунд объединённых интервалов внутри периода."""
+    return int(interval_duration(intervals, start_at, end_at).total_seconds())
+
+
+def unique_client_count(
+    intervals_by_client: typing.Iterable[
+        tuple[uuid.UUID, typing.Iterable[tuple[datetime.datetime, datetime.datetime]]]
+    ],
+    start_at: datetime.datetime,
+    end_at: datetime.datetime,
+) -> int:
+    """Число клиентов с ненулевым временем игры за период."""
+    return sum(
+        1
+        for _, intervals in intervals_by_client
+        if interval_duration(intervals, start_at, end_at) > datetime.timedelta()
+    )
+
+
+@dataclasses.dataclass(frozen=True)
 class SessionTariffSnapshot:
     """Server-calculated tariff state for the currently running session."""
 

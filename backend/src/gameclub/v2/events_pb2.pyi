@@ -1,11 +1,11 @@
 import datetime
-from collections.abc import Mapping as _Mapping
-from typing import ClassVar as _ClassVar
 
-from google.protobuf import descriptor as _descriptor
-from google.protobuf import message as _message
 from google.protobuf import timestamp_pb2 as _timestamp_pb2
 from google.protobuf.internal import enum_type_wrapper as _enum_type_wrapper
+from google.protobuf import descriptor as _descriptor
+from google.protobuf import message as _message
+from collections.abc import Mapping as _Mapping
+from typing import ClassVar as _ClassVar, Optional as _Optional, Union as _Union
 
 DESCRIPTOR: _descriptor.FileDescriptor
 
@@ -24,6 +24,7 @@ class V2EventType(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     V2_EVENT_TYPE_RECONCILIATION_COMPLETED: _ClassVar[V2EventType]
     V2_EVENT_TYPE_LOGIN_GRANT_BURNED: _ClassVar[V2EventType]
     V2_EVENT_TYPE_BONUS_PAYMENT_DISABLED: _ClassVar[V2EventType]
+    V2_EVENT_TYPE_GAME_LAUNCH_INTERVAL: _ClassVar[V2EventType]
 
 class V2EventProcessingStatus(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
@@ -45,6 +46,7 @@ V2_EVENT_TYPE_BALANCE_CREDIT_APPLIED: V2EventType
 V2_EVENT_TYPE_RECONCILIATION_COMPLETED: V2EventType
 V2_EVENT_TYPE_LOGIN_GRANT_BURNED: V2EventType
 V2_EVENT_TYPE_BONUS_PAYMENT_DISABLED: V2EventType
+V2_EVENT_TYPE_GAME_LAUNCH_INTERVAL: V2EventType
 V2_EVENT_PROCESSING_STATUS_UNSPECIFIED: V2EventProcessingStatus
 V2_EVENT_PROCESSING_STATUS_ACCEPTED: V2EventProcessingStatus
 V2_EVENT_PROCESSING_STATUS_DUPLICATE: V2EventProcessingStatus
@@ -85,7 +87,7 @@ class EventEnvelope(_message.Message):
     payload_hash: str
     previous_hash: str
     payload_json: str
-    def __init__(self, event_id: str | None = ..., operation_id: str | None = ..., event_type: V2EventType | str | None = ..., schema_version: int | None = ..., producer_id: str | None = ..., client_id: str | None = ..., session_id: str | None = ..., device_id: str | None = ..., sequence: int | None = ..., occurred_at: datetime.datetime | _timestamp_pb2.Timestamp | _Mapping | None = ..., causation_id: str | None = ..., correlation_id: str | None = ..., traceparent: str | None = ..., payload_hash: str | None = ..., previous_hash: str | None = ..., payload_json: str | None = ...) -> None: ...
+    def __init__(self, event_id: _Optional[str] = ..., operation_id: _Optional[str] = ..., event_type: _Optional[_Union[V2EventType, str]] = ..., schema_version: _Optional[int] = ..., producer_id: _Optional[str] = ..., client_id: _Optional[str] = ..., session_id: _Optional[str] = ..., device_id: _Optional[str] = ..., sequence: _Optional[int] = ..., occurred_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., causation_id: _Optional[str] = ..., correlation_id: _Optional[str] = ..., traceparent: _Optional[str] = ..., payload_hash: _Optional[str] = ..., previous_hash: _Optional[str] = ..., payload_json: _Optional[str] = ...) -> None: ...
 
 class EventProcessingResult(_message.Message):
     __slots__ = ("event_id", "operation_id", "status", "reason_code", "message", "processed_at")
@@ -101,4 +103,4 @@ class EventProcessingResult(_message.Message):
     reason_code: str
     message: str
     processed_at: _timestamp_pb2.Timestamp
-    def __init__(self, event_id: str | None = ..., operation_id: str | None = ..., status: V2EventProcessingStatus | str | None = ..., reason_code: str | None = ..., message: str | None = ..., processed_at: datetime.datetime | _timestamp_pb2.Timestamp | _Mapping | None = ...) -> None: ...
+    def __init__(self, event_id: _Optional[str] = ..., operation_id: _Optional[str] = ..., status: _Optional[_Union[V2EventProcessingStatus, str]] = ..., reason_code: _Optional[str] = ..., message: _Optional[str] = ..., processed_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ...) -> None: ...

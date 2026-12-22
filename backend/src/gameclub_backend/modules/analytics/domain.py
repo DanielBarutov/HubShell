@@ -4,6 +4,14 @@ import uuid
 
 
 @dataclasses.dataclass(frozen=True)
+class GameUsage:
+    game_key: str
+    game_name: str
+    played_seconds: int
+    unique_player_count: int
+
+
+@dataclasses.dataclass(frozen=True)
 class TopProduct:
     product_id: uuid.UUID
     product_name: str
@@ -46,6 +54,7 @@ class ClientAnalytics:
     product_cost_cents: int = 0
     daily_activity: tuple["AnalyticsBucket", ...] = ()
     payment_methods: tuple["AnalyticsPayment", ...] = ()
+    games: tuple[GameUsage, ...] = ()
 
     @property
     def total_spend_cents(self) -> int:
@@ -90,6 +99,7 @@ class AnalyticsOverview:
     tariffs: tuple["AnalyticsBreakdown", ...] = ()
     payment_methods: tuple["AnalyticsPayment", ...] = ()
     product_categories: tuple["AnalyticsBreakdown", ...] = ()
+    games: tuple[GameUsage, ...] = ()
 
     @property
     def average_session_minutes(self) -> float:

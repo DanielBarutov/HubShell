@@ -50,7 +50,8 @@ public sealed class JsonV2LocalLedgerStore : IV2LocalLedgerStore
 
     public async Task WriteAsync(
         V2LocalLedgerStorageSnapshot snapshot,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Func<bool>? canCommit = null)
     {
         await _gate.WaitAsync(cancellationToken);
         try
@@ -72,11 +73,27 @@ public sealed class JsonV2LocalLedgerStore : IV2LocalLedgerStore
                 await stream.FlushAsync(cancellationToken);
                 stream.Flush(flushToDisk: true);
             }
+            if (canCommit is not null && !canCommit())
+            {
+                DeleteTemporary();
+                throw new V2LocalLedgerCommitRejectedException();
+            }
             File.Move(_temporaryPath, _path, overwrite: true);
         }
         finally
         {
             _gate.Release();
+        }
+    }
+
+    private void DeleteTemporary()
+    {
+        try
+        {
+            File.Delete(_temporaryPath);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
         }
     }
 

@@ -230,6 +230,17 @@ public sealed record V2LocalLedgerTransition(
     bool LockWorkstation,
     bool IsDuplicate = false);
 
+public sealed record V2LocalLedgerIdentity(
+    Guid ClientId,
+    Guid SessionId,
+    Guid SnapshotId,
+    int SnapshotVersion,
+    string DeviceId)
+{
+    public static V2LocalLedgerIdentity From(V2LocalSessionLedger ledger) =>
+        new(ledger.ClientId, ledger.SessionId, ledger.SnapshotId, ledger.SnapshotVersion, ledger.DeviceId);
+}
+
 public sealed record V2LocalLedgerStorageSnapshot(
     V2LocalSessionLedger Ledger,
     IReadOnlyList<V2LocalFact> PendingOutbox,
@@ -726,6 +737,41 @@ public static class V2LocalLedgerEngine
                 AppliedServerOperationIds = ledger.AppliedServerOperationIds.Append(grantId).ToArray(),
             },
             Array.Empty<V2LocalFact>(), false);
+    }
+
+    public static V2LocalLedgerTransition RecordGameLaunchInterval(
+        V2LocalSessionLedger ledger,
+        Guid actionId,
+        DateTimeOffset occurredAt,
+        string gameKey,
+        DateTimeOffset startedAt,
+        DateTimeOffset endedAt)
+    {
+        if (IsDuplicate(ledger, actionId))
+        {
+            return new(ledger, Array.Empty<V2LocalFact>(), Locks(ledger), IsDuplicate: true);
+        }
+        EnsureActive(ledger);
+        if (ledger.IsGuest)
+        {
+            throw new InvalidOperationException("Game launch interval requires a registered session");
+        }
+        if (!KnownGames.IsKnown(gameKey))
+        {
+            throw new ArgumentException("Unknown game key", nameof(gameKey));
+        }
+        if (startedAt >= endedAt)
+        {
+            throw new ArgumentException("Game launch interval must end after it starts", nameof(endedAt));
+        }
+        return AppendClientFacts(
+            ledger,
+            actionId,
+            occurredAt,
+            [("game_launch_interval", Payload(
+                ("game_key", gameKey),
+                ("started_at", startedAt.ToUniversalTime().ToString("O")),
+                ("ended_at", endedAt.ToUniversalTime().ToString("O"))))]);
     }
 
     public static V2LocalLedgerTransition ApplyBalanceCredit(

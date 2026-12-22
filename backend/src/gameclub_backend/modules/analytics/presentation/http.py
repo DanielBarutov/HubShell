@@ -15,6 +15,7 @@ from gameclub_backend.modules.analytics.domain import (
     AnalyticsOverview,
     AnalyticsPayment,
     ClientAnalytics,
+    GameUsage,
     TopClient,
     TopProduct,
 )
@@ -71,6 +72,17 @@ class AnalyticsPaymentResponse(BaseModel):
 
     @classmethod
     def from_domain(cls, item: AnalyticsPayment) -> "AnalyticsPaymentResponse":
+        return cls.model_validate(item, from_attributes=True)
+
+
+class GameUsageResponse(BaseModel):
+    game_key: str
+    game_name: str
+    played_seconds: int
+    unique_player_count: int
+
+    @classmethod
+    def from_domain(cls, item: GameUsage) -> "GameUsageResponse":
         return cls.model_validate(item, from_attributes=True)
 
 
@@ -142,6 +154,7 @@ class AnalyticsOverviewResponse(BaseModel):
     tariffs: list[AnalyticsBreakdownResponse]
     payment_methods: list[AnalyticsPaymentResponse]
     product_categories: list[AnalyticsBreakdownResponse]
+    games: list[GameUsageResponse]
 
     @classmethod
     def from_domain(cls, item: AnalyticsOverview) -> "AnalyticsOverviewResponse":
@@ -187,6 +200,7 @@ class AnalyticsOverviewResponse(BaseModel):
             product_categories=[
                 AnalyticsBreakdownResponse.from_domain(value) for value in item.product_categories
             ],
+            games=[GameUsageResponse.from_domain(value) for value in item.games],
         )
 
 
@@ -211,6 +225,7 @@ class ClientAnalyticsResponse(BaseModel):
     favorite_products: list[TopProductResponse]
     daily_activity: list[AnalyticsBucketResponse]
     payment_methods: list[AnalyticsPaymentResponse]
+    games: list[GameUsageResponse]
 
     @classmethod
     def from_domain(cls, item: ClientAnalytics) -> "ClientAnalyticsResponse":
@@ -241,6 +256,7 @@ class ClientAnalyticsResponse(BaseModel):
             payment_methods=[
                 AnalyticsPaymentResponse.from_domain(value) for value in item.payment_methods
             ],
+            games=[GameUsageResponse.from_domain(value) for value in item.games],
         )
 
 

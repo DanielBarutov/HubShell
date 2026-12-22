@@ -167,7 +167,8 @@ export function isEmptyOverview(overview: BackendAnalyticsOverview): boolean {
     overview.session_count === 0 &&
     overview.product_sale_count === 0 &&
     overview.total_revenue_cents === 0 &&
-    overview.played_minutes === 0
+    overview.played_minutes === 0 &&
+    overview.games.length === 0
   );
 }
 

@@ -54,6 +54,7 @@ import {
   AnalyticsComparison,
   AnalyticsReportContent,
 } from "./AnalyticsReports";
+import { GAME_USAGE_INFO } from "../../shared/gameUsage";
 import { FinanceJournal } from "./FinanceJournal";
 import type { Client, Workstation } from "../../types";
 
@@ -769,6 +770,7 @@ export function AnalyticsView({
       source: "Продажи товаров клуба.",
       emptyState: "Продаж товаров за этот период нет.",
     },
+    games: GAME_USAGE_INFO,
   };
   const comparisonMetrics = Object.values(dashboard?.blocks ?? {})
     .flatMap((block) => Object.values(block.metrics))

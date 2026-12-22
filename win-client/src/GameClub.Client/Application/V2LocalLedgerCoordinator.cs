@@ -480,6 +480,28 @@ public sealed class V2LocalLedgerCoordinator
         }
     }
 
+    public Task<V2LocalLedgerTransition> RecordGameLaunchIntervalAsync(
+        Guid actionId,
+        DateTimeOffset occurredAt,
+        string gameKey,
+        DateTimeOffset startedAt,
+        DateTimeOffset endedAt,
+        V2LocalLedgerIdentity expectedLedger,
+        Func<bool> isUserSession,
+        CancellationToken cancellationToken = default) =>
+        ApplyClientActionAsync(
+            ledger => V2LocalLedgerEngine.RecordGameLaunchInterval(
+                ledger,
+                actionId,
+                occurredAt,
+                gameKey,
+                startedAt,
+                endedAt),
+            cancellationToken,
+            expectedLedger: expectedLedger,
+            isUserSession: isUserSession,
+            canCommit: isUserSession);
+
     public Task<V2LocalLedgerTransition> StopEarlyAsync(
         Guid actionId,
         DateTimeOffset occurredAt,
@@ -711,12 +733,23 @@ public sealed class V2LocalLedgerCoordinator
 
     private async Task<V2LocalLedgerTransition> ApplyClientActionAsync(
         Func<V2LocalSessionLedger, V2LocalLedgerTransition> action,
-        CancellationToken cancellationToken, bool allowPendingMinute = false)
+        CancellationToken cancellationToken, bool allowPendingMinute = false,
+        V2LocalLedgerIdentity? expectedLedger = null,
+        Func<bool>? isUserSession = null,
+        Func<bool>? canCommit = null)
     {
         await _gate.WaitAsync(cancellationToken);
         try
         {
             var current = await RequireSnapshotAsync(cancellationToken);
+            if ((expectedLedger is not null
+                    && (current.Ledger.Status != V2LocalSessionStatus.Active
+                        || current.Ledger.IsGuest
+                        || V2LocalLedgerIdentity.From(current.Ledger) != expectedLedger))
+                || (isUserSession is not null && !isUserSession()))
+            {
+                return new(current.Ledger, Array.Empty<V2LocalFact>(), false, IsDuplicate: true);
+            }
             if (current.PendingSourceTransfer is { } pending)
             {
                 if (!allowPendingMinute)
@@ -731,13 +764,21 @@ public sealed class V2LocalLedgerCoordinator
             var transition = action(current.Ledger);
             if (!transition.IsDuplicate)
             {
-                await _store.WriteAsync(
-                    current with
-                    {
-                        Ledger = transition.Ledger,
-                        PendingOutbox = current.PendingOutbox.Concat(transition.OutboxFacts).ToArray(),
-                    },
-                    cancellationToken);
+                try
+                {
+                    await _store.WriteAsync(
+                        current with
+                        {
+                            Ledger = transition.Ledger,
+                            PendingOutbox = current.PendingOutbox.Concat(transition.OutboxFacts).ToArray(),
+                        },
+                        cancellationToken,
+                        canCommit);
+                }
+                catch (V2LocalLedgerCommitRejectedException)
+                {
+                    return new(current.Ledger, Array.Empty<V2LocalFact>(), false, IsDuplicate: true);
+                }
             }
             return transition;
         }

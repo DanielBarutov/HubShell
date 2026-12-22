@@ -27,6 +27,7 @@ from gameclub_backend.modules.analytics.infrastructure.finance_memory import (
 from gameclub_backend.modules.analytics.infrastructure.finance_postgres import (
     PostgresFinanceAnalyticsRepository,
 )
+from gameclub_backend.modules.analytics.infrastructure.game_usage import GameUsageReadAdapter
 from gameclub_backend.modules.analytics.infrastructure.memory import InMemoryAnalyticsRepository
 from gameclub_backend.modules.analytics.infrastructure.postgres import PostgresAnalyticsRepository
 from gameclub_backend.modules.analytics.infrastructure.read_memory import (
@@ -216,6 +217,7 @@ from gameclub_backend.modules.sales.infrastructure.cash import CashShiftSaleSett
 from gameclub_backend.modules.sales.infrastructure.memory import InMemoryProductSaleRepository
 from gameclub_backend.modules.sales.infrastructure.postgres import PostgresProductSaleRepository
 from gameclub_backend.modules.sessions.application.ports import (
+    GameLaunchIntervalRepository,
     SessionRepository,
     SessionTransferRepository,
 )
@@ -227,8 +229,12 @@ from gameclub_backend.modules.sessions.application.v2_transfer import (
     V2TransferTargetService,
 )
 from gameclub_backend.modules.sessions.domain import SessionStatus
-from gameclub_backend.modules.sessions.infrastructure.memory import InMemorySessionRepository
+from gameclub_backend.modules.sessions.infrastructure.memory import (
+    InMemoryGameLaunchIntervalRepository,
+    InMemorySessionRepository,
+)
 from gameclub_backend.modules.sessions.infrastructure.postgres import (
+    PostgresGameLaunchIntervalRepository,
     PostgresSessionAdmission,
     PostgresSessionRepository,
     PostgresSessionTransactionWriter,
@@ -347,6 +353,7 @@ def build_application_services(
 
     postgres_engine_provider: EngineProvider = engine_provider
     analytics_read_repository: AnalyticsReadRepository
+    game_launch_intervals: GameLaunchIntervalRepository
     analytics_heavy_repository: InMemoryAnalyticsHeavyRepository | PostgresAnalyticsHeavyRepository
     if settings.postgres_dsn:
         workstation_repository: WorkstationRepository = PostgresWorkstationRepository(
@@ -379,6 +386,7 @@ def build_application_services(
         session_repository: SessionRepository = PostgresSessionRepository(
             postgres_engine_provider, release_admission
         )
+        game_launch_intervals = PostgresGameLaunchIntervalRepository(postgres_engine_provider)
         v2_session_leases = PostgresV2SessionLeaseRepository(postgres_engine_provider)
         billing_repository: ChargeRepository = PostgresChargeRepository(postgres_engine_provider)
         billing_reconciliation_repository: ChargeReconciliationRepository = (
@@ -442,6 +450,7 @@ def build_application_services(
         reservation_repository = InMemoryReservationRepository()
         command_repository = InMemoryWorkstationCommandRepository()
         session_repository = InMemorySessionRepository()
+        game_launch_intervals = InMemoryGameLaunchIntervalRepository()
         v2_session_leases = None
         billing_repository = InMemoryChargeRepository()
         billing_reconciliation_repository = InMemoryChargeReconciliationRepository()
@@ -607,7 +616,10 @@ def build_application_services(
         active_sessions=session_repository,
     )
     payment_methods = PaymentMethodService(payment_method_repository)
-    analytics = AnalyticsService(analytics_repository)
+    analytics = AnalyticsService(
+        analytics_repository,
+        game_usage=GameUsageReadAdapter(game_launch_intervals),
+    )
     finance_analytics = FinanceAnalyticsService(finance_repository, bonuses=clients)
     analytics_read_v2 = AnalyticsReadService(analytics_read_repository)
     analytics_projection = AnalyticsProjectionService(analytics_heavy_repository)

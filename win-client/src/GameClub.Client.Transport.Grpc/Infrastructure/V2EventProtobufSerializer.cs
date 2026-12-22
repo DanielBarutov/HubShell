@@ -55,6 +55,7 @@ public static class V2EventProtobufSerializer
         "session_stopped" => V2EventType.SessionStopped,
         "balance_credit_applied" => V2EventType.BalanceCreditApplied,
         "reconciliation_completed" => V2EventType.ReconciliationCompleted,
+        "game_launch_interval" => V2EventType.GameLaunchInterval,
         _ => throw new InvalidOperationException("Unsupported V2 local event type"),
     };
 }

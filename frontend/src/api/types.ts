@@ -628,6 +628,13 @@ export type BackendAnalyticsDrillDown = {
   items: BackendAnalyticsDrillDownItem[];
 };
 
+export type BackendGameUsage = {
+  game_key: string;
+  game_name: string;
+  played_seconds: number;
+  unique_player_count: number;
+};
+
 export type BackendAnalyticsOverview = {
   start_at: string;
   end_at: string;
@@ -660,6 +667,7 @@ export type BackendAnalyticsOverview = {
   tariffs: BackendAnalyticsBreakdown[];
   payment_methods: BackendAnalyticsPayment[];
   product_categories: BackendAnalyticsBreakdown[];
+  games: BackendGameUsage[];
   data_state?: BackendAnalyticsDataState;
   data_message?: string | null;
 };
@@ -685,6 +693,7 @@ export type BackendClientAnalytics = {
   favorite_products: BackendTopProduct[];
   daily_activity: BackendAnalyticsBucket[];
   payment_methods: BackendAnalyticsPayment[];
+  games: BackendGameUsage[];
 };
 
 export type BackendProductCategory = {

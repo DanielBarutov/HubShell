@@ -1085,12 +1085,17 @@ public sealed class V2AccessGateTests
 
         public Task WriteAsync(
             V2LocalLedgerStorageSnapshot snapshot,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default,
+            Func<bool>? canCommit = null)
         {
             if (FailNextWrite)
             {
                 FailNextWrite = false;
                 throw new IOException("Simulated ledger write failure");
+            }
+            if (canCommit is not null && !canCommit())
+            {
+                throw new V2LocalLedgerCommitRejectedException();
             }
             _snapshot = snapshot;
             return Task.CompletedTask;
