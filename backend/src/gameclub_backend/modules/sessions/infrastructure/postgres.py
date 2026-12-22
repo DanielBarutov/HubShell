@@ -339,7 +339,7 @@ class PostgresSessionRepository:
                         [SessionStatus.ACTIVE.value, SessionStatus.COMPLETED.value]
                     ),
                     SessionModel.started_at < end_at,
-                    SessionModel.ended_at.is_(None) | (SessionModel.ended_at > start_at),
+                    SessionModel.ended_at.is_(None) | (SessionModel.ended_at >= start_at),
                 )
             )
             return [row.to_domain() for row in rows]
@@ -386,11 +386,16 @@ class PostgresGameLaunchIntervalRepository:
         start_at: datetime.datetime,
         end_at: datetime.datetime,
         client_id: uuid.UUID | None = None,
+        completed_only: bool = False,
     ) -> builtins.list[GameLaunchInterval]:
         query = select(GameLaunchIntervalModel).where(
             GameLaunchIntervalModel.started_at < end_at,
             GameLaunchIntervalModel.ended_at > start_at,
         )
+        if completed_only:
+            query = query.join(
+                SessionModel, SessionModel.id == GameLaunchIntervalModel.session_id
+            ).where(SessionModel.status == SessionStatus.COMPLETED.value)
         if client_id is not None:
             query = query.where(GameLaunchIntervalModel.client_id == client_id)
         async with open_session(self._engine_provider) as session:

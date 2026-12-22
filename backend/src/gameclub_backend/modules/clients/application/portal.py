@@ -178,6 +178,11 @@ class ClientPortalTask:
     award_count: int
 
 
+class PortalTaskProvider(typing.Protocol):
+    async def portal_tasks(self, client_id: uuid.UUID) -> list[ClientPortalTask]:
+        """Return server-calculated loyalty tasks for the portal."""
+
+
 @dataclasses.dataclass(frozen=True)
 class ClientPortalSnapshot:
     client: Client
@@ -211,6 +216,7 @@ class ClientPortalService:
         workstations: WorkstationReader | None = None,
         payment_methods: PaymentMethodReader | None = None,
         reservations: ReservationReader | None = None,
+        tasks: PortalTaskProvider | None = None,
         clock: Clock | None = None,
     ) -> None:
         self._clients = clients
@@ -222,6 +228,7 @@ class ClientPortalService:
         self._workstations = workstations
         self._payment_methods = payment_methods
         self._reservations = reservations
+        self._tasks = tasks
         self._clock = clock or UtcClock()
 
     async def register(self, nickname: str, phone: str, password: str) -> Client:
@@ -245,6 +252,9 @@ class ClientPortalService:
         client = await self._clients.get(client_id)
         if client.blocked_at is not None:
             raise ApplicationError(ErrorCode.UNAUTHENTICATED, "Invalid client credentials")
+        tasks = tuple(await self._tasks.portal_tasks(client_id)) if self._tasks is not None else ()
+        # Tasks may issue lazy rewards, so read the profile and wallet after them.
+        client = await self._clients.get(client_id)
         operations = await self._clients.list_operations(client_id, limit)
         sessions = await self._sessions.list_for_client(client_id, limit)
         charges = await self._charges.list_charges_for_client(client_id, limit)
@@ -316,6 +326,7 @@ class ClientPortalService:
             reservations=tuple(
                 item for item in upcoming_reservations if item.status is ReservationStatus.CONFIRMED
             ),
+            tasks=tasks,
         )
 
     async def snapshot_for_device(

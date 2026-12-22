@@ -116,7 +116,12 @@ from gameclub_backend.modules.clients.infrastructure.postgres import (
     PostgresClientRepository,
     PostgresGuestRepository,
 )
-from gameclub_backend.modules.clients.loyalty import CompletedSession
+from gameclub_backend.modules.clients.loyalty import (
+    GAME_CATALOG,
+    ActiveSession,
+    CompletedSession,
+    LoyaltyGameInterval,
+)
 from gameclub_backend.modules.direct_payments.application.ports import GuestSessionPaymentRepository
 from gameclub_backend.modules.direct_payments.application.service import GuestSessionPaymentService
 from gameclub_backend.modules.direct_payments.application.xbox import XboxService
@@ -299,6 +304,46 @@ class _LoyaltySessionHistory:
             if row.status is SessionStatus.COMPLETED and row.ended_at is not None
         ]
 
+    async def read_active_sessions(
+        self, client_id: uuid.UUID, start_at: datetime.datetime, end_at: datetime.datetime
+    ) -> list[ActiveSession]:
+        rows = await self._sessions.read_client_session_history(client_id, start_at, end_at)
+        return [ActiveSession(row.started_at) for row in rows if row.status is SessionStatus.ACTIVE]
+
+
+class LoyaltyGameIntervalsAdapter:
+    """Read confirmed game launch intervals from Sessions for loyalty calculations."""
+
+    def __init__(self, intervals: GameLaunchIntervalRepository) -> None:
+        self.repository = intervals
+
+    async def read_game_intervals(
+        self, client_id: uuid.UUID, start_at: datetime.datetime, end_at: datetime.datetime
+    ) -> list[LoyaltyGameInterval]:
+        rows = await self.repository.list_overlapping(
+            start_at, end_at, client_id=client_id, completed_only=True
+        )
+        return [
+            LoyaltyGameInterval(
+                id=row.event_id,
+                client_id=row.client_id,
+                session_id=row.session_id,
+                game_key=row.game_key,
+                started_at=row.started_at,
+                ended_at=row.ended_at,
+                confirmed_at=row.confirmed_at,
+            )
+            for row in rows
+            if row.game_key in GAME_CATALOG
+        ]
+
+    async def read_game_intervals_all(self, client_id: uuid.UUID) -> list[LoyaltyGameInterval]:
+        return await self.read_game_intervals(
+            client_id,
+            datetime.datetime(1970, 1, 1, tzinfo=datetime.UTC),
+            datetime.datetime(9999, 12, 31, tzinfo=datetime.UTC),
+        )
+
 
 @dataclass(slots=True)
 class ApplicationServices:
@@ -442,7 +487,7 @@ def build_application_services(
         workstation_repository = InMemoryWorkstationRepository()
         workstation_group_repository = InMemoryWorkstationGroupRepository()
         client_repository = InMemoryClientRepository()
-        loyalty_repository = InMemoryLoyaltyRepository()
+        loyalty_repository = InMemoryLoyaltyRepository(client_repository)
         client_group_repository = InMemoryClientGroupRepository()
         notification_repository = InMemoryNotificationRuleRepository()
         guest_repository = InMemoryGuestRepository()
@@ -450,7 +495,7 @@ def build_application_services(
         reservation_repository = InMemoryReservationRepository()
         command_repository = InMemoryWorkstationCommandRepository()
         session_repository = InMemorySessionRepository()
-        game_launch_intervals = InMemoryGameLaunchIntervalRepository()
+        game_launch_intervals = InMemoryGameLaunchIntervalRepository(session_repository)
         v2_session_leases = None
         billing_repository = InMemoryChargeRepository()
         billing_reconciliation_repository = InMemoryChargeReconciliationRepository()
@@ -504,6 +549,7 @@ def build_application_services(
         clients,
         client_repository,
         sessions=_LoyaltySessionHistory(session_repository),
+        intervals=LoyaltyGameIntervalsAdapter(game_launch_intervals),
         audit=audit_repository,
     )
     guests = GuestService(guest_repository)
@@ -649,6 +695,7 @@ def build_application_services(
         workstations=workstation_repository,
         payment_methods=payment_methods,
         reservations=reservation_repository,
+        tasks=loyalty,
     )
     v2_offline_login = None
     v2_guest_access = None

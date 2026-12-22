@@ -26,6 +26,7 @@ from gameclub_backend.modules.clients.domain import (
     BalanceOperationType,
     Client,
 )
+from gameclub_backend.modules.clients.loyalty import MonetaryDebit
 
 
 class InMemoryClientRepository:
@@ -173,10 +174,10 @@ class InMemoryClientRepository:
             for debit in (self._bonus_debits.get(operation.id),)
         ]
 
-    async def read_debit_total(
+    async def read_debits(
         self, client_id: uuid.UUID, start_at: datetime.datetime, end_at: datetime.datetime
-    ) -> int:
-        total = 0
+    ) -> list[MonetaryDebit]:
+        debits: list[MonetaryDebit] = []
         for operation in self._operations.values():
             if (
                 operation.client_id != client_id
@@ -186,8 +187,10 @@ class InMemoryClientRepository:
                 continue
             debt = self._bonus_debits.get(operation.id)
             if debt is not None:
-                total += min(debt.paid_cents, debt.money_cents)
-        return total
+                debits.append(
+                    MonetaryDebit(operation.created_at, min(debt.paid_cents, debt.money_cents))
+                )
+        return debits
 
     async def apply_balance_operation(
         self,

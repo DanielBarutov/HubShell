@@ -8,6 +8,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from gameclub_backend.application.errors import ApplicationError, ErrorCode
+from gameclub_backend.bootstrap import LoyaltyGameIntervalsAdapter
 from gameclub_backend.config import Settings
 from gameclub_backend.infrastructure.audit_memory import InMemoryAuditRepository
 from gameclub_backend.modules.auth.domain import Principal, SubjectType
@@ -16,10 +17,18 @@ from gameclub_backend.modules.client_groups.application.service import ClientGro
 from gameclub_backend.modules.client_groups.infrastructure.memory import (
     InMemoryClientGroupRepository,
 )
-from gameclub_backend.modules.clients.application.bonus import BonusCommand
-from gameclub_backend.modules.clients.application.loyalty import LoyaltyService
+from gameclub_backend.modules.clients.application.bonus import BonusCommand, BonusEarningCommand
+from gameclub_backend.modules.clients.application.loyalty import (
+    MAX_REWARDS_PER_EVALUATION,
+    LoyaltyService,
+)
 from gameclub_backend.modules.clients.application.service import ClientService
-from gameclub_backend.modules.clients.bonus import BonusOperationKind
+from gameclub_backend.modules.clients.bonus import (
+    BonusOperationKind,
+    BonusPolicy,
+    BonusSource,
+    BonusStorageLimitError,
+)
 from gameclub_backend.modules.clients.infrastructure.loyalty_memory import (
     InMemoryLoyaltyRepository,
 )
@@ -31,12 +40,16 @@ from gameclub_backend.modules.clients.infrastructure.postgres import PostgresCli
 from gameclub_backend.modules.clients.loyalty import (
     MAX_CENTS,
     MAX_REWARD_CENTS,
+    ActiveSession,
     CompletedSession,
     LoyaltyReward,
     PromotionCondition,
 )
-from gameclub_backend.modules.sessions.domain import Session, SessionStatus
-from gameclub_backend.modules.sessions.infrastructure.memory import InMemorySessionRepository
+from gameclub_backend.modules.sessions.domain import GameLaunchInterval, Session, SessionStatus
+from gameclub_backend.modules.sessions.infrastructure.memory import (
+    InMemoryGameLaunchIntervalRepository,
+    InMemorySessionRepository,
+)
 
 pytestmark = pytest.mark.api
 
@@ -73,6 +86,15 @@ class CompletedSessionHistory:
             if row.status is SessionStatus.COMPLETED and row.ended_at is not None
         ]
 
+    async def read_active_sessions(
+        self,
+        client_id: uuid.UUID,
+        start_at: datetime.datetime,
+        end_at: datetime.datetime,
+    ) -> list[ActiveSession]:
+        rows = await self._repository.read_client_session_history(client_id, start_at, end_at)
+        return [ActiveSession(row.started_at) for row in rows if row.status is SessionStatus.ACTIVE]
+
 
 class EmptySessionHistory:
     async def read_completed_sessions(
@@ -83,22 +105,32 @@ class EmptySessionHistory:
     ) -> list[CompletedSession]:
         return []
 
+    async def read_active_sessions(
+        self,
+        client_id: uuid.UUID,
+        start_at: datetime.datetime,
+        end_at: datetime.datetime,
+    ) -> list[ActiveSession]:
+        return []
+
 
 class FlakyRewardRepository(InMemoryLoyaltyRepository):
+    def __init__(self, clients: InMemoryClientRepository) -> None:
+        super().__init__(clients)
+        self.fail_next_issue = False
+
+    async def issue_reward_if_active(self, client_id, promotion_id, achievement_number, now):
+        if self.fail_next_issue:
+            self.fail_next_issue = False
+            raise RuntimeError("reward issue failed")
+        return await super().issue_reward_if_active(
+            client_id, promotion_id, achievement_number, now
+        )
+
+
+class PausableGameIntervals(LoyaltyGameIntervalsAdapter):
     def __init__(self) -> None:
-        super().__init__()
-        self.fail_next_reward = False
-
-    async def save_reward(self, reward):
-        if self.fail_next_reward:
-            self.fail_next_reward = False
-            raise RuntimeError("reward history write failed")
-        return await super().save_reward(reward)
-
-
-class PausableLoyaltyRepository(InMemoryLoyaltyRepository):
-    def __init__(self) -> None:
-        super().__init__()
+        super().__init__(InMemoryGameLaunchIntervalRepository(InMemorySessionRepository()))
         self.pause_next_read = False
         self.entered = asyncio.Event()
         self.release = asyncio.Event()
@@ -111,9 +143,61 @@ class PausableLoyaltyRepository(InMemoryLoyaltyRepository):
         return await super().read_game_intervals(client_id, start_at, end_at)
 
 
-class ConflictingClients(ClientService):
-    async def apply_bonus_operation(self, command):
-        raise ApplicationError(ErrorCode.CONFLICT, "foreign conflict")
+def _intervals(sessions: InMemorySessionRepository | None = None) -> LoyaltyGameIntervalsAdapter:
+    return LoyaltyGameIntervalsAdapter(
+        InMemoryGameLaunchIntervalRepository(sessions or InMemorySessionRepository())
+    )
+
+
+async def _seed_interval(
+    intervals: LoyaltyGameIntervalsAdapter,
+    client_id: uuid.UUID,
+    session_id: uuid.UUID,
+    game_key: str,
+    started_at: datetime.datetime,
+    ended_at: datetime.datetime,
+) -> None:
+    sessions = getattr(intervals.repository, "_sessions", None)
+    if sessions is not None and await sessions.get(session_id) is None:
+        await sessions.save(
+            Session(
+                id=session_id,
+                workstation_id=uuid.uuid4(),
+                client_id=client_id,
+                guest_name=None,
+                status=SessionStatus.COMPLETED,
+                started_at=started_at,
+                ended_at=ended_at,
+                source="operator",
+                created_by="operator",
+                created_at=started_at,
+            )
+        )
+    await intervals.repository.save(
+        None,
+        GameLaunchInterval(
+            event_id=uuid.uuid4(),
+            operation_id=uuid.uuid4(),
+            session_id=session_id,
+            client_id=client_id,
+            device_id="loyalty-test-device",
+            game_key=game_key,
+            started_at=started_at,
+            ended_at=ended_at,
+            occurred_at=ended_at,
+            confirmed_at=ended_at,
+        ),
+    )
+
+
+class ConflictingClientRepository(InMemoryClientRepository):
+    def __init__(self, conflict_message: str) -> None:
+        super().__init__()
+        self._conflict_message = conflict_message
+
+    async def apply_bonus_operation(self, command, now):
+        del command, now
+        raise ValueError(self._conflict_message)
 
 
 class FlakyAudit:
@@ -176,29 +260,16 @@ async def _memory_loyalty(now: datetime.datetime):
     client_repository = InMemoryClientRepository()
     clients = ClientService(client_repository, clock=clock)
     session_repository = InMemorySessionRepository()
+    intervals = _intervals(session_repository)
     service = LoyaltyService(
-        InMemoryLoyaltyRepository(),
+        InMemoryLoyaltyRepository(client_repository),
         clients,
         client_repository,
         sessions=CompletedSessionHistory(session_repository),
+        intervals=intervals,
         clock=clock,
     )
-    return service, clients, session_repository, clock
-
-
-async def _flaky_reward_loyalty(now: datetime.datetime):
-    clock = FixedClock(now)
-    repository = FlakyRewardRepository()
-    client_repository = InMemoryClientRepository()
-    clients = ClientService(client_repository, clock=clock)
-    service = LoyaltyService(
-        repository,
-        clients,
-        client_repository,
-        sessions=EmptySessionHistory(),
-        clock=clock,
-    )
-    return service, clients, repository
+    return service, clients, session_repository, clock, intervals
 
 
 async def _create_service_promotion(service: LoyaltyService, now: datetime.datetime, **overrides):
@@ -259,7 +330,7 @@ async def test_cs2_repeatable_promotion_awards_two_rewards_without_double_issue(
     api = api_context
     now = datetime.datetime.now(datetime.UTC)
     clients = api.application.state.clients
-    loyalty = api.application.state.loyalty
+    intervals = api.application.state.loyalty._intervals
     client = await clients.create("LoyaltyAcceptanceFox")
 
     starts_at = now - datetime.timedelta(days=3)
@@ -281,14 +352,16 @@ async def test_cs2_repeatable_promotion_awards_two_rewards_without_double_issue(
 
     first_start = now - datetime.timedelta(days=2)
     first_session = uuid.uuid4()
-    await loyalty.record_game_interval(
+    await _seed_interval(
+        intervals,
         client.id,
         first_session,
         "cs2",
         first_start,
         first_start + datetime.timedelta(hours=25),
     )
-    await loyalty.record_game_interval(
+    await _seed_interval(
+        intervals,
         client.id,
         first_session,
         "cs2",
@@ -296,14 +369,16 @@ async def test_cs2_repeatable_promotion_awards_two_rewards_without_double_issue(
         first_start + datetime.timedelta(hours=25),
     )
     second_start = first_start + datetime.timedelta(hours=26)
-    await loyalty.record_game_interval(
+    await _seed_interval(
+        intervals,
         client.id,
         uuid.uuid4(),
         "cs2",
         second_start,
         second_start + datetime.timedelta(hours=20),
     )
-    await loyalty.record_game_interval(
+    await _seed_interval(
+        intervals,
         client.id,
         uuid.uuid4(),
         "dota2",
@@ -347,7 +422,7 @@ async def test_cs2_non_repeatable_promotion_awards_once_and_caps_progress(api_co
     api = api_context
     now = datetime.datetime.now(datetime.UTC)
     clients = api.application.state.clients
-    loyalty = api.application.state.loyalty
+    intervals = api.application.state.loyalty._intervals
     client = await clients.create("LoyaltyOnceAcceptanceFox")
 
     created = await api.client.post(
@@ -364,7 +439,8 @@ async def test_cs2_non_repeatable_promotion_awards_once_and_caps_progress(api_co
     )
     assert created.status_code == 201
     interval_start = now - datetime.timedelta(days=2, hours=12)
-    await loyalty.record_game_interval(
+    await _seed_interval(
+        intervals,
         client.id,
         uuid.uuid4(),
         "cs2",
@@ -397,7 +473,7 @@ async def test_game_time_threshold_boundary_awards_only_at_exact_threshold(api_c
     api = api_context
     now = datetime.datetime.now(datetime.UTC)
     clients = api.application.state.clients
-    loyalty = api.application.state.loyalty
+    intervals = api.application.state.loyalty._intervals
     client = await clients.create("LoyaltyBoundaryFox")
 
     created = await api.client.post(
@@ -415,7 +491,8 @@ async def test_game_time_threshold_boundary_awards_only_at_exact_threshold(api_c
     assert created.status_code == 201
 
     interval_start = now - datetime.timedelta(days=1)
-    await loyalty.record_game_interval(
+    await _seed_interval(
+        intervals,
         client.id,
         uuid.uuid4(),
         "cs2",
@@ -432,7 +509,8 @@ async def test_game_time_threshold_boundary_awards_only_at_exact_threshold(api_c
     assert (await clients.get_bonus_wallet(client.id)).total_cents == 0
 
     second_start = interval_start + datetime.timedelta(minutes=1199)
-    await loyalty.record_game_interval(
+    await _seed_interval(
+        intervals,
         client.id,
         uuid.uuid4(),
         "cs2",
@@ -457,7 +535,7 @@ async def test_game_time_ignores_intervals_outside_promotion_and_clips_overlap(a
     api = api_context
     now = datetime.datetime.now(datetime.UTC)
     clients = api.application.state.clients
-    loyalty = api.application.state.loyalty
+    intervals = api.application.state.loyalty._intervals
     client = await clients.create("LoyaltyClipFox")
 
     period_start = now - datetime.timedelta(hours=2)
@@ -476,14 +554,16 @@ async def test_game_time_ignores_intervals_outside_promotion_and_clips_overlap(a
     )
     assert created.status_code == 201
 
-    await loyalty.record_game_interval(
+    await _seed_interval(
+        intervals,
         client.id,
         uuid.uuid4(),
         "cs2",
         now - datetime.timedelta(hours=5),
         now - datetime.timedelta(hours=3),
     )
-    await loyalty.record_game_interval(
+    await _seed_interval(
+        intervals,
         client.id,
         uuid.uuid4(),
         "dota2",
@@ -498,7 +578,8 @@ async def test_game_time_ignores_intervals_outside_promotion_and_clips_overlap(a
     assert promotion["awarded_count"] == 0
     assert before.json()["rewards"] == []
 
-    await loyalty.record_game_interval(
+    await _seed_interval(
+        intervals,
         client.id,
         uuid.uuid4(),
         "cs2",
@@ -527,7 +608,7 @@ async def test_inactive_promotion_is_hidden_and_does_not_issue_rewards(api_conte
     api = api_context
     now = datetime.datetime.now(datetime.UTC)
     clients = api.application.state.clients
-    loyalty = api.application.state.loyalty
+    intervals = api.application.state.loyalty._intervals
     client = await clients.create("LoyaltyInactiveFox")
 
     created = await api.client.post(
@@ -543,7 +624,8 @@ async def test_inactive_promotion_is_hidden_and_does_not_issue_rewards(api_conte
     assert created.status_code == 201
     assert created.json()["active"] is False
 
-    await loyalty.record_game_interval(
+    await _seed_interval(
+        intervals,
         client.id,
         uuid.uuid4(),
         "cs2",
@@ -771,13 +853,14 @@ async def test_empty_client_loyalty_and_duplicate_interval_is_idempotent(api_con
     assert empty.status_code == 200
     assert empty.json() == {"games": [], "promotions": [], "rewards": []}
 
-    loyalty = api.application.state.loyalty
+    intervals = api.application.state.loyalty._intervals
     session_id = uuid.uuid4()
     started_at = now - datetime.timedelta(hours=2)
     ended_at = started_at + datetime.timedelta(minutes=45)
-    await loyalty.record_game_interval(client.id, session_id, "cs2", started_at, ended_at)
-    await loyalty.record_game_interval(client.id, session_id, "cs2", started_at, ended_at)
-    await loyalty.record_game_interval(
+    await _seed_interval(intervals, client.id, session_id, "cs2", started_at, ended_at)
+    await _seed_interval(intervals, client.id, session_id, "cs2", started_at, ended_at)
+    await _seed_interval(
+        intervals,
         client.id,
         uuid.uuid4(),
         "dota2",
@@ -824,7 +907,7 @@ async def test_total_time_progress_clips_completed_sessions_to_promotion_period(
     now = datetime.datetime(2026, 12, 22, 12, tzinfo=datetime.UTC)
     period_start = now - datetime.timedelta(hours=1)
     period_end = now + datetime.timedelta(hours=1)
-    service, clients, sessions, _ = await _memory_loyalty(now)
+    service, clients, sessions, _, _ = await _memory_loyalty(now)
     client = await clients.create("LoyaltyTotalTimeFox")
     await _create_service_promotion(
         service,
@@ -876,15 +959,15 @@ async def test_total_time_progress_clips_completed_sessions_to_promotion_period(
     assert (await clients.get_bonus_wallet(client.id)).total_cents == 10000
 
 
-async def test_visits_counts_unique_utc_days_and_ignores_other_period():
+async def test_visits_counts_unique_moscow_days_and_ignores_other_period():
     """
-    Проверяет, что две сессии в один UTC-день считаются одним визитом,
-    а сессии вне срока акции не учитываются.
+    Проверяет, что две сессии в один локальный день Europe/Moscow считаются
+    одним визитом, а сессии вне срока акции не учитываются.
     """
     now = datetime.datetime(2026, 12, 22, 12, tzinfo=datetime.UTC)
     period_start = datetime.datetime(2026, 12, 20, tzinfo=datetime.UTC)
     period_end = datetime.datetime(2026, 12, 23, tzinfo=datetime.UTC)
-    service, clients, sessions, _ = await _memory_loyalty(now)
+    service, clients, sessions, _, _ = await _memory_loyalty(now)
     client = await clients.create("LoyaltyVisitsFox")
     await _create_service_promotion(
         service,
@@ -924,7 +1007,7 @@ async def test_visits_counts_unique_utc_days_and_ignores_other_period():
 
     loyalty = await service.get_client_loyalty(client.id, PRINCIPAL)
     promotion = loyalty.promotions[0]
-    assert promotion.progress == 3
+    assert promotion.progress == 2
     assert promotion.awarded_count == 0
     assert loyalty.rewards == []
 
@@ -937,7 +1020,7 @@ async def test_streak_counts_consecutive_days_only():
     now = datetime.datetime(2026, 12, 15, 12, tzinfo=datetime.UTC)
     period_start = datetime.datetime(2026, 12, 1, tzinfo=datetime.UTC)
     period_end = datetime.datetime(2026, 12, 31, tzinfo=datetime.UTC)
-    service, clients, sessions, _ = await _memory_loyalty(now)
+    service, clients, sessions, _, _ = await _memory_loyalty(now)
     client = await clients.create("LoyaltyStreakFox")
     await _create_service_promotion(
         service,
@@ -994,13 +1077,72 @@ async def test_streak_counts_consecutive_days_only():
     assert loyalty.rewards == []
 
 
+async def test_visits_and_streak_use_moscow_day_boundaries_and_ignore_outside_period():
+    """
+    Проверяет, что визиты и серия считаются по локальным датам Europe/Moscow:
+    сессии с поясом UTC+3, попадающие в один локальный день, не создают
+    лишних дней, а сессия на границе конца акции не учитывается.
+    """
+    now = datetime.datetime(2026, 12, 25, 12, tzinfo=datetime.UTC)
+    period_start = datetime.datetime(2026, 12, 20, tzinfo=datetime.UTC)
+    period_end = datetime.datetime(2026, 12, 26, tzinfo=datetime.UTC)
+    local_tz = datetime.timezone(datetime.timedelta(hours=3))
+    service, clients, sessions, _, _ = await _memory_loyalty(now)
+    client = await clients.create("LoyaltyUtcBoundaryFox")
+    await _create_service_promotion(
+        service,
+        now,
+        title="Visits local",
+        starts_at=period_start,
+        ends_at=period_end,
+        condition=PromotionCondition.VISITS,
+        game_key=None,
+        threshold=10,
+        reward_cents=100,
+        repeatable=False,
+    )
+    await _create_service_promotion(
+        service,
+        now,
+        title="Streak local",
+        starts_at=period_start,
+        ends_at=period_end,
+        condition=PromotionCondition.STREAK,
+        game_key=None,
+        threshold=10,
+        reward_cents=100,
+        repeatable=False,
+    )
+    for started_at in [
+        datetime.datetime(2026, 12, 21, 1, 0, tzinfo=local_tz),
+        datetime.datetime(2026, 12, 21, 4, 0, tzinfo=local_tz),
+        datetime.datetime(2026, 12, 22, 1, 0, tzinfo=local_tz),
+        datetime.datetime(2026, 12, 22, 4, 0, tzinfo=local_tz),
+        datetime.datetime(2026, 12, 24, 5, 0, tzinfo=local_tz),
+        period_end.astimezone(local_tz),
+    ]:
+        await sessions.save(
+            _completed_session(
+                client.id,
+                started_at,
+                started_at + datetime.timedelta(minutes=30),
+            )
+        )
+
+    loyalty = await service.get_client_loyalty(client.id, PRINCIPAL)
+    progress = {item.promotion.title: item.progress for item in loyalty.promotions}
+    assert progress == {"Visits local": 3, "Streak local": 2}
+    assert all(item.awarded_count == 0 for item in loyalty.promotions)
+    assert loyalty.rewards == []
+
+
 async def test_spend_counts_only_debit_operations_in_period():
     """
     Проверяет, что условие spend учитывает только списания внутри срока акции,
     игнорирует пополнения и операции вне периода и лениво начисляет награду.
     """
     now = datetime.datetime(2026, 12, 22, 12, tzinfo=datetime.UTC)
-    service, clients, _, clock = await _memory_loyalty(now)
+    service, clients, _, clock, _ = await _memory_loyalty(now)
     clock.current = now - datetime.timedelta(hours=2)
     client = await clients.create("LoyaltySpendFox")
     await _create_service_promotion(
@@ -1062,10 +1204,11 @@ async def test_spend_counts_only_paid_part_of_debit_after_debt_repayment():
     )
     clients = ClientService(client_repository, clock=clock, groups=groups)
     service = LoyaltyService(
-        InMemoryLoyaltyRepository(),
+        InMemoryLoyaltyRepository(client_repository),
         clients,
         client_repository,
         sessions=EmptySessionHistory(),
+        intervals=_intervals(),
         clock=clock,
     )
     client = await clients.create("LoyaltyDebtFox")
@@ -1130,10 +1273,11 @@ async def test_spend_counts_paid_part_of_partially_unpaid_debit():
     )
     clients = ClientService(client_repository, clock=clock, groups=groups)
     service = LoyaltyService(
-        InMemoryLoyaltyRepository(),
+        InMemoryLoyaltyRepository(client_repository),
         clients,
         client_repository,
         sessions=EmptySessionHistory(),
+        intervals=_intervals(),
         clock=clock,
     )
     client = await clients.create("LoyaltyPartialDebtFox")
@@ -1182,7 +1326,7 @@ async def test_overlapping_game_intervals_are_merged_before_summing():
     суммирования и для прогресса акции, и для часов в карточке.
     """
     now = datetime.datetime(2026, 12, 22, 12, tzinfo=datetime.UTC)
-    service, clients, _, _ = await _memory_loyalty(now)
+    service, clients, _, _, intervals = await _memory_loyalty(now)
     client = await clients.create("LoyaltyOverlapFox")
     await _create_service_promotion(
         service,
@@ -1196,10 +1340,11 @@ async def test_overlapping_game_intervals_are_merged_before_summing():
     )
     start = now - datetime.timedelta(hours=2)
     session_id = uuid.uuid4()
-    await service.record_game_interval(
-        client.id, session_id, "cs2", start, start + datetime.timedelta(minutes=60)
+    await _seed_interval(
+        intervals, client.id, session_id, "cs2", start, start + datetime.timedelta(minutes=60)
     )
-    await service.record_game_interval(
+    await _seed_interval(
+        intervals,
         client.id,
         session_id,
         "cs2",
@@ -1220,7 +1365,7 @@ async def test_overlapping_intervals_from_different_sessions_are_merged():
     объединяются до суммирования и в прогрессе акции, и в часах карточки.
     """
     now = datetime.datetime(2026, 12, 22, 12, tzinfo=datetime.UTC)
-    service, clients, _, _ = await _memory_loyalty(now)
+    service, clients, _, _, intervals = await _memory_loyalty(now)
     client = await clients.create("LoyaltySessionOverlapFox")
     await _create_service_promotion(
         service,
@@ -1233,14 +1378,16 @@ async def test_overlapping_intervals_from_different_sessions_are_merged():
         repeatable=False,
     )
     start = now - datetime.timedelta(hours=2)
-    await service.record_game_interval(
+    await _seed_interval(
+        intervals,
         client.id,
         uuid.uuid4(),
         "cs2",
         start,
         start + datetime.timedelta(minutes=60),
     )
-    await service.record_game_interval(
+    await _seed_interval(
+        intervals,
         client.id,
         uuid.uuid4(),
         "cs2",
@@ -1292,22 +1439,26 @@ async def test_http_reward_cents_limit_accepts_maximum_and_rejects_overflow(api_
 
 async def test_reward_history_recovers_after_failure_and_promotion_rename():
     """
-    Проверяет, что стабильная причина начисления и повторная идемпотентная
-    операция восстанавливают историю выдачи после сбоя её записи и переименования акции.
+    Проверяет атомарную выдачу: сбой не оставляет ни бонусной операции, ни
+    изменения кошелька; после переименования новая награда получает актуальное
+    название, а выданная до переименования сохраняет прежний снимок.
     """
     now = datetime.datetime(2026, 12, 22, 12, tzinfo=datetime.UTC)
     clock = FixedClock(now)
-    repository = FlakyRewardRepository()
     client_repository = InMemoryClientRepository()
+    repository = FlakyRewardRepository(client_repository)
     clients = ClientService(client_repository, clock=clock)
+    intervals = _intervals()
     service = LoyaltyService(
         repository,
         clients,
         client_repository,
         sessions=EmptySessionHistory(),
+        intervals=intervals,
         clock=clock,
     )
-    client = await clients.create("LoyaltyRecoveryFox")
+    failed_client = await clients.create("LoyaltyRecoveryFox")
+    old_client = await clients.create("LoyaltyRecoveryOldFox")
     promotion = await _create_service_promotion(
         service,
         now,
@@ -1319,14 +1470,25 @@ async def test_reward_history_recovers_after_failure_and_promotion_rename():
         repeatable=False,
     )
     start = now - datetime.timedelta(minutes=30)
-    await service.record_game_interval(
-        client.id, uuid.uuid4(), "cs2", start, start + datetime.timedelta(minutes=60)
-    )
-    repository.fail_next_reward = True
+    for client in (failed_client, old_client):
+        await _seed_interval(
+            intervals,
+            client.id,
+            uuid.uuid4(),
+            "cs2",
+            start,
+            start + datetime.timedelta(minutes=60),
+        )
+    repository.fail_next_issue = True
     with pytest.raises(RuntimeError):
-        await service.get_client_loyalty(client.id, PRINCIPAL)
-    assert (await clients.get_bonus_wallet(client.id)).total_cents == 100
-    assert await repository.list_rewards(client.id) == []
+        await service.get_client_loyalty(failed_client.id, PRINCIPAL)
+    assert (await clients.get_bonus_wallet(failed_client.id)).total_cents == 0
+    assert await clients.list_bonus_operations(failed_client.id) == []
+    assert await repository.list_rewards(failed_client.id) == []
+
+    before_rename = await service.get_client_loyalty(old_client.id, PRINCIPAL)
+    assert len(before_rename.rewards) == 1
+    assert before_rename.rewards[0].promotion_title == "Original"
 
     await service.update_promotion(
         promotion.id,
@@ -1341,26 +1503,31 @@ async def test_reward_history_recovers_after_failure_and_promotion_rename():
         repeatable=promotion.repeatable,
         active=promotion.active,
     )
-    recovered = await service.get_client_loyalty(client.id, PRINCIPAL)
+    recovered = await service.get_client_loyalty(failed_client.id, PRINCIPAL)
     assert len(recovered.rewards) == 1
     reward = recovered.rewards[0]
     assert reward.promotion_title == "Renamed"
-    operations = await clients.list_bonus_operations(client.id)
+    operations = await clients.list_bonus_operations(failed_client.id)
     assert len(operations) == 1
     assert operations[0].id == reward.bonus_operation_id
     assert str(promotion.id) in operations[0].command.reason
     assert "#1" in operations[0].command.reason
     assert "Renamed" not in operations[0].command.reason
-    assert (await clients.get_bonus_wallet(client.id)).total_cents == 100
+    assert (await clients.get_bonus_wallet(failed_client.id)).total_cents == 100
+
+    old_after_rename = await service.get_client_loyalty(old_client.id, PRINCIPAL)
+    assert len(old_after_rename.rewards) == 1
+    assert old_after_rename.rewards[0].promotion_title == "Original"
+    assert (await clients.get_bonus_wallet(old_client.id)).total_cents == 100
 
 
 async def test_reward_history_recovers_actual_amount_after_promotion_amount_change():
     """
-    Проверяет восстановление истории из фактической бонусной операции:
-    после сбоя записи и изменения суммы акции в истории остаётся начисленная сумма.
+    Проверяет легаси-восстановление из готовой бонусной операции без строки награды:
+    после изменения суммы акции в истории остаётся фактическая сумма операции.
     """
     now = datetime.datetime(2026, 12, 22, 12, tzinfo=datetime.UTC)
-    service, clients, repository = await _flaky_reward_loyalty(now)
+    service, clients, _, _, intervals = await _memory_loyalty(now)
     client = await clients.create("LoyaltyAmountFox")
     promotion = await _create_service_promotion(
         service,
@@ -1373,13 +1540,19 @@ async def test_reward_history_recovers_actual_amount_after_promotion_amount_chan
         repeatable=False,
     )
     start = now - datetime.timedelta(minutes=30)
-    await service.record_game_interval(
-        client.id, uuid.uuid4(), "cs2", start, start + datetime.timedelta(minutes=60)
+    await _seed_interval(
+        intervals, client.id, uuid.uuid4(), "cs2", start, start + datetime.timedelta(minutes=60)
     )
-    repository.fail_next_reward = True
-    with pytest.raises(RuntimeError):
-        await service.get_client_loyalty(client.id, PRINCIPAL)
-    assert (await clients.get_bonus_wallet(client.id)).total_cents == 100
+    await clients.apply_bonus_operation(
+        BonusCommand(
+            client.id,
+            BonusOperationKind.ADJUST,
+            100,
+            "loyalty",
+            f"Награда за акцию {promotion.id} #1",
+            f"loyalty-reward:{client.id}:{promotion.id}:1",
+        )
+    )
 
     await service.update_promotion(
         promotion.id,
@@ -1408,13 +1581,126 @@ async def test_reward_history_recovers_actual_amount_after_promotion_amount_chan
     assert (await clients.get_bonus_wallet(client.id)).total_cents == 100
 
 
-async def test_reward_history_recovers_after_promotion_deactivation():
+async def test_recovered_reward_uses_bonus_operation_time_key_and_reason():
     """
-    Проверяет, что история выдачи восстанавливается из бонусной операции
-    даже после деактивации акции, а карточка читается без дублей.
+    Проверяет легаси-восстановление из журнала: сохраняются фактические сумма,
+    время, ключ и причина бонусной операции, а не текущие часы и настройки акции.
     """
     now = datetime.datetime(2026, 12, 22, 12, tzinfo=datetime.UTC)
-    service, clients, repository = await _flaky_reward_loyalty(now)
+    clock = FixedClock(now)
+    client_repository = InMemoryClientRepository()
+    clients = ClientService(client_repository, clock=clock)
+    intervals = _intervals()
+    service = LoyaltyService(
+        InMemoryLoyaltyRepository(client_repository),
+        clients,
+        client_repository,
+        sessions=EmptySessionHistory(),
+        intervals=intervals,
+        clock=clock,
+    )
+    client = await clients.create("LoyaltyRecoveryTimeFox")
+    promotion = await _create_service_promotion(
+        service,
+        now,
+        title="Original time",
+        starts_at=now - datetime.timedelta(hours=1),
+        ends_at=now + datetime.timedelta(hours=1),
+        threshold=60,
+        reward_cents=100,
+        repeatable=False,
+    )
+    start = now - datetime.timedelta(minutes=30)
+    await _seed_interval(
+        intervals, client.id, uuid.uuid4(), "cs2", start, start + datetime.timedelta(minutes=60)
+    )
+    operation = await clients.apply_bonus_operation(
+        BonusCommand(
+            client.id,
+            BonusOperationKind.ADJUST,
+            100,
+            "loyalty",
+            f"Награда за акцию {promotion.id} #1",
+            f"loyalty-reward:{client.id}:{promotion.id}:1",
+        )
+    )
+    assert operation.created_at == now
+
+    clock.current = now + datetime.timedelta(hours=2)
+    recovered = await service.get_client_loyalty(client.id, PRINCIPAL)
+    assert len(recovered.rewards) == 1
+    reward = recovered.rewards[0]
+    operations = await clients.list_bonus_operations(client.id)
+    assert len(operations) == 1
+    operation = operations[0]
+    assert operation.command.idempotency_key == f"loyalty-reward:{client.id}:{promotion.id}:1"
+    assert operation.command.reason == f"Награда за акцию {promotion.id} #1"
+    assert operation.command.actor_id == "loyalty"
+    assert operation.command.kind is BonusOperationKind.ADJUST
+    assert operation.command.amount_cents == 100
+    assert operation.created_at == now
+    assert reward.bonus_operation_id == operation.id
+    assert reward.reward_cents == 100
+    assert reward.issued_at == operation.created_at
+    assert reward.achievement_number == 1
+
+
+async def test_rewards_are_unique_per_client_and_achievement():
+    """
+    Проверяет, что ключи и выдачи наград разделены по клиенту и номеру достижения:
+    два клиента получают собственные награды с разными ключами журнала,
+    а повторяемая акция выдаёт достижения 1 и 2 отдельными операциями.
+    """
+    now = datetime.datetime(2026, 12, 22, 12, tzinfo=datetime.UTC)
+    service, clients, _, _, intervals = await _memory_loyalty(now)
+    promotion = await _create_service_promotion(
+        service,
+        now,
+        title="Unique rewards",
+        threshold=60,
+        reward_cents=100,
+        repeatable=True,
+    )
+    first = await clients.create("LoyaltyUniqueFirstFox")
+    second = await clients.create("LoyaltyUniqueSecondFox")
+    start = now - datetime.timedelta(hours=2)
+    for client in (first, second):
+        await _seed_interval(
+            intervals,
+            client.id,
+            uuid.uuid4(),
+            "cs2",
+            start,
+            start + datetime.timedelta(minutes=120),
+        )
+
+    for client in (first, second):
+        card = await service.get_client_loyalty(client.id, PRINCIPAL)
+        assert card.promotions[0].awarded_count == 2
+        assert len(card.rewards) == 2
+        assert {reward.achievement_number for reward in card.rewards} == {1, 2}
+        operations = await clients.list_bonus_operations(client.id)
+        assert {operation.command.idempotency_key for operation in operations} == {
+            f"loyalty-reward:{client.id}:{promotion.id}:1",
+            f"loyalty-reward:{client.id}:{promotion.id}:2",
+        }
+        assert {operation.command.reason for operation in operations} == {
+            f"Награда за акцию {promotion.id} #1",
+            f"Награда за акцию {promotion.id} #2",
+        }
+        assert (await clients.get_bonus_wallet(client.id)).total_cents == 200
+
+    assert len(await clients.list_bonus_operations(first.id)) == 2
+    assert (await clients.get_bonus_wallet(first.id)).total_cents == 200
+
+
+async def test_reward_history_remains_after_promotion_deactivation():
+    """
+    Проверяет, что история выдачи сохраняется после остановки акции,
+    а карточка читается без дублей и новых начислений.
+    """
+    now = datetime.datetime(2026, 12, 22, 12, tzinfo=datetime.UTC)
+    service, clients, _, _, intervals = await _memory_loyalty(now)
     client = await clients.create("LoyaltyInactiveRecoveryFox")
     promotion = await _create_service_promotion(
         service,
@@ -1427,12 +1713,12 @@ async def test_reward_history_recovers_after_promotion_deactivation():
         repeatable=False,
     )
     start = now - datetime.timedelta(minutes=30)
-    await service.record_game_interval(
-        client.id, uuid.uuid4(), "cs2", start, start + datetime.timedelta(minutes=60)
+    await _seed_interval(
+        intervals, client.id, uuid.uuid4(), "cs2", start, start + datetime.timedelta(minutes=60)
     )
-    repository.fail_next_reward = True
-    with pytest.raises(RuntimeError):
-        await service.get_client_loyalty(client.id, PRINCIPAL)
+    issued = await service.get_client_loyalty(client.id, PRINCIPAL)
+    assert len(issued.rewards) == 1
+    assert issued.rewards[0].promotion_title == "Deactivated"
     assert (await clients.get_bonus_wallet(client.id)).total_cents == 100
 
     await service.update_promotion(
@@ -1468,14 +1754,16 @@ async def test_concurrent_card_reads_recover_existing_reward_after_amount_change
     """
     now = datetime.datetime(2026, 12, 22, 12, tzinfo=datetime.UTC)
     clock = FixedClock(now)
-    repository = PausableLoyaltyRepository()
     client_repository = InMemoryClientRepository()
+    repository = InMemoryLoyaltyRepository(client_repository)
+    intervals = PausableGameIntervals()
     clients = ClientService(client_repository, clock=clock)
     service = LoyaltyService(
         repository,
         clients,
         client_repository,
         sessions=EmptySessionHistory(),
+        intervals=intervals,
         clock=clock,
     )
     client = await clients.create("LoyaltyRaceFox")
@@ -1490,12 +1778,12 @@ async def test_concurrent_card_reads_recover_existing_reward_after_amount_change
         repeatable=False,
     )
     start = now - datetime.timedelta(minutes=30)
-    await service.record_game_interval(
-        client.id, uuid.uuid4(), "cs2", start, start + datetime.timedelta(minutes=60)
+    await _seed_interval(
+        intervals, client.id, uuid.uuid4(), "cs2", start, start + datetime.timedelta(minutes=60)
     )
-    repository.pause_next_read = True
+    intervals.pause_next_read = True
     first_task = asyncio.create_task(service.get_client_loyalty(client.id, PRINCIPAL))
-    await repository.entered.wait()
+    await intervals.entered.wait()
 
     await service.update_promotion(
         promotion.id,
@@ -1511,7 +1799,7 @@ async def test_concurrent_card_reads_recover_existing_reward_after_amount_change
         active=promotion.active,
     )
     second = await service.get_client_loyalty(client.id, PRINCIPAL)
-    repository.release.set()
+    intervals.release.set()
     first = await first_task
 
     assert len(second.rewards) == 1
@@ -1528,10 +1816,15 @@ async def test_concurrent_card_reads_recover_existing_reward_after_amount_change
     assert len(await clients.list_bonus_operations(client.id)) == 1
 
 
-async def test_foreign_loyalty_reward_payload_conflict_is_not_hidden():
-    """Проверяет, что конфликт с чужой операцией по тому же ключу пробрасывается."""
+@pytest.mark.parametrize("variant", ["wrong_actor", "wrong_reason", "non_adjust_kind"])
+async def test_foreign_loyalty_reward_payload_conflict_is_not_hidden(variant):
+    """
+    Проверяет, что конфликт с чужой операцией по ключу награды пробрасывается:
+    чужой автор, нестабильная причина или вид операции, отличный от ADJUST,
+    не считаются выданной наградой и не скрывают конфликт.
+    """
     now = datetime.datetime(2026, 12, 22, 12, tzinfo=datetime.UTC)
-    service, clients, _, _ = await _memory_loyalty(now)
+    service, clients, _, _, intervals = await _memory_loyalty(now)
     client = await clients.create("LoyaltyForeignConflictFox")
     promotion = await _create_service_promotion(
         service,
@@ -1544,32 +1837,58 @@ async def test_foreign_loyalty_reward_payload_conflict_is_not_hidden():
         repeatable=False,
     )
     start = now - datetime.timedelta(minutes=30)
-    await service.record_game_interval(
-        client.id, uuid.uuid4(), "cs2", start, start + datetime.timedelta(minutes=60)
+    await _seed_interval(
+        intervals, client.id, uuid.uuid4(), "cs2", start, start + datetime.timedelta(minutes=60)
     )
     key = f"loyalty-reward:{client.id}:{promotion.id}:1"
-    await clients.apply_bonus_operation(
-        BonusCommand(client.id, BonusOperationKind.ADJUST, 100, "foreign", "foreign", key)
-    )
+    reason = f"Награда за акцию {promotion.id} #1"
+    if variant == "non_adjust_kind":
+        await clients.apply_bonus_operation(
+            BonusCommand(
+                client.id,
+                BonusOperationKind.ADJUST,
+                1000,
+                "operator",
+                "Funding",
+                "foreign-conflict-funding",
+            )
+        )
+        command = BonusCommand(client.id, BonusOperationKind.DEBIT, 100, "loyalty", reason, key)
+    elif variant == "wrong_actor":
+        command = BonusCommand(client.id, BonusOperationKind.ADJUST, 100, "foreign", reason, key)
+    else:
+        command = BonusCommand(
+            client.id, BonusOperationKind.ADJUST, 100, "loyalty", "foreign reason", key
+        )
+    await clients.apply_bonus_operation(command)
+    operations_before = await clients.list_bonus_operations(client.id)
+    wallet_before = (await clients.get_bonus_wallet(client.id)).total_cents
+
     with pytest.raises(ApplicationError) as error:
         await service.get_client_loyalty(client.id, PRINCIPAL)
     assert error.value.code is ErrorCode.CONFLICT
-    assert (await clients.get_bonus_wallet(client.id)).total_cents == 100
-    assert len(await clients.list_bonus_operations(client.id)) == 1
+    assert (await clients.get_bonus_wallet(client.id)).total_cents == wallet_before
+    operations_after = await clients.list_bonus_operations(client.id)
+    assert [operation.id for operation in operations_after] == [
+        operation.id for operation in operations_before
+    ]
 
 
-async def test_conflict_without_existing_reward_operation_is_propagated():
+@pytest.mark.parametrize("message", ["foreign conflict", "Different storage limit constraint"])
+async def test_conflict_without_existing_reward_operation_is_propagated(message):
     """Проверяет, что конфликт без существующей операции по ключу не скрывается."""
     now = datetime.datetime(2026, 12, 22, 12, tzinfo=datetime.UTC)
     clock = FixedClock(now)
-    repository = InMemoryLoyaltyRepository()
-    client_repository = InMemoryClientRepository()
-    clients = ConflictingClients(client_repository, clock=clock)
+    client_repository = ConflictingClientRepository(message)
+    repository = InMemoryLoyaltyRepository(client_repository)
+    clients = ClientService(client_repository, clock=clock)
+    intervals = _intervals()
     service = LoyaltyService(
         repository,
         clients,
         client_repository,
         sessions=EmptySessionHistory(),
+        intervals=intervals,
         clock=clock,
     )
     client = await clients.create("LoyaltyConflictFox")
@@ -1584,13 +1903,13 @@ async def test_conflict_without_existing_reward_operation_is_propagated():
         repeatable=False,
     )
     start = now - datetime.timedelta(minutes=30)
-    await service.record_game_interval(
-        client.id, uuid.uuid4(), "cs2", start, start + datetime.timedelta(minutes=60)
+    await _seed_interval(
+        intervals, client.id, uuid.uuid4(), "cs2", start, start + datetime.timedelta(minutes=60)
     )
     with pytest.raises(ApplicationError) as error:
         await service.get_client_loyalty(client.id, PRINCIPAL)
     assert error.value.code is ErrorCode.CONFLICT
-    assert "foreign conflict" in error.value.message
+    assert message in error.value.message
     assert (await clients.get_bonus_wallet(client.id)).total_cents == 0
     assert await clients.list_bonus_operations(client.id) == []
 
@@ -1601,7 +1920,7 @@ async def test_fractional_seconds_are_summed_before_rounding_to_minutes():
     а 29,5 с + 30,5 с дают ровно 1 минуту и выдачу при пороге 1 минута.
     """
     now = datetime.datetime(2026, 12, 22, 12, tzinfo=datetime.UTC)
-    service, clients, _, _ = await _memory_loyalty(now)
+    service, clients, _, _, intervals = await _memory_loyalty(now)
     client = await clients.create("LoyaltyFractionFox")
     await _create_service_promotion(
         service,
@@ -1614,7 +1933,8 @@ async def test_fractional_seconds_are_summed_before_rounding_to_minutes():
         repeatable=False,
     )
     start = now - datetime.timedelta(minutes=30)
-    await service.record_game_interval(
+    await _seed_interval(
+        intervals,
         client.id,
         uuid.uuid4(),
         "cs2",
@@ -1627,7 +1947,8 @@ async def test_fractional_seconds_are_summed_before_rounding_to_minutes():
     assert first.rewards == []
 
     second_start = start + datetime.timedelta(seconds=60)
-    await service.record_game_interval(
+    await _seed_interval(
+        intervals,
         client.id,
         uuid.uuid4(),
         "cs2",
@@ -1649,7 +1970,7 @@ async def test_fractional_overlapping_intervals_merge_before_rounding():
     дают 45 секунд и 0 минут, а не ложную минуту.
     """
     now = datetime.datetime(2026, 12, 22, 12, tzinfo=datetime.UTC)
-    service, clients, _, _ = await _memory_loyalty(now)
+    service, clients, _, _, intervals = await _memory_loyalty(now)
     client = await clients.create("LoyaltyFractionOverlapFox")
     await _create_service_promotion(
         service,
@@ -1662,14 +1983,16 @@ async def test_fractional_overlapping_intervals_merge_before_rounding():
         repeatable=False,
     )
     start = now - datetime.timedelta(minutes=30)
-    await service.record_game_interval(
+    await _seed_interval(
+        intervals,
         client.id,
         uuid.uuid4(),
         "cs2",
         start,
         start + datetime.timedelta(seconds=29.5),
     )
-    await service.record_game_interval(
+    await _seed_interval(
+        intervals,
         client.id,
         uuid.uuid4(),
         "cs2",
@@ -1689,7 +2012,7 @@ async def test_reward_overflow_stops_issuance_without_failing_card():
     останавливает только эту акцию, сохраняя первую награду и остальные акции.
     """
     now = datetime.datetime(2026, 12, 22, 12, tzinfo=datetime.UTC)
-    service, clients, _, _ = await _memory_loyalty(now)
+    service, clients, _, _, intervals = await _memory_loyalty(now)
     client = await clients.create("LoyaltyOverflowFox")
     prefill = MAX_CENTS - 1_500_000_000_000
     await clients.apply_bonus_operation(
@@ -1723,8 +2046,8 @@ async def test_reward_overflow_stops_issuance_without_failing_card():
         repeatable=False,
     )
     start = now - datetime.timedelta(minutes=10)
-    await service.record_game_interval(
-        client.id, uuid.uuid4(), "cs2", start, start + datetime.timedelta(minutes=5)
+    await _seed_interval(
+        intervals, client.id, uuid.uuid4(), "cs2", start, start + datetime.timedelta(minutes=5)
     )
     loyalty = await service.get_client_loyalty(client.id, PRINCIPAL)
     assert len(loyalty.promotions) == 2
@@ -1736,9 +2059,148 @@ async def test_reward_overflow_stops_issuance_without_failing_card():
     assert small.awarded_count == 1
     assert small.rewarded_cents == 100
     assert len(loyalty.rewards) == 2
+    wallet_after = await clients.get_bonus_wallet(client.id)
+    assert wallet_after.total_cents == prefill + MAX_REWARD_CENTS + 100
+
+    with pytest.raises(ApplicationError) as overflow:
+        await clients.apply_bonus_operation(
+            BonusCommand(
+                client.id,
+                BonusOperationKind.ADJUST,
+                MAX_REWARD_CENTS,
+                "test",
+                "Direct overflow",
+                "loyalty-overflow-direct",
+            )
+        )
+    assert overflow.value.code is ErrorCode.CONFLICT
+    assert isinstance(overflow.value.__cause__, BonusStorageLimitError)
+    assert (await clients.get_bonus_wallet(client.id)).total_cents == wallet_after.total_cents
+
+
+async def test_reward_issuance_is_limited_per_read_and_continues_later():
+    """Проверяет лимит новых выдач за одно чтение и добор остатка следующими чтениями."""
+    now = datetime.datetime(2026, 12, 22, 12, tzinfo=datetime.UTC)
+    service, clients, _, _, intervals = await _memory_loyalty(now)
+    client = await clients.create("LoyaltyLimitFox")
+    await _create_service_promotion(
+        service,
+        now,
+        title="Limit",
+        starts_at=now - datetime.timedelta(hours=1),
+        ends_at=now + datetime.timedelta(hours=3),
+        threshold=1,
+        reward_cents=100,
+        repeatable=True,
+    )
+    start = now - datetime.timedelta(minutes=30)
+    await _seed_interval(
+        intervals,
+        client.id,
+        uuid.uuid4(),
+        "cs2",
+        start,
+        start + datetime.timedelta(minutes=150),
+    )
+
+    first = await service.get_client_loyalty(client.id, PRINCIPAL)
+    first_promotion = first.promotions[0]
+    assert first_promotion.progress == 0
+    assert first_promotion.awarded_count == MAX_REWARDS_PER_EVALUATION
+    assert first_promotion.rewarded_cents == 100 * MAX_REWARDS_PER_EVALUATION
+    assert len(first.rewards) == MAX_REWARDS_PER_EVALUATION
+    assert {reward.achievement_number for reward in first.rewards} == set(
+        range(1, MAX_REWARDS_PER_EVALUATION + 1)
+    )
     assert (
         await clients.get_bonus_wallet(client.id)
-    ).total_cents == prefill + MAX_REWARD_CENTS + 100
+    ).total_cents == 100 * MAX_REWARDS_PER_EVALUATION
+    assert (await clients.get(client.id)).balance_bonus == MAX_REWARDS_PER_EVALUATION
+
+    second = await service.get_client_loyalty(client.id, PRINCIPAL)
+    second_promotion = second.promotions[0]
+    assert second_promotion.progress == 0
+    assert second_promotion.awarded_count == 150
+    assert second_promotion.rewarded_cents == 15000
+    assert len(second.rewards) == 150
+    assert {reward.achievement_number for reward in second.rewards} == set(range(1, 151))
+    assert (await clients.get_bonus_wallet(client.id)).total_cents == 15000
+    assert (await clients.get(client.id)).balance_bonus == 150
+    operations = await clients.list_bonus_operations_by_prefix(
+        client.id, f"loyalty-reward:{client.id}:"
+    )
+    assert len(operations) == 150
+    assert len({operation.command.idempotency_key for operation in operations}) == 150
+
+    third = await service.get_client_loyalty(client.id, PRINCIPAL)
+    assert third.promotions[0].progress == 0
+    assert third.promotions[0].awarded_count == 150
+    assert third.promotions[0].rewarded_cents == 15000
+    assert len(third.rewards) == 150
+    assert (await clients.get_bonus_wallet(client.id)).total_cents == 15000
+
+
+async def test_reward_limit_is_shared_across_promotions():
+    """Проверяет общий лимит новых выдач за чтение по всем акциям сразу."""
+    now = datetime.datetime(2026, 12, 22, 12, tzinfo=datetime.UTC)
+    service, clients, _, _, intervals = await _memory_loyalty(now)
+    client = await clients.create("LoyaltySharedLimitFox")
+    for title in ("Limit A", "Limit B"):
+        await _create_service_promotion(
+            service,
+            now,
+            title=title,
+            starts_at=now - datetime.timedelta(hours=1),
+            ends_at=now + datetime.timedelta(hours=3),
+            threshold=1,
+            reward_cents=100,
+            repeatable=True,
+        )
+    start = now - datetime.timedelta(minutes=30)
+    await _seed_interval(
+        intervals,
+        client.id,
+        uuid.uuid4(),
+        "cs2",
+        start,
+        start + datetime.timedelta(minutes=150),
+    )
+
+    for expected in (100, 200, 300):
+        card = await service.get_client_loyalty(client.id, PRINCIPAL)
+        assert len(card.rewards) == expected
+        assert sum(promotion.awarded_count for promotion in card.promotions) == expected
+        assert sum(promotion.rewarded_cents for promotion in card.promotions) == expected * 100
+        for promotion in card.promotions:
+            assert promotion.progress == 0
+            assert promotion.rewarded_cents == promotion.awarded_count * 100
+        operations = await clients.list_bonus_operations_by_prefix(
+            client.id, f"loyalty-reward:{client.id}:"
+        )
+        assert len(operations) == expected
+        assert len({operation.command.idempotency_key for operation in operations}) == expected
+
+    final = await service.get_client_loyalty(client.id, PRINCIPAL)
+    assert len(final.rewards) == 300
+    assert sum(promotion.awarded_count for promotion in final.promotions) == 300
+    assert sum(promotion.rewarded_cents for promotion in final.promotions) == 30000
+    for promotion in final.promotions:
+        assert promotion.progress == 0
+        assert promotion.awarded_count == 150
+        assert promotion.rewarded_cents == 15000
+        numbers = sorted(
+            reward.achievement_number
+            for reward in final.rewards
+            if reward.promotion_id == promotion.promotion.id
+        )
+        assert numbers == list(range(1, 151))
+    assert (await clients.get_bonus_wallet(client.id)).total_cents == 30000
+    assert (await clients.get(client.id)).balance_bonus == 300
+    operations = await clients.list_bonus_operations_by_prefix(
+        client.id, f"loyalty-reward:{client.id}:"
+    )
+    assert len(operations) == 300
+    assert len({operation.command.idempotency_key for operation in operations}) == 300
 
 
 async def test_audit_failure_is_atomic_and_does_not_revert_newer_edit():
@@ -1749,15 +2211,17 @@ async def test_audit_failure_is_atomic_and_does_not_revert_newer_edit():
     """
     now = datetime.datetime(2026, 12, 22, 12, tzinfo=datetime.UTC)
     clock = FixedClock(now)
-    repository = InMemoryLoyaltyRepository()
     client_repository = InMemoryClientRepository()
+    repository = InMemoryLoyaltyRepository(client_repository)
     clients = ClientService(client_repository, clock=clock)
     audit = FlakyAudit(InMemoryAuditRepository())
+    intervals = _intervals()
     service = LoyaltyService(
         repository,
         clients,
         client_repository,
         sessions=EmptySessionHistory(),
+        intervals=intervals,
         clock=clock,
         audit=audit,
     )
@@ -1782,8 +2246,8 @@ async def test_audit_failure_is_atomic_and_does_not_revert_newer_edit():
 
     client = await clients.create("LoyaltyAuditFox")
     start = now - datetime.timedelta(minutes=30)
-    await service.record_game_interval(
-        client.id, uuid.uuid4(), "cs2", start, start + datetime.timedelta(minutes=60)
+    await _seed_interval(
+        intervals, client.id, uuid.uuid4(), "cs2", start, start + datetime.timedelta(minutes=60)
     )
     audit.pause_next = True
     audit.fail_paused = True
@@ -1863,7 +2327,7 @@ async def test_audit_failure_is_atomic_and_does_not_revert_newer_edit():
 async def test_duplicate_reward_insert_returns_existing():
     """Проверяет идемпотентный возврат существующей истории при гонке вставки."""
     now = datetime.datetime(2026, 12, 22, 12, tzinfo=datetime.UTC)
-    repository = InMemoryLoyaltyRepository()
+    repository = InMemoryLoyaltyRepository(InMemoryClientRepository())
     client_id, promotion_id, operation_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
     first = LoyaltyReward(uuid.uuid4(), client_id, promotion_id, "First", 1, 100, now, operation_id)
     second = LoyaltyReward(
@@ -1873,6 +2337,330 @@ async def test_duplicate_reward_insert_returns_existing():
     repeated = await repository.save_reward(second)
     assert saved.id == first.id
     assert repeated.id == first.id
+
+
+async def test_cs2_exact_second_threshold_boundary():
+    """Проверяет, что 19:59:59 не даёт награду, а 20:00:00 — ровно одну."""
+    now = datetime.datetime(2026, 12, 22, 12, tzinfo=datetime.UTC)
+    service, clients, _, _, intervals = await _memory_loyalty(now)
+    client = await clients.create("LoyaltyExactSecondFox")
+    await _create_service_promotion(
+        service,
+        now,
+        title="CS2 20h",
+        starts_at=now - datetime.timedelta(days=2),
+        ends_at=now + datetime.timedelta(days=1),
+        threshold=1200,
+        reward_cents=10000,
+        repeatable=False,
+    )
+    start = now - datetime.timedelta(days=1)
+    await _seed_interval(
+        intervals,
+        client.id,
+        uuid.uuid4(),
+        "cs2",
+        start,
+        start + datetime.timedelta(hours=19, minutes=59, seconds=59),
+    )
+    before = await service.get_client_loyalty(client.id, PRINCIPAL)
+    promotion = before.promotions[0]
+    assert promotion.progress == 1199
+    assert promotion.awarded_count == 0
+    assert promotion.rewarded_cents == 0
+    assert before.rewards == []
+    assert (await clients.get_bonus_wallet(client.id)).total_cents == 0
+
+    second_start = start + datetime.timedelta(hours=19, minutes=59, seconds=59)
+    await _seed_interval(
+        intervals,
+        client.id,
+        uuid.uuid4(),
+        "cs2",
+        second_start,
+        second_start + datetime.timedelta(seconds=1),
+    )
+    after = await service.get_client_loyalty(client.id, PRINCIPAL)
+    promotion = after.promotions[0]
+    assert promotion.progress == 1200
+    assert promotion.awarded_count == 1
+    assert promotion.rewarded_cents == 10000
+    assert len(after.rewards) == 1
+    assert (await clients.get_bonus_wallet(client.id)).total_cents == 10000
+
+
+async def test_total_time_does_not_sum_games_and_games_summary_uses_confirmed_intervals():
+    """Проверяет, что total_time считает сессии один раз, а games — интервалы каждой игры."""
+    now = datetime.datetime(2026, 12, 22, 12, tzinfo=datetime.UTC)
+    service, clients, sessions, _, intervals = await _memory_loyalty(now)
+    client = await clients.create("LoyaltyTotalGamesFox")
+    await _create_service_promotion(
+        service,
+        now,
+        title="Total time games",
+        starts_at=now - datetime.timedelta(hours=1),
+        ends_at=now + datetime.timedelta(hours=1),
+        condition=PromotionCondition.TOTAL_TIME,
+        game_key=None,
+        threshold=120,
+        reward_cents=10000,
+        repeatable=False,
+    )
+    started_at = now - datetime.timedelta(minutes=30)
+    ended_at = now + datetime.timedelta(minutes=30)
+    session_id = uuid.uuid4()
+    await sessions.save(_completed_session(client.id, started_at, ended_at))
+    await _seed_interval(intervals, client.id, session_id, "cs2", started_at, ended_at)
+    await _seed_interval(intervals, client.id, session_id, "dota2", started_at, ended_at)
+
+    card = await service.get_client_loyalty(client.id, PRINCIPAL)
+    promotion = card.promotions[0]
+    assert promotion.progress == 60
+    assert promotion.awarded_count == 0
+    assert card.rewards == []
+    assert [(game.game_key, game.title, game.minutes) for game in card.games] == [
+        ("cs2", "CS2", 60),
+        ("dota2", "Dota 2", 60),
+    ]
+
+
+async def test_spend_counts_paid_money_after_discount_without_bonus_or_duplicate_package():
+    """Проверяет, что spend учитывает оплаченную денежную часть после скидки один раз."""
+    now = datetime.datetime(2026, 12, 22, 12, tzinfo=datetime.UTC)
+    service, clients, _, _, _ = await _memory_loyalty(now)
+    client = await clients.create("LoyaltySpendPackageFox")
+    await _create_service_promotion(
+        service,
+        now,
+        title="Spend package",
+        starts_at=now - datetime.timedelta(hours=1),
+        ends_at=now + datetime.timedelta(hours=1),
+        condition=PromotionCondition.SPEND,
+        game_key=None,
+        threshold=1000,
+        reward_cents=10000,
+        repeatable=False,
+    )
+    await clients.top_up(client.id, 10000, 0, "Opening", "operator", "spend-package-top-up")
+    await clients.apply_bonus_operation(
+        BonusCommand(
+            client.id,
+            BonusOperationKind.ADJUST,
+            5000,
+            "operator",
+            "Bonus balance",
+            "spend-package-bonus-fill",
+        )
+    )
+    await clients.apply_bonus_operation(
+        BonusCommand(
+            client.id,
+            BonusOperationKind.DEBIT,
+            3000,
+            "operator",
+            "Package bonus part",
+            "spend-package-bonus-part",
+        )
+    )
+    _, debit = await clients.debit(
+        client.id,
+        700,
+        "Package money part after discount",
+        "operator",
+        "spend-package-money-part",
+    )
+    await clients.confirm_bonus_earning(
+        BonusEarningCommand(
+            receipt_id=uuid.uuid4(),
+            client_id=client.id,
+            source_key=f"entitlement:{uuid.uuid4()}",
+            source=BonusSource.GAME,
+            policy=BonusPolicy(game_rate_bps=1000),
+            debit_operation_ids=(debit.id,),
+            actor_id="operator",
+        )
+    )
+    first = await service.get_client_loyalty(client.id, PRINCIPAL)
+    promotion = first.promotions[0]
+    assert promotion.progress == 700
+    assert promotion.awarded_count == 0
+    assert first.rewards == []
+
+    await clients.debit(
+        client.id,
+        300,
+        "Second money part",
+        "operator",
+        "spend-package-second-part",
+    )
+    second = await service.get_client_loyalty(client.id, PRINCIPAL)
+    promotion = second.promotions[0]
+    assert promotion.progress == 1000
+    assert promotion.awarded_count == 1
+    assert promotion.rewarded_cents == 10000
+
+
+async def test_loyalty_reward_does_not_change_cashback():
+    """
+    Проверяет, что выдача награды не создаёт кешбэк-начисление и не меняет
+    настройки кешбэка или уже ожидающий кешбэк клиента.
+    """
+    now = datetime.datetime(2026, 12, 22, 12, tzinfo=datetime.UTC)
+    service, clients, _, _, intervals = await _memory_loyalty(now)
+    client = await clients.create("LoyaltyCashbackFox")
+    policy = BonusPolicy(
+        enabled=True,
+        game_rate_bps=500,
+        product_rate_bps=200,
+        payment_limit_bps=2000,
+    )
+    await clients.update_bonus_policy(policy, PRINCIPAL, "loyalty-cashback-policy")
+    session_id = uuid.uuid4()
+    await clients.begin_bonus_session(client.id, session_id)
+    await clients.confirm_bonus_earning(
+        BonusEarningCommand(
+            receipt_id=uuid.uuid4(),
+            client_id=client.id,
+            source_key=f"session:{session_id}",
+            source=BonusSource.GAME,
+            policy=policy,
+            external_paid_cents=1000,
+            session_id=session_id,
+            actor_id="operator",
+        )
+    )
+    assert await clients.get_pending_bonus_cents(client.id) == 50
+    await _create_service_promotion(
+        service,
+        now,
+        title="Cashback check",
+        starts_at=now - datetime.timedelta(hours=1),
+        ends_at=now + datetime.timedelta(hours=1),
+        threshold=60,
+        reward_cents=10000,
+        repeatable=False,
+    )
+    start = now - datetime.timedelta(minutes=30)
+    await _seed_interval(
+        intervals, client.id, uuid.uuid4(), "cs2", start, start + datetime.timedelta(minutes=60)
+    )
+
+    card = await service.get_client_loyalty(client.id, PRINCIPAL)
+    assert card.promotions[0].awarded_count == 1
+    assert await clients.get_bonus_policy(client.id) == policy
+    assert await clients.get_pending_bonus_cents(client.id) == 50
+    operations = await clients.list_bonus_operations(client.id)
+    assert len(operations) == 1
+    assert operations[0].command.kind is BonusOperationKind.ADJUST
+    assert operations[0].command.actor_id == "loyalty"
+    assert operations[0].command.amount_cents == 10000
+    wallet = await clients.get_bonus_wallet(client.id)
+    assert wallet.total_cents == 10000
+    assert wallet.reserved_cents == 0
+
+
+async def test_promotion_stop_before_issue_skips_reward_atomically():
+    """Проверяет, что остановка до выдачи не даёт бонусной операции и награды."""
+    now = datetime.datetime(2026, 12, 22, 12, tzinfo=datetime.UTC)
+    clock = FixedClock(now)
+    client_repository = InMemoryClientRepository()
+    repository = InMemoryLoyaltyRepository(client_repository)
+    clients = ClientService(client_repository, clock=clock)
+    intervals = PausableGameIntervals()
+    service = LoyaltyService(
+        repository,
+        clients,
+        client_repository,
+        sessions=EmptySessionHistory(),
+        intervals=intervals,
+        clock=clock,
+    )
+    client = await clients.create("LoyaltyStopRaceFox")
+    promotion = await _create_service_promotion(
+        service,
+        now,
+        title="Stop race",
+        starts_at=now - datetime.timedelta(hours=1),
+        ends_at=now + datetime.timedelta(hours=1),
+        threshold=60,
+        reward_cents=100,
+        repeatable=False,
+    )
+    start = now - datetime.timedelta(minutes=30)
+    await _seed_interval(
+        intervals, client.id, uuid.uuid4(), "cs2", start, start + datetime.timedelta(minutes=60)
+    )
+    intervals.pause_next_read = True
+    read_task = asyncio.create_task(service.get_client_loyalty(client.id, PRINCIPAL))
+    await intervals.entered.wait()
+    await service.update_promotion(
+        promotion.id,
+        PRINCIPAL,
+        title=promotion.title,
+        starts_at=promotion.starts_at,
+        ends_at=promotion.ends_at,
+        condition=promotion.condition,
+        game_key=promotion.game_key,
+        threshold=promotion.threshold,
+        reward_cents=promotion.reward_cents,
+        repeatable=promotion.repeatable,
+        active=False,
+    )
+    intervals.release.set()
+    card = await read_task
+    assert card.rewards == []
+    assert card.promotions[0].awarded_count == 0
+    assert (await clients.get_bonus_wallet(client.id)).total_cents == 0
+    assert await clients.list_bonus_operations(client.id) == []
+    assert await repository.list_rewards(client.id) == []
+
+
+async def test_zero_duration_completed_session_at_promotion_start_gives_visit():
+    """Проверяет границу окончания сессии ровно в starts_at и нулевую длительность."""
+    now = datetime.datetime(2026, 12, 22, 12, tzinfo=datetime.UTC)
+    period_start = now
+    period_end = now + datetime.timedelta(hours=1)
+    service, clients, sessions, _, _ = await _memory_loyalty(now)
+    client = await clients.create("LoyaltyZeroVisitFox")
+    await _create_service_promotion(
+        service,
+        now,
+        title="Visit",
+        starts_at=period_start,
+        ends_at=period_end,
+        condition=PromotionCondition.VISITS,
+        game_key=None,
+        threshold=1,
+        reward_cents=100,
+        repeatable=False,
+    )
+    await _create_service_promotion(
+        service,
+        now,
+        title="Time",
+        starts_at=period_start,
+        ends_at=period_end,
+        condition=PromotionCondition.TOTAL_TIME,
+        game_key=None,
+        threshold=1,
+        reward_cents=100,
+        repeatable=False,
+    )
+    await sessions.save(
+        _completed_session(
+            client.id,
+            period_start - datetime.timedelta(hours=1),
+            period_start,
+        )
+    )
+    await sessions.save(_completed_session(client.id, period_start, period_start))
+    card = await service.get_client_loyalty(client.id, PRINCIPAL)
+    progress = {item.promotion.title: item for item in card.promotions}
+    assert progress["Visit"].progress == 1
+    assert progress["Visit"].awarded_count == 1
+    assert progress["Time"].progress == 0
+    assert progress["Time"].awarded_count == 0
+    assert (await clients.get_bonus_wallet(client.id)).total_cents == 100
 
 
 @pytest.mark.integration
@@ -1889,11 +2677,13 @@ async def test_postgres_loyalty_progress_and_rewards_are_idempotent():
     client_repository = PostgresClientRepository(lambda: engine)
     loyalty_repository = PostgresLoyaltyRepository(lambda: engine)
     clients = ClientService(client_repository)
+    intervals = _intervals()
     service = LoyaltyService(
         loyalty_repository,
         clients,
         client_repository,
         sessions=EmptySessionHistory(),
+        intervals=intervals,
     )
     now = datetime.datetime.now(datetime.UTC)
     promotion = None
@@ -1914,14 +2704,16 @@ async def test_postgres_loyalty_progress_and_rewards_are_idempotent():
         )
         first_start = now - datetime.timedelta(days=2)
         first_session = uuid.uuid4()
-        await service.record_game_interval(
+        await _seed_interval(
+            intervals,
             client.id,
             first_session,
             "cs2",
             first_start,
             first_start + datetime.timedelta(hours=25),
         )
-        await service.record_game_interval(
+        await _seed_interval(
+            intervals,
             client.id,
             first_session,
             "cs2",
@@ -1929,7 +2721,8 @@ async def test_postgres_loyalty_progress_and_rewards_are_idempotent():
             first_start + datetime.timedelta(hours=25),
         )
         second_start = first_start + datetime.timedelta(hours=26)
-        await service.record_game_interval(
+        await _seed_interval(
+            intervals,
             client.id,
             uuid.uuid4(),
             "cs2",
@@ -1965,7 +2758,6 @@ async def test_postgres_loyalty_progress_and_rewards_are_idempotent():
             if client is not None:
                 for table in (
                     "client_loyalty_rewards",
-                    "client_loyalty_game_intervals",
                     "client_bonus_receipts",
                     "client_bonus_earnings",
                     "client_bonus_debits",

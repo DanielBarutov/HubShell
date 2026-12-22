@@ -11,10 +11,56 @@ from gameclub_backend.modules.clients.loyalty import (
     LoyaltyPromotion,
     PromotionCondition,
 )
+from gameclub_backend.modules.sessions.domain import (
+    GameLaunchInterval,
+    Session,
+    SessionStatus,
+)
 
 pytestmark = pytest.mark.api
 
 NOW = datetime.datetime.now(datetime.UTC)
+
+
+async def _seed_interval(
+    api,
+    client_id: uuid.UUID,
+    session_id: uuid.UUID,
+    game_key: str,
+    started_at: datetime.datetime,
+    ended_at: datetime.datetime,
+) -> None:
+    repository = api.application.state.loyalty._intervals.repository
+    if await repository._sessions.get(session_id) is None:
+        await repository._sessions.save(
+            Session(
+                id=session_id,
+                workstation_id=uuid.uuid4(),
+                client_id=client_id,
+                guest_name=None,
+                status=SessionStatus.COMPLETED,
+                started_at=started_at,
+                ended_at=ended_at,
+                source="operator",
+                created_by="operator",
+                created_at=started_at,
+            )
+        )
+    await repository.save(
+        None,
+        GameLaunchInterval(
+            event_id=uuid.uuid4(),
+            operation_id=uuid.uuid4(),
+            session_id=session_id,
+            client_id=client_id,
+            device_id="loyalty-test-device",
+            game_key=game_key,
+            started_at=started_at,
+            ended_at=ended_at,
+            occurred_at=ended_at,
+            confirmed_at=ended_at,
+        ),
+    )
 
 
 def _promotion(**overrides):
@@ -176,7 +222,6 @@ async def test_loyalty_management_crud_validation_permissions_and_audit(api_cont
 async def test_cs2_progress_issues_rewards_idempotently(api_context):
     api = api_context
     clients = api.application.state.clients
-    loyalty = api.application.state.loyalty
     client = await clients.create("LoyaltyFox")
     starts_at = NOW - datetime.timedelta(days=3)
     ends_at = NOW + datetime.timedelta(days=1)
@@ -196,9 +241,10 @@ async def test_cs2_progress_issues_rewards_idempotently(api_context):
     interval_start = NOW - datetime.timedelta(days=2, hours=12)
     session_id = uuid.uuid4()
     interval_end = interval_start + datetime.timedelta(hours=45)
-    await loyalty.record_game_interval(client.id, session_id, "cs2", interval_start, interval_end)
-    await loyalty.record_game_interval(client.id, session_id, "cs2", interval_start, interval_end)
-    await loyalty.record_game_interval(
+    await _seed_interval(api, client.id, session_id, "cs2", interval_start, interval_end)
+    await _seed_interval(api, client.id, session_id, "cs2", interval_start, interval_end)
+    await _seed_interval(
+        api,
         client.id,
         uuid.uuid4(),
         "dota2",
@@ -240,7 +286,6 @@ async def test_cs2_progress_issues_rewards_idempotently(api_context):
 async def test_non_repeatable_cs2_promotion_awards_once(api_context):
     api = api_context
     clients = api.application.state.clients
-    loyalty = api.application.state.loyalty
     client = await clients.create("LoyaltyOnceFox")
     starts_at = NOW - datetime.timedelta(days=3)
     ends_at = NOW + datetime.timedelta(days=1)
@@ -258,7 +303,8 @@ async def test_non_repeatable_cs2_promotion_awards_once(api_context):
     )
     assert created.status_code == 201
     interval_start = NOW - datetime.timedelta(days=2, hours=12)
-    await loyalty.record_game_interval(
+    await _seed_interval(
+        api,
         client.id,
         uuid.uuid4(),
         "cs2",

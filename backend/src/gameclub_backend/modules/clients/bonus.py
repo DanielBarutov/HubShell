@@ -119,6 +119,10 @@ class BonusAccrual:
         return dataclasses.replace(self, released_bonus_cents=available), delta
 
 
+class BonusStorageLimitError(ValueError):
+    """Raised when a bonus wallet would exceed its storage capacity."""
+
+
 class BonusOperationKind(enum.StrEnum):
     ADJUST = "adjust"
     DEBIT = "debit"
@@ -138,7 +142,7 @@ class BonusWallet:
         if self.reserved_cents > self.total_cents:
             raise ValueError("Bonus reserve exceeds total")
         if self.total_cents > 9_223_372_036_854_775_807:
-            raise ValueError("Bonus total exceeds storage limit")
+            raise BonusStorageLimitError("Bonus total exceeds storage limit")
 
     @property
     def available_cents(self) -> int:

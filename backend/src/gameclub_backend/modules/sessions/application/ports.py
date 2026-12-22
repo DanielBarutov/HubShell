@@ -40,6 +40,7 @@ class GameLaunchIntervalRepository(typing.Protocol):
         start_at: datetime.datetime,
         end_at: datetime.datetime,
         client_id: uuid.UUID | None = None,
+        completed_only: bool = False,
     ) -> builtins.list[GameLaunchInterval]:
         """Return confirmed intervals overlapping [start_at, end_at)."""
 

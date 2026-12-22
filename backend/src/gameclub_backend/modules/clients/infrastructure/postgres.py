@@ -52,6 +52,7 @@ from gameclub_backend.modules.clients.infrastructure.bonus_postgres import (
     record_bonus_balance_movement,
     release_bonus_earning,
 )
+from gameclub_backend.modules.clients.loyalty import MonetaryDebit
 from gameclub_backend.modules.payment_methods.domain import PaymentPart
 
 
@@ -441,12 +442,15 @@ class PostgresClientRepository:
             )
             return [(operation.to_domain(), source_key) for operation, source_key in rows]
 
-    async def read_debit_total(
+    async def read_debits(
         self, client_id: uuid.UUID, start_at: datetime.datetime, end_at: datetime.datetime
-    ) -> int:
+    ) -> list[MonetaryDebit]:
         async with open_session(self._engine_provider) as session:
-            total = await session.scalar(
-                select(func.coalesce(func.sum(BonusDebitModel.paid_cents), 0))
+            rows = await session.execute(
+                select(
+                    BalanceOperationModel.created_at,
+                    func.coalesce(BonusDebitModel.paid_cents, 0),
+                )
                 .select_from(BalanceOperationModel)
                 .outerjoin(
                     BonusDebitModel,
@@ -460,7 +464,7 @@ class PostgresClientRepository:
                     BalanceOperationModel.created_at < end_at,
                 )
             )
-            return int(total)
+            return [MonetaryDebit(created_at, int(paid_cents)) for created_at, paid_cents in rows]
 
     async def apply_balance_operation(
         self,

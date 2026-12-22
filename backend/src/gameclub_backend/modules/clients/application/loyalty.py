@@ -6,13 +6,15 @@ import uuid
 from gameclub_backend.application.audit import AuditEvent, AuditRepository
 from gameclub_backend.application.errors import ApplicationError, ErrorCode
 from gameclub_backend.modules.auth.domain import Principal, SubjectType
-from gameclub_backend.modules.clients.application.bonus import BonusCommand, BonusOperation
+from gameclub_backend.modules.clients.application.bonus import BonusOperation
+from gameclub_backend.modules.clients.application.portal import ClientPortalTask
 from gameclub_backend.modules.clients.application.ports import ClientRepository
 from gameclub_backend.modules.clients.application.service import ClientService, UtcClock
-from gameclub_backend.modules.clients.bonus import BonusOperationKind
+from gameclub_backend.modules.clients.bonus import BonusOperationKind, BonusStorageLimitError
 from gameclub_backend.modules.clients.loyalty import (
     GAME_CATALOG,
     MAX_CENTS,
+    ActiveSession,
     ClientLoyalty,
     CompletedSession,
     LoyaltyGame,
@@ -23,8 +25,14 @@ from gameclub_backend.modules.clients.loyalty import (
     LoyaltyReward,
     PromotionCondition,
     loyalty_games,
-    max_streak,
+    loyalty_reward_key,
+    loyalty_reward_prefix,
+    loyalty_reward_reason,
+    parse_loyalty_reward_key,
+    promotion_condition_summary,
     promotion_data_equal,
+    promotion_progress_unit,
+    streak_progress,
     total_minutes,
     total_seconds,
     visit_dates,
@@ -48,22 +56,20 @@ class LoyaltyRepository(typing.Protocol):
     ) -> LoyaltyPromotion:
         """Persist a promotion and its audit event atomically."""
 
-    async def record_game_interval(self, interval: LoyaltyGameInterval) -> None:
-        """Store a confirmed game interval once."""
-
-    async def read_game_intervals(
-        self, client_id: uuid.UUID, start_at: datetime.datetime, end_at: datetime.datetime
-    ) -> list[LoyaltyGameInterval]:
-        """Return confirmed intervals overlapping the period."""
-
-    async def read_game_intervals_all(self, client_id: uuid.UUID) -> list[LoyaltyGameInterval]:
-        """Return all confirmed intervals for the client."""
-
     async def list_rewards(self, client_id: uuid.UUID) -> list[LoyaltyReward]:
         """Return issued rewards for the client, newest first."""
 
     async def save_reward(self, reward: LoyaltyReward) -> LoyaltyReward:
         """Persist a reward once and return the stored row."""
+
+    async def issue_reward_if_active(
+        self,
+        client_id: uuid.UUID,
+        promotion_id: uuid.UUID,
+        achievement_number: int,
+        now: datetime.datetime,
+    ) -> tuple[BonusOperation, LoyaltyReward] | None:
+        """Atomically issue a reward while the promotion is still active."""
 
 
 class LoyaltySessionHistory(typing.Protocol):
@@ -72,22 +78,23 @@ class LoyaltySessionHistory(typing.Protocol):
     ) -> list[CompletedSession]:
         """Return completed sessions overlapping the period."""
 
-
-_LOYALTY_REWARD_PREFIX = "loyalty-reward"
-
-
-def _loyalty_reward_prefix(client_id: uuid.UUID) -> str:
-    return f"{_LOYALTY_REWARD_PREFIX}:{client_id}:"
+    async def read_active_sessions(
+        self, client_id: uuid.UUID, start_at: datetime.datetime, end_at: datetime.datetime
+    ) -> list[ActiveSession]:
+        """Return active sessions overlapping the period."""
 
 
-def _loyalty_reward_key(
-    client_id: uuid.UUID, promotion_id: uuid.UUID, achievement_number: int
-) -> str:
-    return f"{_LOYALTY_REWARD_PREFIX}:{client_id}:{promotion_id}:{achievement_number}"
+class LoyaltyGameIntervalReader(typing.Protocol):
+    async def read_game_intervals(
+        self, client_id: uuid.UUID, start_at: datetime.datetime, end_at: datetime.datetime
+    ) -> list[LoyaltyGameInterval]:
+        """Return confirmed game launch intervals overlapping the period."""
+
+    async def read_game_intervals_all(self, client_id: uuid.UUID) -> list[LoyaltyGameInterval]:
+        """Return all confirmed game launch intervals for the client."""
 
 
-def _loyalty_reward_reason(promotion_id: uuid.UUID, achievement_number: int) -> str:
-    return f"Награда за акцию {promotion_id} #{achievement_number}"
+MAX_REWARDS_PER_EVALUATION = 100
 
 
 def _is_loyalty_reward_operation(
@@ -100,26 +107,12 @@ def _is_loyalty_reward_operation(
     return (
         command.client_id == client_id
         and command.idempotency_key
-        == _loyalty_reward_key(client_id, promotion_id, achievement_number)
+        == loyalty_reward_key(client_id, promotion_id, achievement_number)
         and command.kind is BonusOperationKind.ADJUST
         and command.actor_id == "loyalty"
-        and command.reason == _loyalty_reward_reason(promotion_id, achievement_number)
+        and command.reason == loyalty_reward_reason(promotion_id, achievement_number)
         and 1 <= command.amount_cents <= MAX_CENTS
     )
-
-
-def _parse_loyalty_reward_key(key: str) -> tuple[uuid.UUID, int] | None:
-    parts = key.split(":")
-    if len(parts) != 4 or parts[0] != _LOYALTY_REWARD_PREFIX:
-        return None
-    try:
-        promotion_id = uuid.UUID(parts[2])
-        achievement_number = int(parts[3])
-    except (TypeError, ValueError):
-        return None
-    if achievement_number <= 0:
-        return None
-    return promotion_id, achievement_number
 
 
 class LoyaltyService:
@@ -129,6 +122,7 @@ class LoyaltyService:
         clients: ClientService,
         client_repository: ClientRepository,
         sessions: LoyaltySessionHistory,
+        intervals: LoyaltyGameIntervalReader,
         clock: UtcClock | None = None,
         audit: AuditRepository | None = None,
     ) -> None:
@@ -136,6 +130,7 @@ class LoyaltyService:
         self._clients = clients
         self._client_repository = client_repository
         self._sessions = sessions
+        self._intervals = intervals
         self._clock = clock or UtcClock()
         self._audit = audit
 
@@ -229,33 +224,37 @@ class LoyaltyService:
         event = self._build_audit_event("loyalty_promotion.updated", candidate, principal, 200)
         return await self._repository.save_promotion_with_audit(candidate, event, self._audit)
 
-    async def record_game_interval(
-        self,
-        client_id: uuid.UUID,
-        session_id: uuid.UUID,
-        game_key: str,
-        started_at: datetime.datetime,
-        ended_at: datetime.datetime,
-    ) -> None:
-        await self._clients.get(client_id)
-        try:
-            interval = LoyaltyGameInterval(
-                id=uuid.uuid4(),
-                client_id=client_id,
-                session_id=session_id,
-                game_key=game_key,
-                started_at=started_at,
-                ended_at=ended_at,
-                confirmed_at=self._clock.now(),
-            )
-        except ValueError as error:
-            raise ApplicationError(ErrorCode.INVALID_ARGUMENT, str(error)) from error
-        await self._repository.record_game_interval(interval)
-
     async def get_client_loyalty(self, client_id: uuid.UUID, principal: Principal) -> ClientLoyalty:
         self._require_permission(principal, "clients.manage", "Client loyalty is not permitted")
         await self._clients.get(client_id)
-        now = self._clock.now()
+        promotion_progress, rewards = await self._evaluate_promotions(client_id, self._clock.now())
+        games = await self._game_summaries(client_id)
+        return ClientLoyalty(games=games, promotions=promotion_progress, rewards=rewards)
+
+    async def portal_tasks(self, client_id: uuid.UUID) -> list[ClientPortalTask]:
+        await self._clients.get(client_id)
+        promotion_progress, _ = await self._evaluate_promotions(client_id, self._clock.now())
+        return [
+            ClientPortalTask(
+                id=str(progress.promotion.id),
+                title=progress.promotion.title,
+                condition_summary=promotion_condition_summary(progress.promotion),
+                progress_unit=promotion_progress_unit(progress.promotion.condition),
+                progress_value=progress.progress,
+                threshold_value=progress.promotion.threshold,
+                repeatable=progress.promotion.repeatable,
+                deadline_at=progress.promotion.ends_at.isoformat(),
+                reward_bonus_cents=progress.promotion.reward_cents,
+                awarded_bonus_cents=progress.rewarded_cents,
+                award_count=progress.awarded_count,
+            )
+            for progress in promotion_progress
+            if progress.promotion.active and progress.status == "active"
+        ]
+
+    async def _evaluate_promotions(
+        self, client_id: uuid.UUID, now: datetime.datetime
+    ) -> tuple[list[LoyaltyPromotionProgress], list[LoyaltyReward]]:
         all_promotions = await self._repository.list_promotions()
         promotions = [p for p in all_promotions if p.active]
         rewards_before = await self._repository.list_rewards(client_id)
@@ -264,24 +263,34 @@ class LoyaltyService:
             awarded.setdefault(reward.promotion_id, set()).add(reward.achievement_number)
         await self._recover_reward_history(client_id, all_promotions, awarded)
         progress_by_promotion: dict[uuid.UUID, int] = {}
+        target_by_promotion: dict[uuid.UUID, int] = {}
         for promotion in promotions:
-            progress = await self._progress(client_id, promotion)
-            progress_by_promotion[promotion.id] = (
-                progress % promotion.threshold
-                if promotion.repeatable
-                else min(progress, promotion.threshold)
-            )
-            target = progress // promotion.threshold
-            if not promotion.repeatable:
-                target = min(target, 1)
-            # shortcut: lazy issuance on GET; move to event/background calculation in TASK-82.
+            target, progress = await self._promotion_progress(client_id, promotion)
+            target_by_promotion[promotion.id] = target
+            progress_by_promotion[promotion.id] = progress
+        # shortcut: issue at most MAX_REWARDS_PER_EVALUATION new rewards total per read;
+        # remaining achievements continue on later reads; move to a background job later.
+        issued = 0
+        for promotion in promotions:
+            if issued >= MAX_REWARDS_PER_EVALUATION:
+                break
+            target = target_by_promotion[promotion.id]
             try:
-                for number in range(1, target + 1):
-                    if number in awarded.get(promotion.id, set()):
+                number = 1
+                awarded_numbers = awarded.setdefault(promotion.id, set())
+                while number <= target and issued < MAX_REWARDS_PER_EVALUATION:
+                    if number in awarded_numbers:
+                        number += 1
                         continue
-                    await self._issue_reward(client_id, promotion, number)
+                    if not await self._issue_reward(client_id, promotion, number):
+                        break
+                    awarded_numbers.add(number)
+                    issued += 1
+                    number += 1
             except ApplicationError as error:
-                if error.code is not ErrorCode.CONFLICT or "storage limit" not in error.message:
+                if error.code is not ErrorCode.CONFLICT or not isinstance(
+                    error.__cause__, BonusStorageLimitError
+                ):
                     raise
                 logger.warning(
                     "loyalty_reward_issue_stopped client_id=%s promotion_id=%s reason=%s",
@@ -305,13 +314,27 @@ class LoyaltyService:
             )
             for promotion in promotions
         ]
-        games = await self._game_summaries(client_id)
-        return ClientLoyalty(games=games, promotions=promotion_progress, rewards=rewards)
+        return promotion_progress, rewards
 
-    async def _progress(self, client_id: uuid.UUID, promotion: LoyaltyPromotion) -> int:
+    async def _promotion_progress(
+        self, client_id: uuid.UUID, promotion: LoyaltyPromotion
+    ) -> tuple[int, int]:
+        condition = promotion.condition
+        if condition is PromotionCondition.STREAK:
+            sessions = await self._sessions.read_completed_sessions(
+                client_id, promotion.starts_at, promotion.ends_at
+            )
+            dates = visit_dates(sessions, promotion.starts_at, promotion.ends_at)
+            return streak_progress(dates, promotion.threshold, promotion.repeatable)
+        value = await self._raw_progress(client_id, promotion)
+        if promotion.repeatable:
+            return value // promotion.threshold, value % promotion.threshold
+        return min(value // promotion.threshold, 1), min(value, promotion.threshold)
+
+    async def _raw_progress(self, client_id: uuid.UUID, promotion: LoyaltyPromotion) -> int:
         condition = promotion.condition
         if condition is PromotionCondition.GAME_TIME:
-            intervals = await self._repository.read_game_intervals(
+            intervals = await self._intervals.read_game_intervals(
                 client_id, promotion.starts_at, promotion.ends_at
             )
             return total_minutes(
@@ -324,8 +347,16 @@ class LoyaltyService:
                 promotion.ends_at,
             )
         if condition is PromotionCondition.SPEND:
-            return await self._client_repository.read_debit_total(
+            debits = await self._client_repository.read_debits(
                 client_id, promotion.starts_at, promotion.ends_at
+            )
+            active_sessions = await self._sessions.read_active_sessions(
+                client_id, promotion.starts_at, promotion.ends_at
+            )
+            return sum(
+                debit.paid_cents
+                for debit in debits
+                if not any(session.started_at <= debit.created_at for session in active_sessions)
             )
         sessions = await self._sessions.read_completed_sessions(
             client_id, promotion.starts_at, promotion.ends_at
@@ -337,28 +368,23 @@ class LoyaltyService:
                 promotion.ends_at,
             )
         dates = visit_dates(sessions, promotion.starts_at, promotion.ends_at)
-        if condition is PromotionCondition.VISITS:
-            return len(dates)
-        return max_streak(dates)
+        return len(dates)
 
     async def _issue_reward(
         self, client_id: uuid.UUID, promotion: LoyaltyPromotion, achievement_number: int
-    ) -> None:
-        key = _loyalty_reward_key(client_id, promotion.id, achievement_number)
-        reason = _loyalty_reward_reason(promotion.id, achievement_number)
+    ) -> bool:
         try:
-            command = BonusCommand(
-                client_id,
-                BonusOperationKind.ADJUST,
-                promotion.reward_cents,
-                "loyalty",
-                reason,
-                key,
-            )
-        except ValueError as error:
-            raise ApplicationError(ErrorCode.INVALID_ARGUMENT, str(error)) from error
-        try:
-            operation = await self._clients.apply_bonus_operation(command)
+            try:
+                outcome = await self._repository.issue_reward_if_active(
+                    client_id, promotion.id, achievement_number, self._clock.now()
+                )
+            except ApplicationError:
+                raise
+            except ValueError as error:
+                code = (
+                    ErrorCode.NOT_FOUND if str(error) == "Client not found" else ErrorCode.CONFLICT
+                )
+                raise ApplicationError(code, str(error)) from error
         except ApplicationError as error:
             if error.code is not ErrorCode.CONFLICT:
                 raise
@@ -367,22 +393,24 @@ class LoyaltyService:
             )
             if operation is None:
                 raise
-        reward = LoyaltyReward(
-            id=uuid.uuid4(),
-            client_id=client_id,
-            promotion_id=promotion.id,
-            promotion_title=promotion.title,
-            achievement_number=achievement_number,
-            reward_cents=operation.command.amount_cents,
-            issued_at=operation.created_at,
-            bonus_operation_id=operation.id,
-        )
-        await self._repository.save_reward(reward)
+            reward = LoyaltyReward(
+                id=uuid.uuid4(),
+                client_id=client_id,
+                promotion_id=promotion.id,
+                promotion_title=promotion.title,
+                achievement_number=achievement_number,
+                reward_cents=operation.command.amount_cents,
+                issued_at=operation.created_at,
+                bonus_operation_id=operation.id,
+            )
+            await self._repository.save_reward(reward)
+            return True
+        return outcome is not None
 
     async def _find_existing_reward_operation(
         self, client_id: uuid.UUID, promotion_id: uuid.UUID, achievement_number: int
     ) -> BonusOperation | None:
-        key = _loyalty_reward_key(client_id, promotion_id, achievement_number)
+        key = loyalty_reward_key(client_id, promotion_id, achievement_number)
         operations = await self._clients.list_bonus_operations_by_prefix(client_id, key)
         for operation in operations:
             if operation.command.idempotency_key != key:
@@ -398,13 +426,13 @@ class LoyaltyService:
         awarded: dict[uuid.UUID, set[int]],
     ) -> None:
         titles = {promotion.id: promotion.title for promotion in promotions}
-        prefix = _loyalty_reward_prefix(client_id)
+        prefix = loyalty_reward_prefix(client_id)
         operations = await self._clients.list_bonus_operations_by_prefix(client_id, prefix)
         for operation in operations:
             key = operation.command.idempotency_key
             if not key.startswith(prefix):
                 continue
-            parsed = _parse_loyalty_reward_key(key)
+            parsed = parse_loyalty_reward_key(key)
             if parsed is None:
                 continue
             promotion_id, achievement_number = parsed
@@ -428,7 +456,7 @@ class LoyaltyService:
             awarded.setdefault(promotion_id, set()).add(achievement_number)
 
     async def _game_summaries(self, client_id: uuid.UUID) -> list[LoyaltyGameSummary]:
-        intervals = await self._repository.read_game_intervals_all(client_id)
+        intervals = await self._intervals.read_game_intervals_all(client_id)
         by_game: dict[str, list[tuple[datetime.datetime, datetime.datetime]]] = {}
         for interval in intervals:
             by_game.setdefault(interval.game_key, []).append(

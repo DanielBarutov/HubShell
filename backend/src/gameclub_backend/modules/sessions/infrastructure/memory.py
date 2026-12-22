@@ -79,7 +79,7 @@ class InMemorySessionRepository:
             if item.client_id == client_id
             and item.status in {SessionStatus.ACTIVE, SessionStatus.COMPLETED}
             and item.started_at < end_at
-            and (item.ended_at is None or item.ended_at > start_at)
+            and (item.ended_at is None or item.ended_at >= start_at)
         ]
 
     async def list_completed_visits(
@@ -125,10 +125,11 @@ class InMemorySessionRepository:
 class InMemoryGameLaunchIntervalRepository:
     """Подтверждённые интервалы запуска игр для локального режима и тестов."""
 
-    def __init__(self) -> None:
+    def __init__(self, sessions: InMemorySessionRepository | None = None) -> None:
         self._items: dict[uuid.UUID, GameLaunchInterval] = {}
         self._by_operation: dict[uuid.UUID, uuid.UUID] = {}
         self._lock = asyncio.Lock()
+        self._sessions = sessions
 
     async def save(self, transaction: typing.Any, interval: GameLaunchInterval) -> None:
         del transaction
@@ -143,11 +144,22 @@ class InMemoryGameLaunchIntervalRepository:
         start_at: datetime.datetime,
         end_at: datetime.datetime,
         client_id: uuid.UUID | None = None,
+        completed_only: bool = False,
     ) -> builtins.list[GameLaunchInterval]:
-        return [
+        items = [
             item
             for item in self._items.values()
             if item.started_at < end_at
             and item.ended_at > start_at
             and (client_id is None or item.client_id == client_id)
         ]
+        if not completed_only:
+            return items
+        if self._sessions is None:
+            return []
+        completed: builtins.list[GameLaunchInterval] = []
+        for item in items:
+            session = await self._sessions.get(item.session_id)
+            if session is not None and session.status is SessionStatus.COMPLETED:
+                completed.append(item)
+        return completed

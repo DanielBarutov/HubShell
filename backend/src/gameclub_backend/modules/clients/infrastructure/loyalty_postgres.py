@@ -20,11 +20,16 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from gameclub_backend.application.audit import AuditEvent, AuditRepository
 from gameclub_backend.infrastructure.audit_postgres import AuditEventModel
 from gameclub_backend.infrastructure.database import EngineProvider, begin_session, open_session
+from gameclub_backend.modules.clients.application.bonus import BonusCommand, BonusOperation
+from gameclub_backend.modules.clients.bonus import BonusOperationKind
+from gameclub_backend.modules.clients.infrastructure.bonus_postgres import apply_bonus_locked
+from gameclub_backend.modules.clients.infrastructure.postgres import ClientModel
 from gameclub_backend.modules.clients.loyalty import (
-    LoyaltyGameInterval,
     LoyaltyPromotion,
     LoyaltyReward,
     PromotionCondition,
+    loyalty_reward_key,
+    loyalty_reward_reason,
     promotion_data_equal,
 )
 
@@ -95,40 +100,6 @@ class LoyaltyPromotionModel(LoyaltyBase):
             active=promotion.active,
             created_at=promotion.created_at,
             updated_at=promotion.updated_at,
-        )
-
-
-class LoyaltyGameIntervalModel(LoyaltyBase):
-    __tablename__ = "client_loyalty_game_intervals"
-    __table_args__ = (
-        UniqueConstraint(
-            "client_id",
-            "session_id",
-            "game_key",
-            "started_at",
-            "ended_at",
-            name="uq_loyalty_game_interval",
-        ),
-        CheckConstraint("ended_at > started_at", name="ck_loyalty_game_interval_bounds"),
-    )
-
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
-    client_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)
-    session_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
-    game_key: Mapped[str] = mapped_column(String(32))
-    started_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True))
-    ended_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True))
-    confirmed_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True))
-
-    def to_domain(self) -> LoyaltyGameInterval:
-        return LoyaltyGameInterval(
-            id=self.id,
-            client_id=self.client_id,
-            session_id=self.session_id,
-            game_key=self.game_key,
-            started_at=self.started_at,
-            ended_at=self.ended_at,
-            confirmed_at=self.confirmed_at,
         )
 
 
@@ -217,45 +188,6 @@ class PostgresLoyaltyRepository:
                     session.add(AuditEventModel.from_domain(audit_event))
                 return promotion
 
-    async def record_game_interval(self, interval: LoyaltyGameInterval) -> None:
-        async with open_session(self._engine_provider) as session:
-            async with begin_session(session):
-                await session.execute(
-                    pg_insert(LoyaltyGameIntervalModel)
-                    .values(
-                        id=interval.id,
-                        client_id=interval.client_id,
-                        session_id=interval.session_id,
-                        game_key=interval.game_key,
-                        started_at=interval.started_at,
-                        ended_at=interval.ended_at,
-                        confirmed_at=interval.confirmed_at,
-                    )
-                    .on_conflict_do_nothing()
-                )
-
-    async def read_game_intervals(
-        self, client_id: uuid.UUID, start_at: datetime.datetime, end_at: datetime.datetime
-    ) -> list[LoyaltyGameInterval]:
-        async with open_session(self._engine_provider) as session:
-            rows = await session.scalars(
-                select(LoyaltyGameIntervalModel).where(
-                    LoyaltyGameIntervalModel.client_id == client_id,
-                    LoyaltyGameIntervalModel.started_at < end_at,
-                    LoyaltyGameIntervalModel.ended_at > start_at,
-                )
-            )
-            return [row.to_domain() for row in rows]
-
-    async def read_game_intervals_all(self, client_id: uuid.UUID) -> list[LoyaltyGameInterval]:
-        async with open_session(self._engine_provider) as session:
-            rows = await session.scalars(
-                select(LoyaltyGameIntervalModel).where(
-                    LoyaltyGameIntervalModel.client_id == client_id
-                )
-            )
-            return [row.to_domain() for row in rows]
-
     async def list_rewards(self, client_id: uuid.UUID) -> list[LoyaltyReward]:
         async with open_session(self._engine_provider) as session:
             rows = await session.scalars(
@@ -290,3 +222,67 @@ class PostgresLoyaltyRepository:
                     )
                 )
                 return existing.to_domain() if existing else reward
+
+    async def issue_reward_if_active(
+        self,
+        client_id: uuid.UUID,
+        promotion_id: uuid.UUID,
+        achievement_number: int,
+        now: datetime.datetime,
+    ) -> tuple[BonusOperation, LoyaltyReward] | None:
+        async with open_session(self._engine_provider) as session:
+            async with begin_session(session):
+                promotion_model = await session.scalar(
+                    select(LoyaltyPromotionModel)
+                    .where(LoyaltyPromotionModel.id == promotion_id)
+                    .with_for_update(read=True)
+                )
+                if promotion_model is None or not promotion_model.active:
+                    return None
+                promotion = promotion_model.to_domain()
+                command = BonusCommand(
+                    client_id,
+                    BonusOperationKind.ADJUST,
+                    promotion.reward_cents,
+                    "loyalty",
+                    loyalty_reward_reason(promotion_id, achievement_number),
+                    loyalty_reward_key(client_id, promotion_id, achievement_number),
+                )
+                client = await session.scalar(
+                    select(ClientModel).where(ClientModel.id == client_id).with_for_update()
+                )
+                if client is None:
+                    raise ValueError("Client not found")
+                operation = await apply_bonus_locked(session, client, command, now)
+                reward = LoyaltyReward(
+                    id=uuid.uuid4(),
+                    client_id=client_id,
+                    promotion_id=promotion_id,
+                    promotion_title=promotion.title,
+                    achievement_number=achievement_number,
+                    reward_cents=operation.command.amount_cents,
+                    issued_at=operation.created_at,
+                    bonus_operation_id=operation.id,
+                )
+                await session.execute(
+                    pg_insert(LoyaltyRewardModel)
+                    .values(
+                        id=reward.id,
+                        client_id=reward.client_id,
+                        promotion_id=reward.promotion_id,
+                        promotion_title=reward.promotion_title,
+                        achievement_number=reward.achievement_number,
+                        reward_cents=reward.reward_cents,
+                        issued_at=reward.issued_at,
+                        bonus_operation_id=reward.bonus_operation_id,
+                    )
+                    .on_conflict_do_nothing()
+                )
+                existing = await session.scalar(
+                    select(LoyaltyRewardModel).where(
+                        LoyaltyRewardModel.client_id == client_id,
+                        LoyaltyRewardModel.promotion_id == promotion_id,
+                        LoyaltyRewardModel.achievement_number == achievement_number,
+                    )
+                )
+                return operation, existing.to_domain() if existing else reward

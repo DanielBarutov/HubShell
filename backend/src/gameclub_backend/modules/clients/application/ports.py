@@ -12,6 +12,7 @@ from gameclub_backend.modules.clients.application.bonus import (
 from gameclub_backend.modules.clients.application.bonus_reporting import BonusReport
 from gameclub_backend.modules.clients.bonus import BonusPolicy, BonusWallet
 from gameclub_backend.modules.clients.domain import BalanceOperation, Client, Guest
+from gameclub_backend.modules.clients.loyalty import MonetaryDebit
 
 
 class ClientRepository(typing.Protocol):
@@ -66,10 +67,10 @@ class ClientRepository(typing.Protocol):
     ) -> list[tuple[BalanceOperation, str | None]]:
         """Return period ledger rows and stored metered session links."""
 
-    async def read_debit_total(
+    async def read_debits(
         self, client_id: uuid.UUID, start_at: datetime.datetime, end_at: datetime.datetime
-    ) -> int:
-        """Return the paid part of monetary debits in the period, in kopecks."""
+    ) -> list[MonetaryDebit]:
+        """Return monetary debits in the period with their time and paid part."""
 
     async def apply_balance_operation(
         self,

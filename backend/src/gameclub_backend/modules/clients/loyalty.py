@@ -3,9 +3,11 @@ import datetime
 import enum
 import uuid
 from collections.abc import Iterable
+from zoneinfo import ZoneInfo
 
 MAX_CENTS = 9_223_372_036_854_775_807
 MAX_REWARD_CENTS = 1_000_000_000_000
+CLUB_TIMEZONE = ZoneInfo("Europe/Moscow")
 
 GAME_CATALOG: dict[str, str] = {
     "cs2": "CS2",
@@ -25,6 +27,37 @@ class PromotionCondition(enum.StrEnum):
 class LoyaltyGame:
     key: str
     title: str
+
+
+LOYALTY_REWARD_PREFIX = "loyalty-reward"
+
+
+def loyalty_reward_prefix(client_id: uuid.UUID) -> str:
+    return f"{LOYALTY_REWARD_PREFIX}:{client_id}:"
+
+
+def loyalty_reward_key(
+    client_id: uuid.UUID, promotion_id: uuid.UUID, achievement_number: int
+) -> str:
+    return f"{LOYALTY_REWARD_PREFIX}:{client_id}:{promotion_id}:{achievement_number}"
+
+
+def loyalty_reward_reason(promotion_id: uuid.UUID, achievement_number: int) -> str:
+    return f"Награда за акцию {promotion_id} #{achievement_number}"
+
+
+def parse_loyalty_reward_key(key: str) -> tuple[uuid.UUID, int] | None:
+    parts = key.split(":")
+    if len(parts) != 4 or parts[0] != LOYALTY_REWARD_PREFIX:
+        return None
+    try:
+        promotion_id = uuid.UUID(parts[2])
+        achievement_number = int(parts[3])
+    except (TypeError, ValueError):
+        return None
+    if achievement_number <= 0:
+        return None
+    return promotion_id, achievement_number
 
 
 PROMOTION_DATA_FIELDS = (
@@ -137,6 +170,30 @@ class LoyaltyPromotion:
         return "active"
 
 
+def promotion_condition_summary(promotion: LoyaltyPromotion) -> str:
+    threshold = promotion.threshold
+    if promotion.condition is PromotionCondition.GAME_TIME:
+        title = GAME_CATALOG.get(promotion.game_key or "", promotion.game_key or "")
+        return f"Время в игре {title}: {threshold} мин"
+    if promotion.condition is PromotionCondition.TOTAL_TIME:
+        return f"Общее игровое время: {threshold} мин"
+    if promotion.condition is PromotionCondition.VISITS:
+        return f"Визиты: {threshold}"
+    if promotion.condition is PromotionCondition.STREAK:
+        return f"Серия дней подряд: {threshold}"
+    return f"Расходы: {threshold // 100},{threshold % 100:02d} ₽"
+
+
+def promotion_progress_unit(condition: PromotionCondition) -> str:
+    if condition in (PromotionCondition.GAME_TIME, PromotionCondition.TOTAL_TIME):
+        return "minutes"
+    if condition is PromotionCondition.VISITS:
+        return "visits"
+    if condition is PromotionCondition.STREAK:
+        return "days"
+    return "cents"
+
+
 @dataclasses.dataclass(frozen=True)
 class LoyaltyGameInterval:
     id: uuid.UUID
@@ -168,6 +225,17 @@ class LoyaltyGameInterval:
 class CompletedSession:
     started_at: datetime.datetime
     ended_at: datetime.datetime
+
+
+@dataclasses.dataclass(frozen=True)
+class ActiveSession:
+    started_at: datetime.datetime
+
+
+@dataclasses.dataclass(frozen=True)
+class MonetaryDebit:
+    created_at: datetime.datetime
+    paid_cents: int
 
 
 @dataclasses.dataclass(frozen=True)
@@ -276,18 +344,37 @@ def visit_dates(
 ) -> list[datetime.date]:
     return sorted(
         {
-            session.started_at.astimezone(datetime.UTC).date()
+            session.started_at.astimezone(CLUB_TIMEZONE).date()
             for session in sessions
             if period_start <= session.started_at < period_end
         }
     )
 
 
-def max_streak(dates: list[datetime.date]) -> int:
-    best = current = 0
+def streak_lengths(dates: Iterable[datetime.date]) -> list[int]:
+    lengths: list[int] = []
     previous: datetime.date | None = None
-    for day in dates:
-        current = current + 1 if previous and (day - previous).days == 1 else 1
-        best = max(best, current)
+    for day in sorted(set(dates)):
+        if previous is not None and (day - previous).days == 1:
+            lengths[-1] += 1
+        else:
+            lengths.append(1)
         previous = day
-    return best
+    return lengths
+
+
+def max_streak(dates: Iterable[datetime.date]) -> int:
+    return max(streak_lengths(dates), default=0)
+
+
+def streak_progress(
+    dates: Iterable[datetime.date], threshold: int, repeatable: bool
+) -> tuple[int, int]:
+    """Return (achievement count, visible progress) for the streak condition."""
+    lengths = streak_lengths(dates)
+    if not lengths:
+        return 0, 0
+    if not repeatable:
+        longest = max(lengths)
+        return (1 if longest >= threshold else 0), min(longest, threshold)
+    return sum(length // threshold for length in lengths), lengths[-1] % threshold
