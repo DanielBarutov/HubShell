@@ -12,6 +12,7 @@ from gameclub_backend.modules.workstations.domain import (
     Wallpaper,
     Workstation,
     WorkstationGroup,
+    WorkstationSessionMode,
 )
 from gameclub_backend.modules.workstations.domain_commands import WorkstationCommand
 from gameclub_backend.modules.workstations.domain_relay import RelaySettings
@@ -19,6 +20,13 @@ from gameclub_backend.modules.workstations.domain_windows import (
     WindowsRestrictions,
     WindowsRestrictionsReport,
 )
+
+
+@dataclass(frozen=True)
+class DeviceWorkstation:
+    id: uuid.UUID
+    session_mode: WorkstationSessionMode
+    group_id: str | None
 
 
 @dataclass(frozen=True)

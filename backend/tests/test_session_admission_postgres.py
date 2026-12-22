@@ -37,7 +37,10 @@ from gameclub_backend.modules.entitlements.infrastructure.postgres import (
     EntitlementModel,
     PostgresEntitlementRepository,
 )
-from gameclub_backend.modules.eventing_v2.application.guest_access import GuestAccessGrant
+from gameclub_backend.modules.eventing_v2.application.guest_access import (
+    GuestAccessGrant,
+    V2GuestAccessService,
+)
 from gameclub_backend.modules.eventing_v2.application.guest_transfer_time import GuestTransferClock
 from gameclub_backend.modules.eventing_v2.application.lease import V2SessionLease
 from gameclub_backend.modules.eventing_v2.application.snapshot_issue import V2SignedSnapshotIssue
@@ -107,13 +110,65 @@ from gameclub_backend.modules.sessions.infrastructure.v2_transfers_postgres impo
     PostgresV2TransferReservations,
 )
 from gameclub_backend.modules.workstations.application.service import WorkstationService
-from gameclub_backend.modules.workstations.domain import Workstation
+from gameclub_backend.modules.workstations.domain import (
+    Workstation,
+    WorkstationGroup,
+    WorkstationSessionMode,
+)
+from gameclub_backend.modules.workstations.infrastructure.groups_postgres import (
+    PostgresWorkstationGroupRepository,
+    WorkstationGroupModel,
+)
 from gameclub_backend.modules.workstations.infrastructure.memory import (
     InMemoryWorkstationRepository,
+)
+from gameclub_backend.modules.workstations.infrastructure.postgres import (
+    PostgresWorkstationRepository,
+    WorkstationModel,
 )
 from gameclub_backend.presentation.grpc.services import OfflineSessionGrpcService
 
 pytestmark = [pytest.mark.integration, pytest.mark.postgres, pytest.mark.concurrency]
+
+
+class CountingGroupRepository:
+    def __init__(self, inner: PostgresWorkstationGroupRepository) -> None:
+        self._inner = inner
+        self.get_calls = 0
+        self.list_calls = 0
+
+    async def get(self, group_id: str) -> WorkstationGroup | None:
+        self.get_calls += 1
+        return await self._inner.get(group_id)
+
+    async def list(self) -> list[WorkstationGroup]:
+        self.list_calls += 1
+        return await self._inner.list()
+
+
+class CountingWorkstationRepository:
+    def __init__(self, inner: PostgresWorkstationRepository) -> None:
+        self._inner = inner
+        self.get_calls = 0
+        self.get_by_device_calls = 0
+        self.list_calls = 0
+
+    def reset(self) -> None:
+        self.get_calls = 0
+        self.get_by_device_calls = 0
+        self.list_calls = 0
+
+    async def get(self, workstation_id: uuid.UUID) -> Workstation | None:
+        self.get_calls += 1
+        return await self._inner.get(workstation_id)
+
+    async def get_by_device_id(self, device_id: str) -> Workstation | None:
+        self.get_by_device_calls += 1
+        return await self._inner.get_by_device_id(device_id)
+
+    async def list(self) -> list[Workstation]:
+        self.list_calls += 1
+        return await self._inner.list()
 
 
 @pytest.fixture
@@ -1397,3 +1452,115 @@ async def test_v2_transfer_and_guest_checkout_cannot_reserve_the_same_target(
         assert (await reserve()).status is V2TransferStatus.PREPARING
     else:
         assert await payments.get(payment.id) is None
+
+
+async def test_grpc_polling_with_postgres_repositories_skips_group_theme_lookup(
+    admission_context,
+):
+    """
+    Проверяет, что на PostgreSQL опрос ожидающего переноса и пустая выдача
+    гостевого доступа с реальными репозиториями мест и групп делают одно чтение
+    места по device_id и не читают группу.
+    """
+    provider, _, (_, workstation_id) = admission_context
+    group_id = f"pg-poll-group-{uuid.uuid4()}"
+    device_id = f"pg-poll-{uuid.uuid4()}"
+    group_repository = PostgresWorkstationGroupRepository(provider)
+    groups = CountingGroupRepository(group_repository)
+    workstations_repository = PostgresWorkstationRepository(provider)
+    counted_workstations = CountingWorkstationRepository(workstations_repository)
+    workstations = WorkstationService(counted_workstations, groups=groups)
+    server = None
+    try:
+        await group_repository.save(
+            WorkstationGroup(
+                id=group_id,
+                name="Polling group",
+                theme="vip",
+                accent_color="#ff0000",
+            )
+        )
+        await workstations_repository.save(
+            Workstation(
+                id=workstation_id,
+                device_id=device_id,
+                name="Polling PC",
+                group_id=group_id,
+                session_mode=WorkstationSessionMode.LOCAL_LEDGER,
+            )
+        )
+        counted_workstations.reset()
+
+        class Operations:
+            async def pending_for_target(self, target_workstation_id: uuid.UUID):
+                assert target_workstation_id == workstation_id
+                return None
+
+        preparation = V2TransferPreparationService(workstations, Operations(), object())
+        guest_access = V2GuestAccessService(
+            payments=SimpleNamespace(),
+            workstations=workstations,
+            sessions=SimpleNamespace(),
+            grants=PostgresGuestAccessGrantRepository(provider),
+            signing_key_id="test-key",
+            signer=V2Ed25519SnapshotSigner("nWGxne/9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A="),
+        )
+        tokens = JwtTokenService(Settings(jwt_secret="transfer-test-secret-minimum-32-bytes"))
+
+        def metadata():
+            token, _ = tokens.issue_access_token(
+                Principal(
+                    device_id,
+                    SubjectType.DEVICE,
+                    frozenset({"device"}),
+                    frozenset({"workstations.connect"}),
+                )
+            )
+            return (("authorization", f"Bearer {token}"),)
+
+        server = grpc.aio.server()
+        offline_session_service_pb2_grpc.add_OfflineSessionServiceServicer_to_server(
+            OfflineSessionGrpcService(
+                None,
+                tokens,
+                guest_access=guest_access,
+                transfer_preparation=preparation,
+            ),
+            server,
+        )
+        port = server.add_insecure_port("127.0.0.1:0")
+        await server.start()
+        async with grpc.aio.insecure_channel(f"127.0.0.1:{port}") as channel:
+            client = offline_session_service_pb2_grpc.OfflineSessionServiceStub(channel)
+            pending = await client.GetPendingTransfer(
+                transfer_api.GetPendingTransferRequest(device_id=device_id),
+                metadata=metadata(),
+            )
+            assert not pending.HasField("operation")
+            assert (
+                counted_workstations.get_by_device_calls,
+                counted_workstations.get_calls,
+                counted_workstations.list_calls,
+            ) == (1, 0, 0)
+            assert (groups.get_calls, groups.list_calls) == (0, 0)
+            counted_workstations.reset()
+            with pytest.raises(grpc.aio.AioRpcError) as missing_grant:
+                await client.RedeemGuestAccess(
+                    transfer_api.RedeemGuestAccessRequest(device_id=device_id),
+                    metadata=metadata(),
+                )
+            assert missing_grant.value.code() is grpc.StatusCode.NOT_FOUND
+            assert (
+                counted_workstations.get_by_device_calls,
+                counted_workstations.get_calls,
+                counted_workstations.list_calls,
+            ) == (1, 0, 0)
+            assert (groups.get_calls, groups.list_calls) == (0, 0)
+    finally:
+        if server is not None:
+            await server.stop(None)
+        async with provider().begin() as db:
+            await db.execute(delete(WorkstationModel).where(WorkstationModel.id == workstation_id))
+            await db.execute(
+                delete(WorkstationGroupModel).where(WorkstationGroupModel.id == group_id)
+            )

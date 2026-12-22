@@ -12,6 +12,7 @@ from gameclub_backend.modules.auth.domain import Principal, SubjectType
 from gameclub_backend.modules.workstations.application.ports import (
     BookingPc,
     Clock,
+    DeviceWorkstation,
     OccupancyPlace,
     RelayControl,
     WorkstationGroupRepository,
@@ -163,6 +164,16 @@ class WorkstationService:
         if workstation is None or workstation.archived_at is not None:
             raise ApplicationError(ErrorCode.NOT_FOUND, "Workstation not found")
         return await self._with_group_theme(workstation)
+
+    async def get_device_workstation(self, device_id: str) -> DeviceWorkstation:
+        workstation = await self._repository.get_by_device_id(device_id.strip())
+        if workstation is None or workstation.archived_at is not None:
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Workstation not found")
+        return DeviceWorkstation(
+            id=workstation.id,
+            session_mode=workstation.session_mode,
+            group_id=workstation.group_id,
+        )
 
     async def maintenance_lift_enabled(self, workstation: Workstation) -> bool:
         if self._groups is None or workstation.group_id is None:

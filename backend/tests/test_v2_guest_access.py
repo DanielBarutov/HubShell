@@ -3,14 +3,20 @@ import datetime
 import os
 import uuid
 
+import grpc
 import pytest
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from gameclub.v2 import offline_session_service_pb2, offline_session_service_pb2_grpc
 from gameclub_backend.application.errors import ApplicationError, ErrorCode
+from gameclub_backend.config import Settings
+from gameclub_backend.modules.auth.domain import Principal, SubjectType
+from gameclub_backend.modules.auth.infrastructure.jwt import JwtTokenService
 from gameclub_backend.modules.clients.infrastructure.memory import InMemoryClientRepository
 from gameclub_backend.modules.direct_payments.domain import DirectPaymentStatus, GuestSessionPayment
 from gameclub_backend.modules.eventing_v2.application.guest_access import (
     GUEST_SOURCE,
+    GuestAccessGrant,
     V2GuestAccessService,
 )
 from gameclub_backend.modules.eventing_v2.infrastructure.guest_access_memory import (
@@ -24,13 +30,80 @@ from gameclub_backend.modules.reservations.infrastructure.memory import (
 from gameclub_backend.modules.sessions.application.service import SessionService
 from gameclub_backend.modules.sessions.domain import Session, SessionStatus
 from gameclub_backend.modules.sessions.infrastructure.memory import InMemorySessionRepository
+from gameclub_backend.modules.workstations.application.service import WorkstationService
 from gameclub_backend.modules.workstations.domain import (
     Workstation,
+    WorkstationGroup,
     WorkstationSessionMode,
     WorkstationStatus,
 )
+from gameclub_backend.modules.workstations.infrastructure.groups_memory import (
+    InMemoryWorkstationGroupRepository,
+)
+from gameclub_backend.modules.workstations.infrastructure.memory import (
+    InMemoryWorkstationRepository,
+)
+from gameclub_backend.presentation.grpc.services import OfflineSessionGrpcService
 
 pytestmark = pytest.mark.unit
+
+
+class CountingGroupRepository(InMemoryWorkstationGroupRepository):
+    def __init__(self) -> None:
+        super().__init__()
+        self.get_calls = 0
+        self.list_calls = 0
+
+    def reset(self) -> None:
+        self.get_calls = 0
+        self.list_calls = 0
+
+    async def get(self, group_id: str) -> WorkstationGroup | None:
+        self.get_calls += 1
+        return await super().get(group_id)
+
+    async def list(self) -> list[WorkstationGroup]:
+        self.list_calls += 1
+        return await super().list()
+
+
+class CountingWorkstationRepository(InMemoryWorkstationRepository):
+    def __init__(self) -> None:
+        super().__init__()
+        self.get_calls = 0
+        self.get_by_device_calls = 0
+        self.list_calls = 0
+
+    def reset(self) -> None:
+        self.get_calls = 0
+        self.get_by_device_calls = 0
+        self.list_calls = 0
+
+    async def get(self, workstation_id: uuid.UUID):
+        self.get_calls += 1
+        return await super().get(workstation_id)
+
+    async def get_by_device_id(self, device_id: str):
+        self.get_by_device_calls += 1
+        return await super().get_by_device_id(device_id)
+
+    async def list(self):
+        self.list_calls += 1
+        return await super().list()
+
+
+class CountingGrantRepository(InMemoryGuestAccessGrantRepository):
+    def __init__(self) -> None:
+        super().__init__()
+        self.pending_calls = 0
+
+    async def get_pending_for_workstation(
+        self, workstation_id, now, session_id=None, applied_grant_ids=()
+    ) -> GuestAccessGrant | None:
+        self.pending_calls += 1
+        return await super().get_pending_for_workstation(
+            workstation_id, now, session_id, applied_grant_ids
+        )
 
 
 class FakeWorkstations:
@@ -44,6 +117,9 @@ class FakeWorkstations:
         if device_id != self.workstation.device_id:
             raise ValueError("device not found")
         return self.workstation
+
+    async def get_device_workstation(self, device_id: str):
+        return await self.get_by_device_id(device_id)
 
 
 class FakeRepository:
@@ -153,7 +229,10 @@ def make_payment(workstation_id: uuid.UUID, tariff_id: uuid.UUID) -> GuestSessio
 
 @pytest.mark.asyncio
 async def test_guest_v2_access_is_prepared_redeemed_and_idempotent() -> None:
-    """Проверяет заявленное поведение backend."""
+    """
+    Проверяет, что гостевой доступ готовится, выдаётся идемпотентно, повторный
+    stop оставляет сеанс завершённым, а прогон после stop и чужая сессия отклоняются.
+    """
     workstation = Workstation(
         id=uuid.uuid4(),
         device_id="guest-device",
@@ -189,7 +268,10 @@ async def test_guest_v2_access_is_prepared_redeemed_and_idempotent() -> None:
     assert sessions._repository.items[session_id].source == GUEST_SOURCE
 
     await service.stop(workstation.device_id, session_id, payment.id)
-    assert (await sessions._repository.get(session_id)).status is SessionStatus.COMPLETED
+    stopped = await sessions._repository.get(session_id)
+    assert stopped.status is SessionStatus.COMPLETED
+    await service.stop(workstation.device_id, session_id, payment.id)
+    assert await sessions._repository.get(session_id) == stopped
 
     for _ in range(2):
         with pytest.raises(ApplicationError) as stopped:
@@ -328,6 +410,168 @@ async def test_guest_additions_keep_session_queue_order_and_cannot_survive_exit(
     new_signed = await service.redeem(workstation.device_id)
     assert new_signed.payload.grant_id == str(new_grant.id)
     assert new_signed.payload.session_id != str(session_id)
+
+
+@pytest.mark.asyncio
+async def test_grpc_guest_redeem_polling_skips_group_theme_lookup() -> None:
+    """
+    Проверяет, что выдача гостевого доступа через gRPC не читает группу места:
+    пустой запрос делает одно чтение места и запрос гранта, чужое устройство
+    получает отказ, архивный и незарегистрированный ПК — NOT_FOUND,
+    не-LOCAL_LEDGER ПК — конфликт, а успешный redeem заполняет зону из group_id.
+    """
+    repository = CountingWorkstationRepository()
+    groups = CountingGroupRepository()
+    await groups.save(WorkstationGroup(id="vip", name="VIP", theme="vip", accent_color="#ff0000"))
+    workstations = WorkstationService(repository, groups=groups)
+    workstation = await workstations.register(
+        "guest-device",
+        "PC-01",
+        group_id="vip",
+        session_mode=WorkstationSessionMode.LOCAL_LEDGER,
+    )
+    await workstations.register(
+        "server-device",
+        "PC-02",
+        group_id="vip",
+        session_mode=WorkstationSessionMode.SERVER_OWNED,
+    )
+    archived = await workstations.register(
+        "archived-device",
+        "PC-03",
+        group_id="vip",
+        session_mode=WorkstationSessionMode.LOCAL_LEDGER,
+    )
+
+    payment = make_payment(workstation.id, uuid.uuid4())
+    archived_payment = make_payment(archived.id, uuid.uuid4())
+    payments = {payment.id: payment, archived_payment.id: archived_payment}
+
+    class Payments:
+        async def get(self, payment_id: uuid.UUID) -> GuestSessionPayment | None:
+            return payments.get(payment_id)
+
+    sessions = FakeSessions(workstation)
+    grants = CountingGrantRepository()
+    service = V2GuestAccessService(
+        payments=Payments(),
+        workstations=workstations,
+        sessions=sessions,
+        grants=grants,
+        signing_key_id="test-key",
+        signer=FakeSigner(),
+    )
+    await service.prepare(archived_payment.id)
+    await workstations.archive(archived.id)
+    groups.reset()
+    repository.reset()
+    tokens = JwtTokenService(Settings(jwt_secret="test-secret-with-at-least-32-bytes-long"))
+
+    def metadata(device_id: str):
+        token, _ = tokens.issue_access_token(
+            Principal(
+                device_id,
+                SubjectType.DEVICE,
+                frozenset({"device"}),
+                frozenset({"workstations.connect"}),
+            )
+        )
+        return (("authorization", f"Bearer {token}"),)
+
+    server = grpc.aio.server()
+    offline_session_service_pb2_grpc.add_OfflineSessionServiceServicer_to_server(
+        OfflineSessionGrpcService(None, tokens, guest_access=service), server
+    )
+    port = server.add_insecure_port("127.0.0.1:0")
+    await server.start()
+    try:
+        async with grpc.aio.insecure_channel(f"127.0.0.1:{port}") as channel:
+            stub = offline_session_service_pb2_grpc.OfflineSessionServiceStub(channel)
+            with pytest.raises(grpc.aio.AioRpcError) as missing:
+                await stub.RedeemGuestAccess(
+                    offline_session_service_pb2.RedeemGuestAccessRequest(device_id="guest-device"),
+                    metadata=metadata("guest-device"),
+                )
+            assert missing.value.code() is grpc.StatusCode.NOT_FOUND
+            assert (groups.get_calls, groups.list_calls) == (0, 0)
+            assert (
+                repository.get_by_device_calls,
+                repository.get_calls,
+                repository.list_calls,
+            ) == (1, 0, 0)
+            assert grants.pending_calls == 1
+
+            with pytest.raises(grpc.aio.AioRpcError) as archived_error:
+                await stub.RedeemGuestAccess(
+                    offline_session_service_pb2.RedeemGuestAccessRequest(
+                        device_id="archived-device"
+                    ),
+                    metadata=metadata("archived-device"),
+                )
+            assert archived_error.value.code() is grpc.StatusCode.NOT_FOUND
+            assert (groups.get_calls, groups.list_calls) == (0, 0)
+            assert (
+                repository.get_by_device_calls,
+                repository.get_calls,
+                repository.list_calls,
+            ) == (2, 0, 0)
+            assert grants.pending_calls == 1
+
+            with pytest.raises(grpc.aio.AioRpcError) as foreign:
+                await stub.RedeemGuestAccess(
+                    offline_session_service_pb2.RedeemGuestAccessRequest(device_id="guest-device"),
+                    metadata=metadata("foreign"),
+                )
+            assert foreign.value.code() is grpc.StatusCode.PERMISSION_DENIED
+            assert repository.get_by_device_calls == 2
+
+            with pytest.raises(grpc.aio.AioRpcError) as not_v2:
+                await stub.RedeemGuestAccess(
+                    offline_session_service_pb2.RedeemGuestAccessRequest(device_id="server-device"),
+                    metadata=metadata("server-device"),
+                )
+            assert not_v2.value.code() is grpc.StatusCode.ALREADY_EXISTS
+            assert not_v2.value.details() == "Guest V2 access requires a V2 workstation"
+            assert (groups.get_calls, groups.list_calls) == (0, 0)
+            assert (
+                repository.get_by_device_calls,
+                repository.get_calls,
+                repository.list_calls,
+            ) == (3, 0, 0)
+            assert grants.pending_calls == 1
+
+            with pytest.raises(grpc.aio.AioRpcError) as unregistered:
+                await stub.RedeemGuestAccess(
+                    offline_session_service_pb2.RedeemGuestAccessRequest(device_id="missing"),
+                    metadata=metadata("missing"),
+                )
+            assert unregistered.value.code() is grpc.StatusCode.NOT_FOUND
+            assert (groups.get_calls, groups.list_calls) == (0, 0)
+            assert (
+                repository.get_by_device_calls,
+                repository.get_calls,
+                repository.list_calls,
+            ) == (4, 0, 0)
+            assert grants.pending_calls == 1
+
+            grant = await service.prepare(payment.id)
+            groups.reset()
+            repository.reset()
+            signed = await stub.RedeemGuestAccess(
+                offline_session_service_pb2.RedeemGuestAccessRequest(device_id="guest-device"),
+                metadata=metadata("guest-device"),
+            )
+            assert signed.payload.grant_id == str(grant.id)
+            assert signed.payload.workstation_zone_id == "vip"
+            assert (groups.get_calls, groups.list_calls) == (0, 0)
+            assert (
+                repository.get_by_device_calls,
+                repository.get_calls,
+                repository.list_calls,
+            ) == (1, 0, 0)
+            assert grants.pending_calls == 2
+    finally:
+        await server.stop(None)
 
 
 @pytest.mark.integration

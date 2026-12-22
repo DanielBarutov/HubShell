@@ -127,7 +127,7 @@ class V2GuestAccessService:
         session_id: uuid.UUID | None = None,
         applied_grant_ids: tuple[uuid.UUID, ...] = (),
     ) -> offline_session_snapshot_pb2.SignedGuestSessionAccess:
-        workstation = await self._workstations.get_by_device_id(device_id)
+        workstation = await self._workstations.get_device_workstation(device_id)
         if workstation.session_mode is not WorkstationSessionMode.LOCAL_LEDGER:
             raise ApplicationError(ErrorCode.CONFLICT, "Guest V2 access requires a V2 workstation")
         now = self._clock()
@@ -227,7 +227,7 @@ class V2GuestAccessService:
         return signed
 
     async def stop(self, device_id: str, session_id: uuid.UUID, payment_id: uuid.UUID) -> None:
-        workstation = await self._workstations.get_by_device_id(device_id)
+        workstation = await self._workstations.get_device_workstation(device_id)
         session = await self._sessions.get(session_id)
         if session is None or session.workstation_id != workstation.id:
             raise ApplicationError(ErrorCode.NOT_FOUND, "Guest session not found")

@@ -168,21 +168,21 @@ class V2TransferPreparationService:
         self._checkpoints = checkpoints
 
     async def pending_for_target(self, device_id: str) -> V2TransferReservation | None:
-        workstation = await self._workstations.get_by_device_id(device_id)
+        workstation = await self._workstations.get_device_workstation(device_id)
         return await self._operations.pending_for_target(workstation.id)
 
     async def get(self, device_id: str, operation_id: uuid.UUID) -> V2TransferReservation:
-        workstation = await self._workstations.get_by_device_id(device_id)
+        workstation = await self._workstations.get_device_workstation(device_id)
         return await self._operations.get_for_workstation(operation_id, workstation.id)
 
     async def ready_target(self, device_id: str, operation_id: uuid.UUID) -> V2TransferReservation:
-        workstation = await self._workstations.get_by_device_id(device_id)
+        workstation = await self._workstations.get_device_workstation(device_id)
         return await self._operations.ready_target(operation_id, workstation.id)
 
     async def record_source_checkpoint(
         self, device_id: str, operation_id: uuid.UUID, checkpoint: V2TransferCheckpoint
     ) -> V2TransferReservation:
-        workstation = await self._workstations.get_by_device_id(device_id)
+        workstation = await self._workstations.get_device_workstation(device_id)
         operation = await self._operations.get_for_workstation(operation_id, workstation.id)
         if operation.source_workstation_id != workstation.id:
             raise ApplicationError(ErrorCode.NOT_FOUND, "Transfer operation not found")
@@ -197,5 +197,5 @@ class V2TransferPreparationService:
         )
 
     async def cancel(self, device_id: str, operation_id: uuid.UUID) -> V2TransferReservation:
-        workstation = await self._workstations.get_by_device_id(device_id)
+        workstation = await self._workstations.get_device_workstation(device_id)
         return await self._operations.cancel(operation_id, workstation.id)

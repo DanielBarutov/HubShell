@@ -215,6 +215,70 @@ gRPC-маршрут и перезапуск gRPC-сервера при неза�
   корреляцию session/device/operation и защиту от запоздалой команды.
 - [ ] Выполнить проверки ниже; записать результаты и ограничения в VERIFICATION.
 
+## Нагрузка polling пересадки и гостевого доступа (TASK-87)
+
+Статус: `in_progress`.
+
+Замер до (22.12.2026 15:50–15:53, 8 ПК онлайн, окна rate 5 мин):
+`SELECT workstation_groups` 10,4/с, `SELECT workstations` 9,88/с,
+`UPDATE workstations` 0,804/с; gRPC `GetPendingTransfer` 8/с (p95 17,8 мс),
+`RedeemGuestAccess` 1,6/с (p95 21,9 мс), `GetHealth` 1,6/с, `Heartbeat` 0,804/с.
+Выборка 3 минуты, а не 15; до/после-сравнение за 15 минут остаётся открытым.
+
+Причина по коду:
+- `V2TransferPreparationService` (`pending_for_target`, `get`, `ready_target`,
+  `record_source_checkpoint`, `cancel`) вызывает `WorkstationService.get_by_device_id`,
+  который читает `workstations`, затем `_with_group_theme` читает `workstation_groups`,
+  хотя переносу нужен только `workstation.id`;
+- `V2GuestAccessService.redeem/stop` использует тот же `get_by_device_id`, но
+  выполняет `SELECT workstations`, `SELECT workstation_groups` и только затем
+  `SELECT guest_access_grants`; тема группы не нужна (нужны `id`, `session_mode`,
+  `group_id`);
+- `require_device` проверяет подпись/claims JWT без запросов в БД;
+- клиент опрашивает `GetPendingTransfer` раз в 1 с только в locked-состоянии без
+  активного ledger, `RedeemGuestAccess` — раз в 5 с в heartbeat-loop
+  (8/5 = 1,6/с). Сервер→устройство push-транспорта в текущем V2 нет; новый
+  транспорт/кэш и изменение частоты не вводим, обнаружение операций не замедляем.
+
+Изменения:
+1. Узкое чтение места по `device_id` без загрузки группы/темы с сохранением
+   проверок устройства, архива и прав; возвращает `id`, `session_mode`, `group_id`.
+   Transfer preparation использует только `id`, `V2GuestAccessService` — без темы.
+2. Пустой `GetPendingTransfer` не читает `workstation_groups`; пустой
+   `RedeemGuestAccess` не читает `workstation_groups` и сохраняет необходимые
+   чтения `workstations` и `guest_access_grants`.
+3. HTTP-карта и TASK-86 вне объёма; proto, частоту Heartbeat и формат ответов
+   не меняем.
+
+Проверки:
+- backend unit/gRPC: пустые `GetPendingTransfer` и `RedeemGuestAccess` не вызывают
+  чтение группы, при этом отсутствующее/архивное/чужое устройство отклоняется;
+- регрессия переноса (успех, отмена/истечение, повтор, восстановление после
+  разрыва без двойной сессии/списания) и гостевого доступа;
+- backend targeted pytest (PostgreSQL-тесты с DSN при наличии), Ruff;
+- замер до/после 15 минут по `pg_stat_statements`/PromQL: до — из задачи,
+  после — открытый блокер деплоя, если живой стенд недоступен;
+- native Windows не проверяется на Linux, клиент не меняется.
+
+Результат (22.12.2026, Linux): добавлен `DeviceWorkstation` и
+`WorkstationService.get_device_workstation` без загрузки темы группы; все методы
+`V2TransferPreparationService` и `V2GuestAccessService.redeem/stop` переведены
+на узкое чтение. Реальное API-пустое чтение теперь: `GetPendingTransfer` — 2 SELECT
+(`workstations`, `v2_transfer_reservations`), `RedeemGuestAccess` — 2 SELECT
+(`workstations`, `guest_access_grants`) вместо трёх с `workstation_groups`;
+`require_device` остаётся без БД. gRPC-тесты в
+`test_v2_transfer_targets.py` и `test_v2_guest_access.py` подтверждают отсутствие
+чтения группы (включая чужое, архивное и незарегистрированное устройство) и
+ожидаемый объём чтений места/гранта; Tester дополнил их повторным `stop`.
+`test_session_admission_postgres.py` проверяет это на реальном PostgreSQL: прогон
+на временной БД `gameclub_task87` после `alembic upgrade head` — `32 passed`
+(без DSN — `6 passed, 26 skipped`); `ruff check .` и `git diff --check` чистые,
+изменённые тесты отформатированы. `Bughunter` — `APPROVED`. Открыто после
+деплоя: 15-минутный замер до/после (`pg_stat_statements` по `workstations`/
+`workstation_groups` и PromQL `rate`/`histogram_quantile` по
+`gameclub_grpc_request_duration_seconds` для `GetPendingTransfer` и
+`RedeemGuestAccess`). Клиент не менялся, native Windows не требуется этим объёмом.
+
 ## Проверки и критерии готовности
 
 - Application: клиент/гость, совместимый пакет, burn только при успехе,
