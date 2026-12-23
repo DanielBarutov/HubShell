@@ -409,6 +409,91 @@ public sealed class PortalTaskDisplayTests(HeadlessUi ui)
     }
 
     [Fact]
+    public Task RefreshPortalAsyncUpdatesLiveProgressAndAwardWithoutLocalAccrual() => ui.Run(async () =>
+    {
+        var activeLedger = V2LocalSessionLedger.Create(
+            1,
+            Guid.Parse("00000000-0000-0000-0000-000000000001"),
+            Guid.NewGuid(),
+            "device-01",
+            null,
+            0,
+            0,
+            5,
+            [],
+            []);
+        var ledger = new V2LocalLedgerCoordinator(new ThrowingLedgerStore());
+        var portal = new V2PortalGateway();
+        await using var vm = new MainViewModel(
+            new ClientSessionCoordinator(new RefreshProxy().Proxy),
+            new Credentials(),
+            deviceId: "device-01",
+            v2OfflineLogin: new V2OfflineLoginCoordinator(new OfflineGatewayStub(), ledger),
+            v2Ledger: ledger,
+            v2MinuteRunner: new V2MinuteLedgerRunner(ledger),
+            v2SignatureVerifier: new AcceptingVerifier(),
+            v2ClientPortal: portal);
+        vm.ApplyHeartbeatConnectionState(ClientConnectionState.Online);
+        OpenV2Session(vm, activeLedger);
+
+        var initialWallet = new ClientBonusWallet(1000, 1000, 0, 0);
+        var task = CreateTask(
+            title: "Игровые часы",
+            condition: "Играйте 20 часов",
+            progress: 300,
+            threshold: 1200,
+            repeatable: true,
+            reward: 10000);
+        SetPortalSnapshot(vm, CreateSnapshot(
+            clientId: "client-1",
+            tasks: [task],
+            wallet: initialWallet));
+        Assert.Equal("Остаток: 5 ч из 20 ч", Assert.Single(vm.PortalTaskRows).ProgressSummary);
+        Assert.Equal("Бонусы: 10,00 ₽", vm.PortalBonusAmountSummary);
+
+        portal.Snapshot = CreateSnapshot(
+            clientId: "client-1",
+            tasks: [task with { ProgressValue = 600 }],
+            wallet: initialWallet,
+            activePackage: activeLedger);
+        await vm.RefreshPortalAsync();
+
+        Assert.False(vm.IsTasksStale);
+        var liveRow = Assert.Single(vm.PortalTaskRows);
+        Assert.Equal("Остаток: 10 ч из 20 ч", liveRow.ProgressSummary);
+        Assert.Equal("Награда: 100,00 ₽", liveRow.RewardSummary);
+        Assert.Equal("Бонусы: 10,00 ₽", vm.PortalBonusAmountSummary);
+
+        portal.Snapshot = CreateSnapshot(
+            clientId: "client-1",
+            tasks: [task with { ProgressValue = 1200 }],
+            wallet: initialWallet,
+            activePackage: activeLedger);
+        await vm.RefreshPortalAsync();
+
+        var thresholdRow = Assert.Single(vm.PortalTaskRows);
+        Assert.Equal("Остаток: 20 ч из 20 ч", thresholdRow.ProgressSummary);
+        Assert.Equal("Награда: 100,00 ₽", thresholdRow.RewardSummary);
+        Assert.Equal("Бонусы: 10,00 ₽", vm.PortalBonusAmountSummary);
+
+        var completedWallet = new ClientBonusWallet(11000, 11000, 0, 0);
+        portal.Snapshot = CreateSnapshot(
+            clientId: "client-1",
+            tasks: [task with { ProgressValue = 300, AwardedBonusCents = 10000, AwardCount = 1 }],
+            wallet: completedWallet,
+            activePackage: activeLedger);
+        await vm.RefreshPortalAsync();
+
+        var completedRow = Assert.Single(vm.PortalTaskRows);
+        Assert.Equal("Остаток: 5 ч из 20 ч", completedRow.ProgressSummary);
+        Assert.Equal("Награда: 100,00 ₽ · получено 100,00 ₽", completedRow.RewardSummary);
+        Assert.Equal("Бонусы: 110,00 ₽", vm.PortalBonusAmountSummary);
+        Assert.Equal(
+            "Доступно бонусов: 110,00 ₽\nОжидает начисления: 0,00 ₽\nРезерв для игры: 0,00 ₽",
+            vm.PortalBonusSummary);
+    });
+
+    [Fact]
     public Task LedgerFailureAfterFreshSnapshotKeepsTasksVisibleAndFresh() => ui.Run(async () =>
     {
         var activeLedger = V2LocalSessionLedger.Create(

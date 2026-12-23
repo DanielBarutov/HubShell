@@ -233,6 +233,12 @@ class ActiveSession:
 
 
 @dataclasses.dataclass(frozen=True)
+class ClientSessions:
+    completed: list[CompletedSession]
+    active: list[ActiveSession]
+
+
+@dataclasses.dataclass(frozen=True)
 class MonetaryDebit:
     created_at: datetime.datetime
     paid_cents: int

@@ -41,6 +41,7 @@ from gameclub_backend.modules.clients.loyalty import (
     MAX_CENTS,
     MAX_REWARD_CENTS,
     ActiveSession,
+    ClientSessions,
     CompletedSession,
     LoyaltyReward,
     PromotionCondition,
@@ -73,45 +74,33 @@ class CompletedSessionHistory:
     def __init__(self, repository: InMemorySessionRepository) -> None:
         self._repository = repository
 
-    async def read_completed_sessions(
+    async def read_client_sessions(
         self,
         client_id: uuid.UUID,
         start_at: datetime.datetime,
         end_at: datetime.datetime,
-    ) -> list[CompletedSession]:
+    ) -> ClientSessions:
         rows = await self._repository.read_client_session_history(client_id, start_at, end_at)
-        return [
-            CompletedSession(row.started_at, row.ended_at)
-            for row in rows
-            if row.status is SessionStatus.COMPLETED and row.ended_at is not None
-        ]
-
-    async def read_active_sessions(
-        self,
-        client_id: uuid.UUID,
-        start_at: datetime.datetime,
-        end_at: datetime.datetime,
-    ) -> list[ActiveSession]:
-        rows = await self._repository.read_client_session_history(client_id, start_at, end_at)
-        return [ActiveSession(row.started_at) for row in rows if row.status is SessionStatus.ACTIVE]
+        return ClientSessions(
+            completed=[
+                CompletedSession(row.started_at, row.ended_at)
+                for row in rows
+                if row.status is SessionStatus.COMPLETED and row.ended_at is not None
+            ],
+            active=[
+                ActiveSession(row.started_at) for row in rows if row.status is SessionStatus.ACTIVE
+            ],
+        )
 
 
 class EmptySessionHistory:
-    async def read_completed_sessions(
+    async def read_client_sessions(
         self,
         client_id: uuid.UUID,
         start_at: datetime.datetime,
         end_at: datetime.datetime,
-    ) -> list[CompletedSession]:
-        return []
-
-    async def read_active_sessions(
-        self,
-        client_id: uuid.UUID,
-        start_at: datetime.datetime,
-        end_at: datetime.datetime,
-    ) -> list[ActiveSession]:
-        return []
+    ) -> ClientSessions:
+        return ClientSessions(completed=[], active=[])
 
 
 class FlakyRewardRepository(InMemoryLoyaltyRepository):
@@ -939,7 +928,7 @@ async def test_total_time_progress_clips_completed_sessions_to_promotion_period(
 
     first = await service.get_client_loyalty(client.id, PRINCIPAL)
     promotion = first.promotions[0]
-    assert promotion.progress == 60
+    assert promotion.progress == 70
     assert promotion.awarded_count == 0
     assert first.rewards == []
 

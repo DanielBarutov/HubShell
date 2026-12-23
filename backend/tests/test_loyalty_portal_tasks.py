@@ -16,7 +16,7 @@ from gameclub_backend.modules.clients.infrastructure.loyalty_memory import (
     InMemoryLoyaltyRepository,
 )
 from gameclub_backend.modules.clients.infrastructure.memory import InMemoryClientRepository
-from gameclub_backend.modules.clients.loyalty import PromotionCondition
+from gameclub_backend.modules.clients.loyalty import ClientSessions, PromotionCondition
 from gameclub_backend.modules.sessions.domain import (
     GameLaunchInterval,
     Session,
@@ -52,11 +52,8 @@ class EmptySessions:
     async def list(self, workstation_id=None, active_only=False):
         return []
 
-    async def read_completed_sessions(self, client_id, start_at, end_at):
-        return []
-
-    async def read_active_sessions(self, client_id, start_at, end_at):
-        return []
+    async def read_client_sessions(self, client_id, start_at, end_at):
+        return ClientSessions(completed=[], active=[])
 
 
 class EmptyCharges:

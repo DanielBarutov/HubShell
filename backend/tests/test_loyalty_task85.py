@@ -24,6 +24,7 @@ from gameclub_backend.modules.clients.infrastructure.loyalty_memory import (
 from gameclub_backend.modules.clients.infrastructure.memory import InMemoryClientRepository
 from gameclub_backend.modules.clients.loyalty import (
     ActiveSession,
+    ClientSessions,
     CompletedSession,
     PromotionCondition,
     loyalty_reward_key,
@@ -91,27 +92,23 @@ class CompletedSessionHistory:
     def __init__(self, repository: InMemorySessionRepository) -> None:
         self._repository = repository
 
-    async def read_completed_sessions(
+    async def read_client_sessions(
         self,
         client_id: uuid.UUID,
         start_at: datetime.datetime,
         end_at: datetime.datetime,
-    ) -> list[CompletedSession]:
+    ) -> ClientSessions:
         rows = await self._repository.read_client_session_history(client_id, start_at, end_at)
-        return [
-            CompletedSession(row.started_at, row.ended_at)
-            for row in rows
-            if row.status is SessionStatus.COMPLETED and row.ended_at is not None
-        ]
-
-    async def read_active_sessions(
-        self,
-        client_id: uuid.UUID,
-        start_at: datetime.datetime,
-        end_at: datetime.datetime,
-    ) -> list[ActiveSession]:
-        rows = await self._repository.read_client_session_history(client_id, start_at, end_at)
-        return [ActiveSession(row.started_at) for row in rows if row.status is SessionStatus.ACTIVE]
+        return ClientSessions(
+            completed=[
+                CompletedSession(row.started_at, row.ended_at)
+                for row in rows
+                if row.status is SessionStatus.COMPLETED and row.ended_at is not None
+            ],
+            active=[
+                ActiveSession(row.started_at) for row in rows if row.status is SessionStatus.ACTIVE
+            ],
+        )
 
 
 class EmptyPortalSessions:
@@ -121,11 +118,8 @@ class EmptyPortalSessions:
     async def list(self, workstation_id=None, active_only=False):
         return []
 
-    async def read_completed_sessions(self, client_id, start_at, end_at):
-        return []
-
-    async def read_active_sessions(self, client_id, start_at, end_at):
-        return []
+    async def read_client_sessions(self, client_id, start_at, end_at):
+        return ClientSessions(completed=[], active=[])
 
 
 class EmptyPortalCharges:
@@ -618,10 +612,10 @@ async def test_single_streak_awards_once_and_caps_progress_at_threshold():
     assert (await env.clients.get_bonus_wallet(client.id)).total_cents == 10000
 
 
-async def test_active_session_game_intervals_become_available_only_after_completion():
+async def test_active_session_game_intervals_are_live_but_reward_waits_for_completion():
     """
-    Проверяет, что интервалы игры активной сессии не входят в прогресс и не
-    выдают награду до завершения сессии, а после перевода в COMPLETED доступны.
+    Проверяет, что интервалы игры активной сессии сразу входят в live-прогресс
+    и games, но награда не выдаётся до перевода сессии в COMPLETED.
     """
     now = datetime.datetime(2026, 12, 22, 12, tzinfo=datetime.UTC)
     env = await _env(now)
@@ -649,8 +643,10 @@ async def test_active_session_game_intervals_become_available_only_after_complet
     )
 
     before = await env.service.get_client_loyalty(client.id, PRINCIPAL)
-    assert _promotion_by_title(before, "Game active").progress == 0
-    assert _promotion_by_title(before, "Game active").awarded_count == 0
+    progress = _promotion_by_title(before, "Game active")
+    assert progress.progress == 30
+    assert progress.awarded_count == 0
+    assert [(game.game_key, game.minutes) for game in before.games] == [("cs2", 30)]
     assert before.rewards == []
     assert (await env.clients.get_bonus_wallet(client.id)).total_cents == 0
 
@@ -663,11 +659,11 @@ async def test_active_session_game_intervals_become_available_only_after_complet
     assert (await env.clients.get_bonus_wallet(client.id)).total_cents == 10000
 
 
-async def test_spend_during_active_session_is_counted_only_after_completion():
+async def test_spend_during_active_session_is_live_but_reward_waits_for_completion():
     """
-    Проверяет доступность расходов по плану 49: списание до начала активной
-    сессии считается сразу, списание во время активной сессии — только после
-    её завершения; награда не выдаётся до COMPLETED.
+    Проверяет, что списание во время активной сессии сразу входит в live-прогресс,
+    но награда за него выдаётся только после завершения сессии; списание до
+    сессии считается всегда.
     """
     now = datetime.datetime(2026, 12, 22, 12, tzinfo=datetime.UTC)
     env = await _env(now)
@@ -699,7 +695,7 @@ async def test_spend_during_active_session_is_counted_only_after_completion():
     env.clock.current = now
     before = await env.service.get_client_loyalty(client.id, PRINCIPAL)
     progress = _promotion_by_title(before, "Spend active")
-    assert progress.progress == 300
+    assert progress.progress == 700
     assert progress.awarded_count == 0
     assert before.rewards == []
     assert (await env.clients.get_bonus_wallet(client.id)).total_cents == 0
@@ -707,10 +703,176 @@ async def test_spend_during_active_session_is_counted_only_after_completion():
     await env.sessions.save(active.stop(now - datetime.timedelta(minutes=20)))
     after = await env.service.get_client_loyalty(client.id, PRINCIPAL)
     progress = _promotion_by_title(after, "Spend active")
+    assert progress.progress == 700
     assert progress.awarded_count == 1
     assert progress.rewarded_cents == 10000
     assert len(after.rewards) == 1
     assert (await env.clients.get_bonus_wallet(client.id)).total_cents == 10000
+
+
+async def test_total_time_repeatable_shows_threshold_while_active_and_remainder_after():
+    """
+    Проверяет total_time: активная сессия даёт live-время до now, но награда
+    выдаётся только после COMPLETED; пока лимит не выдан, показывается порог,
+    после выдачи — остаток.
+    """
+    now = datetime.datetime(2026, 12, 22, 12, tzinfo=datetime.UTC)
+    env = await _env(now)
+    client = await env.clients.create("Task85LiveTotalFox")
+    await _create_promotion(
+        env.service,
+        now,
+        title="Total live",
+        starts_at=now - datetime.timedelta(hours=2),
+        ends_at=now + datetime.timedelta(hours=1),
+        condition=PromotionCondition.TOTAL_TIME,
+        game_key=None,
+        threshold=60,
+        reward_cents=10000,
+        repeatable=True,
+    )
+    await env.sessions.save(
+        _completed_session(
+            client.id,
+            now - datetime.timedelta(minutes=90),
+            now - datetime.timedelta(minutes=50),
+        )
+    )
+    session_id = uuid.uuid4()
+    active = _active_session(client.id, now - datetime.timedelta(minutes=20), session_id)
+    await env.sessions.save(active)
+
+    before = await env.service.get_client_loyalty(client.id, PRINCIPAL)
+    progress = _promotion_by_title(before, "Total live")
+    assert progress.progress == 60
+    assert progress.awarded_count == 0
+    assert before.rewards == []
+    assert (await env.clients.get_bonus_wallet(client.id)).total_cents == 0
+
+    await env.sessions.save(active.stop(now))
+    after = await env.service.get_client_loyalty(client.id, PRINCIPAL)
+    progress = _promotion_by_title(after, "Total live")
+    assert progress.progress == 0
+    assert progress.awarded_count == 1
+    assert progress.rewarded_cents == 10000
+    assert len(after.rewards) == 1
+    assert (await env.clients.get_bonus_wallet(client.id)).total_cents == 10000
+
+
+async def test_visits_and_streak_include_active_session_date_but_award_after_completion():
+    """
+    Проверяет visits и repeatable streak: дата старта активной сессии входит в
+    live-прогресс и доводит его до порога, но награды выдаются только после
+    COMPLETED завершённой сессии, после чего показывается остаток.
+    """
+    now = datetime.datetime(2026, 12, 23, 6, tzinfo=datetime.UTC)
+    env = await _env(now)
+    client = await env.clients.create("Task85LiveVisitStreakFox")
+    await _create_promotion(
+        env.service,
+        now,
+        title="Visits live",
+        starts_at=datetime.datetime(2026, 12, 20, tzinfo=datetime.UTC),
+        ends_at=datetime.datetime(2026, 12, 25, tzinfo=datetime.UTC),
+        condition=PromotionCondition.VISITS,
+        game_key=None,
+        threshold=3,
+        reward_cents=10000,
+        repeatable=True,
+    )
+    await _create_promotion(
+        env.service,
+        now,
+        title="Streak live",
+        starts_at=datetime.datetime(2026, 12, 20, tzinfo=datetime.UTC),
+        ends_at=datetime.datetime(2026, 12, 25, tzinfo=datetime.UTC),
+        condition=PromotionCondition.STREAK,
+        game_key=None,
+        threshold=3,
+        reward_cents=10000,
+        repeatable=True,
+    )
+    for day in (21, 22):
+        started_at = datetime.datetime(2026, 12, day, 10, tzinfo=datetime.UTC)
+        await env.sessions.save(
+            _completed_session(client.id, started_at, started_at + datetime.timedelta(minutes=30))
+        )
+    active = _active_session(client.id, datetime.datetime(2026, 12, 23, 5, tzinfo=datetime.UTC))
+    await env.sessions.save(active)
+
+    before = await env.service.get_client_loyalty(client.id, PRINCIPAL)
+    assert _promotion_by_title(before, "Visits live").progress == 3
+    assert _promotion_by_title(before, "Streak live").progress == 3
+    assert all(item.awarded_count == 0 for item in before.promotions)
+    assert before.rewards == []
+    assert (await env.clients.get_bonus_wallet(client.id)).total_cents == 0
+
+    await env.sessions.save(active.stop(now))
+    after = await env.service.get_client_loyalty(client.id, PRINCIPAL)
+    for title in ("Visits live", "Streak live"):
+        progress = _promotion_by_title(after, title)
+        assert progress.progress == 0
+        assert progress.awarded_count == 1
+        assert progress.rewarded_cents == 10000
+    assert len(after.rewards) == 2
+    assert (await env.clients.get_bonus_wallet(client.id)).total_cents == 20000
+
+
+async def test_portal_tasks_show_active_session_live_progress_without_early_reward():
+    """
+    Проверяет portal tasks: подтверждённые интервалы активной сессии поднимают
+    live-прогресс до порога, но награда не выдаётся до COMPLETED; после
+    завершения snapshot показывает выданную награду и остаток.
+    """
+    now = datetime.datetime(2026, 12, 22, 12, tzinfo=datetime.UTC)
+    env = await _env(now)
+    portal = _portal(env)
+    client = await env.clients.create("Task85PortalLiveFox")
+    promotion = await _create_promotion(
+        env.service,
+        now,
+        title="Portal live",
+        starts_at=now - datetime.timedelta(hours=2),
+        ends_at=now + datetime.timedelta(hours=1),
+        threshold=30,
+        reward_cents=10000,
+        repeatable=True,
+    )
+    await _seed_interval(
+        env.intervals,
+        client.id,
+        uuid.uuid4(),
+        "cs2",
+        now - datetime.timedelta(minutes=80),
+        now - datetime.timedelta(minutes=70),
+    )
+    session_id = uuid.uuid4()
+    active = _active_session(client.id, now - datetime.timedelta(minutes=60), session_id)
+    await env.sessions.save(active)
+    await _seed_interval(
+        env.intervals,
+        client.id,
+        session_id,
+        "cs2",
+        now - datetime.timedelta(minutes=40),
+        now - datetime.timedelta(minutes=15),
+    )
+
+    before = await portal.snapshot(client.id)
+    task = {item.id: item for item in before.tasks}[str(promotion.id)]
+    assert task.progress_value == 30
+    assert task.award_count == 0
+    assert task.awarded_bonus_cents == 0
+    assert before.bonus_wallet.total_cents == 0
+    assert (await env.clients.get_bonus_wallet(client.id)).total_cents == 0
+
+    await env.sessions.save(active.stop(now))
+    after = await portal.snapshot(client.id)
+    task = {item.id: item for item in after.tasks}[str(promotion.id)]
+    assert task.progress_value == 5
+    assert task.award_count == 1
+    assert task.awarded_bonus_cents == 10000
+    assert after.bonus_wallet.total_cents == 10000
 
 
 async def test_spend_counts_paid_debt_and_repayment_retroactively_in_original_window():

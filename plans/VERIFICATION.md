@@ -1,5 +1,58 @@
 # Verification matrix
 
+### 2026-12-23 — live-прогресс заданий и наград (доработка TASK-80/81/84)
+
+Согласовано с пользователем: прогресс в `GET /api/v1/clients/{id}/loyalty` и
+`OfflinePortalSnapshot.tasks` включает подтверждённые live-факты активной
+сессии по всем условиям (включая `spend`); награды, `awarded_count` и
+подтверждённые суммы выдаются только по `COMPLETED`-фактам; повторяемый
+pending показывает `threshold`, после выдачи — остаток; UI обновляется без
+перелогина/переоткрытия. Обновлены планы 52/52-loyalty-tasks и продуктовые
+контракты backend/frontend/win-client.
+
+Backend: отображаемый прогресс и `games` учитывают активную сессию
+(`game_time` — подтверждённые интервалы, `total_time` — `[started_at, now]` с
+обрезкой сроком, `visits`/`streak` — дата старта `Europe/Moscow`, `spend` —
+все оплаченные списания); цель выдачи наград остаётся только по
+`COMPLETED`-сессиям; `v2_offline_snapshot_for_device` по-прежнему без заданий.
+`total_time`/`visits`/`streak` читают активные и завершённые сессии одним
+снимком, поэтому переход `ACTIVE → COMPLETED` не теряет вклад сессии.
+Проверки: `uv run --directory ./backend pytest tests/test_loyalty_live_progress_tester.py
+tests/test_loyalty.py tests/test_loyalty_acceptance.py tests/test_loyalty_task85.py
+tests/test_loyalty_portal_tasks.py tests/test_v2_portal_tasks.py -q` — 92
+passed, 1 skipped (PostgreSQL без `GAMECLUB_TEST_POSTGRES_DSN`); `ruff check .` —
+чисто; `ruff format` изменённых файлов; `git diff --check` чисто.
+
+Frontend: `ClientLoyalty` опрашивает карточку раз в 5 с от старта запроса при
+видимой вкладке, останавливается на скрытой и обновляется по
+`visibilitychange` (при активном запросе откладывает один немедленный запрос
+после завершения), игнорирует устаревшие ответы/смену `clientId`, сериализует
+запросы через общий `pendingRef`, при фоновой ошибке сохраняет данные и
+показывает ошибку/повтор, при успехе вызывает `onLoaded`. Проверки:
+`ClientLoyaltyLivePolling.test.tsx`, `ClientLoyalty.test.tsx`,
+`ClientsScreen.test.tsx` — 3 файла, 27 passed; typecheck, production build,
+`git diff --check`; `graphify update .` выполнен.
+
+Win-client: production-код не менялся — `RunHeartbeatLoopAsync` обновляет
+portal snapshot каждые 5 с, `SetPortalSnapshot` публикует `PortalTaskRows`.
+Добавлен регрессионный тест `RefreshPortalAsyncUpdatesLiveProgressAndAwardWithoutLocalAccrual`
+в `win-client/tests/PortalTaskDisplayTests.cs`; `dotnet test ... --filter
+PortalTaskDisplayTests` — 16/16; `dotnet build win-client/GameClub.Client.sln
+-p:Platform=x64` — 0 предупреждений/ошибок; `git diff --check` чисто. Награды за
+завершённую сессию появляются при следующем чтении (новый вход/возобновление),
+т.к. после `COMPLETED` access-gate блокируется и опрос останавливается.
+
+Tester: независимые backend-сценарии в `backend/tests/test_loyalty_live_progress_tester.py`
+(включая переход `ACTIVE → COMPLETED` в карточке и портале) и frontend-регрессии
+в `frontend/src/features/clients/ClientLoyaltyLivePolling.test.tsx`; повторные
+проверки подтвердили 92 passed / 1 skipped и 27 frontend тестов. BugHunter:
+3 раунда (`CHANGES_REQUIRED`: гонка перехода `ACTIVE → COMPLETED`, параллельные
+запросы при смене клиента, пропуск обновления при возврате видимости; затем
+`CHANGES_REQUIRED`: дрейф частоты опроса; все исправлены и покрыты
+регрессиями) → `APPROVED`. Не проверены: PostgreSQL-адаптеры с
+`GAMECLUB_TEST_POSTGRES_DSN` и миграции, живой браузер, живой портал/деплой,
+native Windows-приёмка (процессы, сворачивание, DPAPI).
+
 ### 2026-12-22 — проверка polling карты и гонки обновлений (TASK-86)
 
 Frontend: развёрнутая сборка `3cac854` содержит исправление TASK-69

@@ -119,6 +119,7 @@ from gameclub_backend.modules.clients.infrastructure.postgres import (
 from gameclub_backend.modules.clients.loyalty import (
     GAME_CATALOG,
     ActiveSession,
+    ClientSessions,
     CompletedSession,
     LoyaltyGameInterval,
 )
@@ -294,21 +295,20 @@ class _LoyaltySessionHistory:
     def __init__(self, sessions: SessionRepository) -> None:
         self._sessions = sessions
 
-    async def read_completed_sessions(
+    async def read_client_sessions(
         self, client_id: uuid.UUID, start_at: datetime.datetime, end_at: datetime.datetime
-    ) -> list[CompletedSession]:
+    ) -> ClientSessions:
         rows = await self._sessions.read_client_session_history(client_id, start_at, end_at)
-        return [
-            CompletedSession(row.started_at, row.ended_at)
-            for row in rows
-            if row.status is SessionStatus.COMPLETED and row.ended_at is not None
-        ]
-
-    async def read_active_sessions(
-        self, client_id: uuid.UUID, start_at: datetime.datetime, end_at: datetime.datetime
-    ) -> list[ActiveSession]:
-        rows = await self._sessions.read_client_session_history(client_id, start_at, end_at)
-        return [ActiveSession(row.started_at) for row in rows if row.status is SessionStatus.ACTIVE]
+        return ClientSessions(
+            completed=[
+                CompletedSession(row.started_at, row.ended_at)
+                for row in rows
+                if row.status is SessionStatus.COMPLETED and row.ended_at is not None
+            ],
+            active=[
+                ActiveSession(row.started_at) for row in rows if row.status is SessionStatus.ACTIVE
+            ],
+        )
 
 
 class LoyaltyGameIntervalsAdapter:
@@ -320,8 +320,30 @@ class LoyaltyGameIntervalsAdapter:
     async def read_game_intervals(
         self, client_id: uuid.UUID, start_at: datetime.datetime, end_at: datetime.datetime
     ) -> list[LoyaltyGameInterval]:
+        return await self._read(client_id, start_at, end_at, completed_only=True)
+
+    async def read_live_game_intervals(
+        self, client_id: uuid.UUID, start_at: datetime.datetime, end_at: datetime.datetime
+    ) -> list[LoyaltyGameInterval]:
+        return await self._read(client_id, start_at, end_at, completed_only=False)
+
+    async def read_game_intervals_all(self, client_id: uuid.UUID) -> list[LoyaltyGameInterval]:
+        return await self.read_live_game_intervals(
+            client_id,
+            datetime.datetime(1970, 1, 1, tzinfo=datetime.UTC),
+            datetime.datetime(9999, 12, 31, tzinfo=datetime.UTC),
+        )
+
+    async def _read(
+        self,
+        client_id: uuid.UUID,
+        start_at: datetime.datetime,
+        end_at: datetime.datetime,
+        *,
+        completed_only: bool,
+    ) -> list[LoyaltyGameInterval]:
         rows = await self.repository.list_overlapping(
-            start_at, end_at, client_id=client_id, completed_only=True
+            start_at, end_at, client_id=client_id, completed_only=completed_only
         )
         return [
             LoyaltyGameInterval(
@@ -336,13 +358,6 @@ class LoyaltyGameIntervalsAdapter:
             for row in rows
             if row.game_key in GAME_CATALOG
         ]
-
-    async def read_game_intervals_all(self, client_id: uuid.UUID) -> list[LoyaltyGameInterval]:
-        return await self.read_game_intervals(
-            client_id,
-            datetime.datetime(1970, 1, 1, tzinfo=datetime.UTC),
-            datetime.datetime(9999, 12, 31, tzinfo=datetime.UTC),
-        )
 
 
 @dataclass(slots=True)

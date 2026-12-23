@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ApiError, GameClubApi } from "../../api";
 import type {
   BackendClientLoyalty,
@@ -7,6 +7,8 @@ import type {
 } from "../../api";
 import { loyaltyConditionLabels } from "../../shared/constants";
 import { cashMoney, formatMinutes } from "../../shared/formatters";
+
+const POLL_INTERVAL_MS = 5000;
 
 const dateTime = new Intl.DateTimeFormat("ru-RU", {
   day: "2-digit",
@@ -52,27 +54,115 @@ export function ClientLoyalty({
   const [loyalty, setLoyalty] = useState<BackendClientLoyalty | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [attempt, setAttempt] = useState(0);
+  const loadRef = useRef<() => void>(() => {});
+  const pendingRef = useRef<Promise<void> | null>(null);
 
   useEffect(() => {
     let active = true;
+    let inFlight = false;
+    let fetching = false;
+    let refreshAfterCurrent = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
     setLoyalty(null);
     setError(null);
     setLoading(true);
-    void api.getClientLoyalty(clientId)
-      .then((value) => {
+
+    function stopTimer() {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+    }
+
+    function schedule() {
+      stopTimer();
+      if (!active || document.visibilityState !== "visible") return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        if (inFlight) {
+          refreshAfterCurrent = true;
+        } else {
+          void load();
+        }
+      }, POLL_INTERVAL_MS);
+    }
+
+    async function load() {
+      if (!active || inFlight) return;
+      inFlight = true;
+      stopTimer();
+      let settled: Promise<void> | null = null;
+      try {
+        const previous = pendingRef.current;
+        if (previous) await previous;
+        if (!active) return;
+        fetching = true;
+        // Интервал следующего опроса отсчитывается от старта запроса, а не от ответа.
+        schedule();
+        const request = api.getClientLoyalty(clientId);
+        settled = request.then(
+          () => undefined,
+          () => undefined,
+        );
+        pendingRef.current = settled;
+        const value = await request;
         if (!active) return;
         setLoyalty(value);
+        setError(null);
         setLoading(false);
         onLoaded?.();
-      })
-      .catch((reason: unknown) => {
+      } catch (reason: unknown) {
         if (!active) return;
-        setError(loyaltyErrorText(reason));
         setLoading(false);
-      });
-    return () => { active = false; };
-  }, [api, clientId, attempt, onLoaded]);
+        setError(loyaltyErrorText(reason));
+      } finally {
+        fetching = false;
+        if (settled && pendingRef.current === settled) pendingRef.current = null;
+        inFlight = false;
+        if (!active) return;
+        if (refreshAfterCurrent) {
+          refreshAfterCurrent = false;
+          if (document.visibilityState === "visible") {
+            void load();
+            return;
+          }
+        }
+      }
+    }
+
+    function onVisibilityChange() {
+      if (document.visibilityState === "visible") {
+        if (fetching) {
+          refreshAfterCurrent = true;
+        } else if (!inFlight) {
+          void load();
+        }
+      } else {
+        refreshAfterCurrent = false;
+        stopTimer();
+      }
+    }
+
+    loadRef.current = () => { void load(); };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    void load();
+
+    return () => {
+      active = false;
+      stopTimer();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      loadRef.current = () => {};
+    };
+  }, [api, clientId, onLoaded]);
+
+  const retry = () => {
+    if (!loyalty) {
+      setLoading(true);
+      setError(null);
+    }
+    loadRef.current();
+  };
 
   const gameTitle = (key: string | null) =>
     loyalty?.games.find((game) => game.game_key === key)?.title ?? key;
@@ -88,12 +178,12 @@ export function ClientLoyalty({
       {!loading && error && (
         <div role="alert" className="alert alert-error alert-soft text-sm">
           <span>{error}</span>
-          <button type="button" className="btn btn-sm btn-ghost" onClick={() => setAttempt((value) => value + 1)}>
+          <button type="button" className="btn btn-sm btn-ghost" onClick={retry}>
             Повторить
           </button>
         </div>
       )}
-      {!loading && !error && loyalty && (
+      {!loading && loyalty && (
         <div className="flex flex-col gap-3 text-sm">
           <div>
             <h4 className="mb-1 text-xs font-semibold uppercase tracking-wide text-base-content/60">Игры и часы</h4>

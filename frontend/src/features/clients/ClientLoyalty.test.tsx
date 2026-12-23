@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, GameClubApi } from "../../api";
 import type { BackendClientLoyalty } from "../../api";
 import { ClientLoyalty } from "./ClientLoyalty";
@@ -101,7 +101,20 @@ const mixedConditions: BackendClientLoyalty = {
 
 const empty: BackendClientLoyalty = { games: [], promotions: [], rewards: [] };
 
+function withProgress(progress: number): BackendClientLoyalty {
+  return {
+    ...cs2Loyalty,
+    promotions: [{ ...cs2Loyalty.promotions[0], progress }],
+  };
+}
+
 describe("Задания и акции в карточке клиента", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    Reflect.deleteProperty(document, "visibilityState");
+  });
+
   it("показывает 45 часов CS2, остаток 5 ч из 20 ч и две выдачи по 100 ₽", async () => {
     const api = new GameClubApi("/api/v1");
     const read = vi.spyOn(api, "getClientLoyalty").mockResolvedValue(cs2Loyalty);
@@ -225,5 +238,131 @@ describe("Задания и акции в карточке клиента", () =
     expect(await screen.findByText(/Новая акция/)).toBeInTheDocument();
     expect(screen.queryByText(/Старая акция/)).not.toBeInTheDocument();
     expect(read).toHaveBeenNthCalledWith(2, "client-2");
+  });
+
+  it("обновляет прогресс по таймеру без перевода в загрузку и вызывает onLoaded", async () => {
+    vi.useFakeTimers();
+    const api = new GameClubApi("/api/v1");
+    const read = vi.spyOn(api, "getClientLoyalty")
+      .mockResolvedValueOnce(cs2Loyalty)
+      .mockResolvedValueOnce(withProgress(900));
+    const onLoaded = vi.fn();
+    render(<ClientLoyalty api={api} clientId="client-1" onLoaded={onLoaded} />);
+    await act(async () => {});
+
+    expect(screen.getByText("Прогресс: 5 ч из 20 ч")).toBeInTheDocument();
+    expect(onLoaded).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledTimes(1);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(screen.getByText("Прогресс: 15 ч из 20 ч")).toBeInTheDocument();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(onLoaded).toHaveBeenCalledTimes(2);
+  });
+
+  it("не опрашивает скрытую вкладку и запрашивает сразу при возврате видимости", async () => {
+    vi.useFakeTimers();
+    let visibility: DocumentVisibilityState = "hidden";
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => visibility,
+    });
+    const api = new GameClubApi("/api/v1");
+    const read = vi.spyOn(api, "getClientLoyalty")
+      .mockResolvedValueOnce(cs2Loyalty)
+      .mockResolvedValueOnce(withProgress(900));
+    render(<ClientLoyalty api={api} clientId="client-1" />);
+    await act(async () => {});
+    expect(read).toHaveBeenCalledTimes(1);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(15000); });
+    expect(read).toHaveBeenCalledTimes(1);
+
+    visibility = "visible";
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(screen.getByText("Прогресс: 15 ч из 20 ч")).toBeInTheDocument();
+
+    visibility = "hidden";
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(15000); });
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it("сохраняет данные при ошибке фонового опроса и повторяет его", async () => {
+    vi.useFakeTimers();
+    const api = new GameClubApi("/api/v1");
+    const read = vi.spyOn(api, "getClientLoyalty")
+      .mockResolvedValueOnce(cs2Loyalty)
+      .mockRejectedValueOnce(new Error("Сервер недоступен"))
+      .mockResolvedValueOnce(withProgress(900));
+    render(<ClientLoyalty api={api} clientId="client-1" />);
+    await act(async () => {});
+    expect(screen.getByText("Прогресс: 5 ч из 20 ч")).toBeInTheDocument();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+
+    expect(screen.getByRole("alert")).toHaveTextContent("Сервер недоступен");
+    expect(screen.getByText("Прогресс: 5 ч из 20 ч")).toBeInTheDocument();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Повторить" }));
+    await act(async () => {});
+
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByText("Прогресс: 15 ч из 20 ч")).toBeInTheDocument();
+  });
+
+  it("ждёт завершения запроса прежнего clientId и игнорирует устаревший ответ", async () => {
+    const oldLoyalty: BackendClientLoyalty = {
+      ...empty,
+      rewards: [{
+        id: "reward-old",
+        promotion_id: "old",
+        promotion_title: "Старая акция",
+        achievement_number: 1,
+        reward_cents: 5000,
+        issued_at: "2026-12-22T10:00:00Z",
+        bonus_operation_id: "op-old",
+      }],
+    };
+    const newLoyalty: BackendClientLoyalty = {
+      ...empty,
+      rewards: [{
+        id: "reward-new",
+        promotion_id: "new",
+        promotion_title: "Новая акция",
+        achievement_number: 1,
+        reward_cents: 7000,
+        issued_at: "2026-12-22T11:00:00Z",
+        bonus_operation_id: "op-new",
+      }],
+    };
+    let resolveOld!: (value: BackendClientLoyalty) => void;
+    let resolveNew!: (value: BackendClientLoyalty) => void;
+    const api = new GameClubApi("/api/v1");
+    const read = vi.spyOn(api, "getClientLoyalty")
+      .mockImplementationOnce(() => new Promise<BackendClientLoyalty>((resolve) => { resolveOld = resolve; }))
+      .mockImplementationOnce(() => new Promise<BackendClientLoyalty>((resolve) => { resolveNew = resolve; }));
+    const { rerender } = render(<ClientLoyalty api={api} clientId="client-1" />);
+
+    rerender(<ClientLoyalty api={api} clientId="client-2" />);
+    expect(read).toHaveBeenCalledTimes(1);
+    await act(async () => { resolveOld(oldLoyalty); });
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(read).toHaveBeenNthCalledWith(2, "client-2");
+
+    await act(async () => { resolveNew(newLoyalty); });
+    expect(await screen.findByText(/Новая акция/)).toBeInTheDocument();
+    expect(screen.queryByText(/Старая акция/)).not.toBeInTheDocument();
+    expect(read).toHaveBeenNthCalledWith(1, "client-1");
   });
 });

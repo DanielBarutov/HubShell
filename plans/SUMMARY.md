@@ -1,5 +1,55 @@
 # GameClub / HubShell — сводка проекта
 
+### 2026-12-23 — live-прогресс заданий и наград (доработка TASK-80/81/84)
+
+Проблема из чатов TASK-80/81: прогресс не обновлялся в реальном времени,
+требовался выход из сессии и повторный вход. Согласовано с пользователем:
+прогресс live в активной сессии по всем условиям, включая траты; награды
+начисляются только после `COMPLETED`; UI обновляется без перелогина и
+переоткрытия карточки. Правила и объём зафиксированы в
+`plans/52-loyalty-tasks/PLAN.md` и `plans/52-loyalty/PLAN.md`, обновлены
+`backend/PRODUCT-CONTRACT.md`, `frontend/PRODUCT-CONTRACT.md`,
+`win-client/PRODUCT-CONTRACT.md`.
+
+Backend: отображаемый прогресс карточки/портала и `games` учитывают
+подтверждённые факты активной сессии (`game_time` — интервалы, `total_time` —
+активная сессия до `now` с обрезкой сроком, `visits`/`streak` — дата старта
+`Europe/Moscow`, `spend` — все оплаченные списания); выдача наград,
+`awarded_count` и подтверждённые суммы — только по `COMPLETED`-фактам;
+повторяемый pending показывает порог, после выдачи — остаток; `total_time`,
+`visits` и `streak` читают активные и завершённые сессии одним снимком, чтобы
+переход `ACTIVE → COMPLETED` не терял вклад сессии. Проверено: целевой
+`pytest` — 92 passed / 1 skipped (PostgreSQL без DSN), Ruff check/format
+изменённых файлов и `git diff --check` чистые.
+
+Frontend: `ClientLoyalty` перезапрашивает `GET /clients/{id}/loyalty` раз в 5 с
+от старта запроса при видимой вкладке, останавливает опрос на скрытой и
+обновляется по `visibilitychange` (при занятом запросе откладывает один
+немедленный запрос после его завершения), игнорирует устаревшие ответы/смену
+`clientId`, запросы сериализуются через общий `pendingRef`, при фоновой ошибке
+сохраняет последние данные и показывает ошибку/повтор, при успехе вызывает
+`onLoaded`. Проверено: целевые Vitest 3 файла — 27 passed, typecheck,
+production build, `git diff --check`; `graphify update .` выполнен.
+
+Win-client: production-код не менялся (portal snapshot обновляется каждые 5 с в
+`RunHeartbeatLoopAsync`, `SetPortalSnapshot` публикует `PortalTaskRows`).
+Добавлен регрессионный тест `RefreshPortalAsyncUpdatesLiveProgressAndAwardWithoutLocalAccrual`
+в `PortalTaskDisplayTests`; 16/16 тестов, сборка `GameClub.Client.sln -p:Platform=x64`
+успешна (0 предупреждений/ошибок), `git diff --check` чисто. Награды за
+завершённую сессию появляются при следующем чтении (новый вход/возобновление),
+т.к. после `COMPLETED` access-gate блокируется и опрос останавливается.
+
+Tester: независимые 10 backend-сценариев (включая переход `ACTIVE → COMPLETED`
+в карточке и портале) в `backend/tests/test_loyalty_live_progress_tester.py` и
+frontend-регрессии в `frontend/src/features/clients/ClientLoyaltyLivePolling.test.tsx`;
+повторные проверки исправлений подтвердили 92 passed / 1 skipped и 27 frontend
+тестов. BugHunter: 3 раунда (`CHANGES_REQUIRED`: гонка перехода
+`ACTIVE → COMPLETED`, параллельные запросы при смене клиента, пропуск
+обновления при возврате видимости; затем `CHANGES_REQUIRED`: дрейф частоты
+опроса; все исправлены и покрыты регрессиями) → `APPROVED`. Не проверены:
+PostgreSQL-адаптеры с DSN и миграции, живой браузер, живой портал/деплой и
+native Windows-приёмка.
+
 ### 2026-12-22 — проверка polling карты и гонки обновлений (TASK-86)
 
 Развёрнутый frontend `3cac854` уже содержит исправление TASK-69 (`7a2ad0a`:

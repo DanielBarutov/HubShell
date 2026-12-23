@@ -14,8 +14,8 @@ from gameclub_backend.modules.clients.bonus import BonusOperationKind, BonusStor
 from gameclub_backend.modules.clients.loyalty import (
     GAME_CATALOG,
     MAX_CENTS,
-    ActiveSession,
     ClientLoyalty,
+    ClientSessions,
     CompletedSession,
     LoyaltyGame,
     LoyaltyGameInterval,
@@ -73,22 +73,22 @@ class LoyaltyRepository(typing.Protocol):
 
 
 class LoyaltySessionHistory(typing.Protocol):
-    async def read_completed_sessions(
+    async def read_client_sessions(
         self, client_id: uuid.UUID, start_at: datetime.datetime, end_at: datetime.datetime
-    ) -> list[CompletedSession]:
-        """Return completed sessions overlapping the period."""
-
-    async def read_active_sessions(
-        self, client_id: uuid.UUID, start_at: datetime.datetime, end_at: datetime.datetime
-    ) -> list[ActiveSession]:
-        """Return active sessions overlapping the period."""
+    ) -> ClientSessions:
+        """Return completed and active sessions from one consistent snapshot."""
 
 
 class LoyaltyGameIntervalReader(typing.Protocol):
     async def read_game_intervals(
         self, client_id: uuid.UUID, start_at: datetime.datetime, end_at: datetime.datetime
     ) -> list[LoyaltyGameInterval]:
-        """Return confirmed game launch intervals overlapping the period."""
+        """Return confirmed COMPLETED-session launch intervals overlapping the period."""
+
+    async def read_live_game_intervals(
+        self, client_id: uuid.UUID, start_at: datetime.datetime, end_at: datetime.datetime
+    ) -> list[LoyaltyGameInterval]:
+        """Return confirmed launch intervals from all sessions overlapping the period."""
 
     async def read_game_intervals_all(self, client_id: uuid.UUID) -> list[LoyaltyGameInterval]:
         """Return all confirmed game launch intervals for the client."""
@@ -265,7 +265,7 @@ class LoyaltyService:
         progress_by_promotion: dict[uuid.UUID, int] = {}
         target_by_promotion: dict[uuid.UUID, int] = {}
         for promotion in promotions:
-            target, progress = await self._promotion_progress(client_id, promotion)
+            target, progress = await self._promotion_progress(client_id, promotion, now)
             target_by_promotion[promotion.id] = target
             progress_by_promotion[promotion.id] = progress
         # shortcut: issue at most MAX_REWARDS_PER_EVALUATION new rewards total per read;
@@ -317,58 +317,115 @@ class LoyaltyService:
         return promotion_progress, rewards
 
     async def _promotion_progress(
-        self, client_id: uuid.UUID, promotion: LoyaltyPromotion
+        self, client_id: uuid.UUID, promotion: LoyaltyPromotion, now: datetime.datetime
     ) -> tuple[int, int]:
         condition = promotion.condition
         if condition is PromotionCondition.STREAK:
-            sessions = await self._sessions.read_completed_sessions(
+            sessions = await self._sessions.read_client_sessions(
                 client_id, promotion.starts_at, promotion.ends_at
             )
-            dates = visit_dates(sessions, promotion.starts_at, promotion.ends_at)
-            return streak_progress(dates, promotion.threshold, promotion.repeatable)
-        value = await self._raw_progress(client_id, promotion)
-        if promotion.repeatable:
-            return value // promotion.threshold, value % promotion.threshold
-        return min(value // promotion.threshold, 1), min(value, promotion.threshold)
-
-    async def _raw_progress(self, client_id: uuid.UUID, promotion: LoyaltyPromotion) -> int:
-        condition = promotion.condition
-        if condition is PromotionCondition.GAME_TIME:
-            intervals = await self._intervals.read_game_intervals(
-                client_id, promotion.starts_at, promotion.ends_at
+            completed_sessions = sessions.completed
+            active_sessions = sessions.active
+            completed_dates = visit_dates(
+                completed_sessions, promotion.starts_at, promotion.ends_at
             )
-            return total_minutes(
-                (
-                    (interval.started_at, interval.ended_at)
-                    for interval in intervals
-                    if interval.game_key == promotion.game_key
-                ),
+            live_dates = visit_dates(
+                list(completed_sessions)
+                + [CompletedSession(s.started_at, s.started_at) for s in active_sessions],
                 promotion.starts_at,
                 promotion.ends_at,
+            )
+            completed_target, _ = streak_progress(
+                completed_dates, promotion.threshold, promotion.repeatable
+            )
+            live_target, live_remainder = streak_progress(
+                live_dates, promotion.threshold, promotion.repeatable
+            )
+            if promotion.repeatable:
+                display = promotion.threshold if live_target > completed_target else live_remainder
+            else:
+                display = live_remainder
+            return completed_target, display
+        live_value, completed_value = await self._raw_progress(client_id, promotion, now)
+        threshold = promotion.threshold
+        if promotion.repeatable:
+            target = completed_value // threshold
+            display = min(max(live_value - target * threshold, 0), threshold)
+            return target, display
+        target = min(completed_value // threshold, 1)
+        return target, min(live_value, threshold)
+
+    async def _raw_progress(
+        self, client_id: uuid.UUID, promotion: LoyaltyPromotion, now: datetime.datetime
+    ) -> tuple[int, int]:
+        condition = promotion.condition
+        if condition is PromotionCondition.GAME_TIME:
+            completed_intervals = await self._intervals.read_game_intervals(
+                client_id, promotion.starts_at, promotion.ends_at
+            )
+            live_intervals = await self._intervals.read_live_game_intervals(
+                client_id, promotion.starts_at, promotion.ends_at
+            )
+            return (
+                total_minutes(
+                    (
+                        (interval.started_at, interval.ended_at)
+                        for interval in live_intervals
+                        if interval.game_key == promotion.game_key
+                    ),
+                    promotion.starts_at,
+                    promotion.ends_at,
+                ),
+                total_minutes(
+                    (
+                        (interval.started_at, interval.ended_at)
+                        for interval in completed_intervals
+                        if interval.game_key == promotion.game_key
+                    ),
+                    promotion.starts_at,
+                    promotion.ends_at,
+                ),
             )
         if condition is PromotionCondition.SPEND:
             debits = await self._client_repository.read_debits(
                 client_id, promotion.starts_at, promotion.ends_at
             )
-            active_sessions = await self._sessions.read_active_sessions(
-                client_id, promotion.starts_at, promotion.ends_at
-            )
-            return sum(
+            active_sessions = (
+                await self._sessions.read_client_sessions(
+                    client_id, promotion.starts_at, promotion.ends_at
+                )
+            ).active
+            live_value = sum(debit.paid_cents for debit in debits)
+            completed_value = sum(
                 debit.paid_cents
                 for debit in debits
                 if not any(session.started_at <= debit.created_at for session in active_sessions)
             )
-        sessions = await self._sessions.read_completed_sessions(
+            return live_value, completed_value
+        sessions = await self._sessions.read_client_sessions(
             client_id, promotion.starts_at, promotion.ends_at
         )
+        completed_sessions = sessions.completed
+        active_sessions = sessions.active
         if condition is PromotionCondition.TOTAL_TIME:
-            return total_minutes(
-                ((session.started_at, session.ended_at) for session in sessions),
-                promotion.starts_at,
-                promotion.ends_at,
+            completed_intervals = [
+                (session.started_at, session.ended_at) for session in completed_sessions
+            ]
+            live_intervals = completed_intervals + [
+                (session.started_at, now) for session in active_sessions
+            ]
+            return (
+                total_minutes(live_intervals, promotion.starts_at, promotion.ends_at),
+                total_minutes(completed_intervals, promotion.starts_at, promotion.ends_at),
             )
-        dates = visit_dates(sessions, promotion.starts_at, promotion.ends_at)
-        return len(dates)
+        completed_dates = visit_dates(completed_sessions, promotion.starts_at, promotion.ends_at)
+        live_dates = visit_dates(
+            list(completed_sessions)
+            + [CompletedSession(s.started_at, s.started_at) for s in active_sessions],
+            promotion.starts_at,
+            promotion.ends_at,
+        )
+        return len(live_dates), len(completed_dates)
 
     async def _issue_reward(
         self, client_id: uuid.UUID, promotion: LoyaltyPromotion, achievement_number: int
