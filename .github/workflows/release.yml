@@ -118,7 +118,16 @@ jobs:
               if [ "$component" = backend ]; then build_args+=(--build-arg "HUBSHELL_RELEASE_ID=$release_id"); fi
               docker build "${build_args[@]}" --label "io.hubshell.release-id=$release_id" --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$image" "$component"
             fi
-            docker push "$image"
+            for attempt in 1 2 3; do
+              if docker push "$image" 2>&1 | tee "$RUNNER_TEMP/push.log"; then
+                break
+              fi
+              if (( attempt == 3 )) || ! grep -Fq 'unknown blob' "$RUNNER_TEMP/push.log"; then
+                exit 1
+              fi
+              echo "::warning::GHCR: unknown blob for $component, retrying push after attempt $attempt"
+              sleep "$((attempt * 10))"
+            done
             docker pull "$image"
             digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$image")
             key=${component^^}
