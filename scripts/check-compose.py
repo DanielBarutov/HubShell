@@ -106,6 +106,20 @@ def main() -> None:
                     assert command[option + 1] == proxy_ip, (stack["name"], proxy_ip)
                     del command[option : option + 2]
             assert deploy_value == local_value, (name, key)
+    bot_env = {
+        "GAMECLUB_BOT_OCCUPANCY_TOKENS": "validation-only-occupancy",
+        "GAMECLUB_BOT_AUTH_TOKENS": "validation-only-auth",
+        "GAMECLUB_BOT_AUTH_JWT_SECRET": "validation-only-jwt",
+        "GAMECLUB_BOT_MAX_STAFF_TOKEN": "validation-only-staff",
+        "GAMECLUB_BOT_MAX_STAFF_CHAT_ID": "12345",
+        "GAMECLUB_BOT_MAX_STAFF_USER_IDS": "[12345]",
+    }
+    bot_config = config_for("compose.deploy.yml", bot_env)
+    for name, value in bot_env.items():
+        assert bot_config["services"]["backend-http"]["environment"][name] == value
+        for service_name, service in bot_config["services"].items():
+            if service_name != "backend-http":
+                assert name not in service.get("environment", {}), (service_name, name)
     lan = config_for(
         "compose.deploy.yml",
         {

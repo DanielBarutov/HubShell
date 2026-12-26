@@ -70,7 +70,16 @@ refresh обновляет карту/брони, но не справочник
 размножают таймеры, ≤10 плановых полных обновлений за 5 минут, map/full,
 full/map, full/full, rejected и `clearWorkspace`.
 
-Проверки: `npm --prefix ./frontend test -- src/features/workspace/workspacePolling.test.tsx src/features/workspace/workspaceSlice.test.ts` — 2 файла, 16 tests passed; `npm --prefix ./frontend run typecheck` — passed; `npm --prefix ./frontend run build` — passed; `git diff --check` — чисто. `Tester` подтвердил покрытие приёмки; `Bughunter` — `APPROVED` после трёх раундов (гонка map/full, гонка full/full, усиление тестов). Не проверены: замер Prometheus/Network после выкладки новой сборки и жёсткой перезагрузки вкладки на `192.168.0.47`; `graphify update .` не выполнен — бинарник недоступен в PATH.
+Проверки: `npm --prefix ./frontend test -- src/features/workspace/workspacePolling.test.tsx src/features/workspace/workspaceSlice.test.ts` — 2 файла, 16 tests passed; `npm --prefix ./frontend run typecheck` — passed; `npm --prefix ./frontend run build` — passed; `git diff --check` — чисто. `Tester` подтвердил покрытие приёмки; `Bughunter` — `APPROVED` после трёх раундов (гонка map/full, гонка full/full, усиление тестов). На момент исходной проверки не проверялись: замер Prometheus/Network после выкладки новой сборки и жёсткой перезагрузки вкладки на `192.168.0.47`; `graphify update .` не выполнен — бинарник недоступен в PATH.
+
+Проверка на production (23.12.2026): развёрнут frontend revision `4e7abdf`
+(сборка 08:26 UTC, включает `f09b0e5` и `7a2ad0a`); вкладка `192.168.0.47`
+перезагружена в 09:20 UTC, в бандле `index-EG5yAYId.js` есть
+`mapRequestSequence`/`refreshRequestId`. 23.12 18:51–19:01 UTC по access-логам
+nginx полный `refreshWorkspace` идёт ровно раз в 30 с (20 событий за 10 минут,
+10 плановых за 5 минут), карта и брони — раз в 5 с. Prometheus 5/15 минут:
+полные справочники — 0,0386 запроса/с (11,6 за 5 минут; до — 0,20/с, 60 за
+5 минут), `list_workstations`/`list_reservations` — 0,242/с.
 
 ### 2026-12-22 — нагрузка polling пересадки и гостевого доступа (TASK-87)
 
@@ -89,10 +98,20 @@ DSN — 6 passed, 26 skipped; с реальным PostgreSQL 16 (временн�
 `git diff --check` чистые; изменённые тесты отформатированы (`ruff format --check`
 по ним чист), полный `ruff format --check .` указывает 5 предсуществующих файлов
 (включая несвязанный с TASK-87 хунк `ports.py`). `Bughunter` — `APPROVED`
-(повторный независимый обзор после доработок Tester). Не проверены: 15-минутный
+(повторный независимый обзор после доработок Tester). На момент исходной проверки не проверялись: 15-минутный
 замер SQL/p95 после деплоя (до — из замера TASK-87 за 3 минуты), native Windows
 (объёмом не требуется). `graphify update` не выполнялся: бинарник недоступен в
 PATH.
+
+Проверка на production (23.12.2026): backend revision `4e7abdf` (образ 08:26 UTC)
+содержит `get_device_workstation` во всех методах пересадки и гостевого доступа.
+Prometheus за 15 минут (18:52 UTC, 8 ПК онлайн): `GetPendingTransfer` — 7,00/с,
+p95 9,78 мс (до 8/с, 17,8 мс); `RedeemGuestAccess` — 1,40/с, p95 17,12 мс
+(до 1,6/с, 21,9 мс); `GetHealth` — 1,60/с, `Heartbeat` — 0,801/с (частоты не
+менялись). PostgreSQL `pg_stat_user_tables` за 15 с: `workstation_groups`
+seq_scan ~1,6/с против ~10,4/с до; `pg_stat_statements` в production не включён
+(`shared_preload_libraries` пуст), per-method SQL-замер без рестарта PostgreSQL
+невозможен.
 
 ### 2026-12-22 — правила акций и источники прогресса (TASK-85)
 
@@ -1790,3 +1809,7 @@ Linux: 38 .NET тестов, две сборки Windows, публикация s
 ### План 50 — окно HubUpdater
 
 Linux: 39 .NET и 5 тестов упаковки, Windows x64 publish HubUpdater и Watchdog со встроенным окном, проверка ZIP из трёх файлов. Снят кадр Avalonia с подставленным состоянием загрузки. Нативное окно и обмен с Windows-службой не проверены.
+
+### План 51 — переменные Bot API из Dockhand (TASK-92)
+
+Linux: `compose.deploy.yml` интерполирует шесть `GAMECLUB_BOT_*` для `backend-http` из окружения стека; `Settings` получил `env_ignore_empty=True`, пустая строка означает «не настроено». `python3 scripts/check-compose.py` прошёл, `tests/test_bot_occupancy.py` и `tests/test_bot_auth.py` — 24 passed, 9 skipped (нужны `GAMECLUB_TEST_*`), Ruff check и `git diff --check` прошли. Ruff format-check падает на 5 прежних несвязанных файлах, изменённые файлы не затронуты. Применение стека в Dockhand и передача значений в контейнер не проверены.

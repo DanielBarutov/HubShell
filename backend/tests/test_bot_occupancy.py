@@ -49,6 +49,29 @@ async def running_app(*, peer="192.0.2.1", **settings):
 
 
 @pytest.mark.api
+async def test_bot_occupancy_empty_env_values_keep_the_api_closed(monkeypatch):
+    """Пустые значения из Compose считаются незаданными и не ломают запуск."""
+    for name in (
+        "GAMECLUB_BOT_OCCUPANCY_TOKENS",
+        "GAMECLUB_BOT_AUTH_TOKENS",
+        "GAMECLUB_BOT_AUTH_JWT_SECRET",
+        "GAMECLUB_BOT_MAX_STAFF_TOKEN",
+        "GAMECLUB_BOT_MAX_STAFF_CHAT_ID",
+        "GAMECLUB_BOT_MAX_STAFF_USER_IDS",
+    ):
+        monkeypatch.setenv(name, "")
+    settings = Settings(_env_file=None)
+    assert settings.bot_occupancy_tokens == {}
+    assert settings.bot_auth_tokens == {}
+    assert settings.bot_auth_jwt_secret is None
+    assert settings.bot_max_staff_token is None
+    assert settings.bot_max_staff_chat_id is None
+    assert settings.bot_max_staff_user_ids == frozenset()
+    async with running_app() as (_, client):
+        assert (await client.get(PATH, headers=bearer(BOT))).status_code == 401
+
+
+@pytest.mark.api
 async def test_bot_occupancy_requires_its_own_configured_bearer(monkeypatch):
     """Без отдельной учётки снимок закрыт; токен бота работает без входа клиента."""
     monkeypatch.delenv("GAMECLUB_BOT_OCCUPANCY_TOKENS", raising=False)
