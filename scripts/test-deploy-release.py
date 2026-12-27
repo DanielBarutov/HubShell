@@ -532,6 +532,79 @@ class DeployReleaseCliTests(unittest.TestCase):
                 with self.assertRaises(ReachedDownload):
                     deploy_independent(args, root)
 
+    def test_independent_reuses_only_verified_non_live_stage_report(self):
+        """Повторный independent-деплой принимает только полный не-live отчёт с проверенным бэкапом."""
+        deploy_independent = runner["deploy_independent"]
+        commit = "c" * 40
+        version = "commit-" + commit
+        images = {"HUBSHELL_BACKEND_IMAGE": "registry/backend@sha256:" + "a" * 64}
+        bundle = {"client": {}, "server": {"commit": commit, "images": images}}
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "jobs"
+            root.mkdir(mode=0o700)
+            job = root / version
+            job.mkdir(mode=0o700)
+            args = types.SimpleNamespace(
+                release_id=version,
+                public_key=Path(temp) / "key.pem",
+                backend="http://127.0.0.1:8100",
+                token_file=Path(temp) / "token.json",
+                env_file=Path(temp) / "stack.env",
+                dockhand="http://127.0.0.1:9000",
+                dockhand_token_file=Path(temp) / "dockhand.json",
+            )
+            valid_report = {"ready": True, "backup_restore_verified": True, "images": images}
+            cases = [
+                ("corrupt json", b"not json", False),
+                ("not dict", b"[]", False),
+                ("backup false", json.dumps({**valid_report, "backup_restore_verified": False}).encode(), False),
+                ("backup missing", json.dumps({"ready": True, "images": images}).encode(), False),
+                ("live report", json.dumps({**valid_report, "live": True}).encode(), False),
+                ("valid", json.dumps(valid_report).encode(), True),
+            ]
+            for label, content, valid in cases:
+                with self.subTest(label=label):
+                    (job / "server-stage.json").write_bytes(content)
+                    api = FakeBackend()
+                    server_calls = []
+
+                    def run(*call):
+                        server_calls.append(call)
+                        return subprocess.CompletedProcess(call, 0, stdout=version.encode())
+
+                    calls = {"persist": 0, "sync": 0}
+                    with patch.dict(
+                        deploy_independent.__globals__,
+                        {
+                            "download_release": lambda *unused: bundle,
+                            "mirror_directory": lambda: root,
+                            "gui_component": lambda *unused: None,
+                            "checkout_release": lambda *unused: None,
+                            "JsonApi": lambda *unused, **kwargs: api,
+                            "ComposeServer": lambda *unused: types.SimpleNamespace(run=run),
+                            "persist_images": lambda *unused: calls.__setitem__("persist", calls["persist"] + 1),
+                            "subprocess": types.SimpleNamespace(
+                                run=lambda *unused, **kwargs: calls.__setitem__("sync", calls["sync"] + 1)
+                            ),
+                        },
+                    ):
+                        if valid:
+                            deploy_independent(args, root)
+                        else:
+                            with self.assertRaisesRegex(ValueError, "Ранее сохранённый отчёт не соответствует релизу"):
+                                deploy_independent(args, root)
+                    if valid:
+                        self.assertEqual(api.ready_checks, 1)
+                        self.assertEqual(
+                            server_calls,
+                            [("exec", "-T", "backend-http", "printenv", "GAMECLUB_SERVER_RELEASE_ID")],
+                        )
+                        self.assertEqual(calls, {"persist": 1, "sync": 1})
+                    else:
+                        self.assertEqual(getattr(api, "ready_checks", 0), 0)
+                        self.assertEqual(server_calls, [])
+                        self.assertEqual(calls, {"persist": 0, "sync": 0})
+
 
 def live_bundle(release: str, commit: str, digest: str) -> dict:
     from client_release import COMPONENTS, IMAGE_ROOT

@@ -214,8 +214,17 @@ def deploy_independent(args, root: Path) -> None:
     server = ComposeServer(repository, args.env_file, job, images)
     report = job / "server-stage.json"
     if report.exists():
-        saved = json.loads(report.read_bytes())
-        if saved.get("ready") is not True or saved.get("images") != images:
+        try:
+            saved = json.loads(report.read_bytes())
+        except (ValueError, OSError):
+            raise ValueError("Ранее сохранённый отчёт не соответствует релизу.") from None
+        if (
+            not isinstance(saved, dict)
+            or saved.get("ready") is not True
+            or saved.get("backup_restore_verified") is not True
+            or saved.get("images") != images
+            or saved.get("live") is True
+        ):
             raise ValueError("Ранее сохранённый отчёт не соответствует релизу.")
         smoke()
     else:
