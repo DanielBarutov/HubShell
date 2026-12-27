@@ -495,6 +495,7 @@ class DeployLiveTests(unittest.TestCase):
         self.mirror.mkdir()
         self.old = live_bundle("v-old", "a" * 40, "a")
         self.new = live_bundle("v-new", "b" * 40, "b")
+        self.draining = {"slot": "a", "release_id": "v-old", "images": self.old["server"]["images"]}
         self.backend = FakeBackend()
         self.servers = []
         self.mirror_calls = 0
@@ -517,12 +518,13 @@ class DeployLiveTests(unittest.TestCase):
         self.addCleanup(env.stop)
         self.addCleanup(self.temporary.cleanup)
 
-    def write_state(self, release="v-old", slot="a", images=None):
+    def write_state(self, release="v-old", slot="a", images=None, draining=None):
         if images is None:
             images = self.old["server"]["images"] if release == "v-old" else self.new["server"]["images"]
-        (self.root / "live-state.json").write_text(
-            json.dumps({"schemaVersion": 1, "slot": slot, "release_id": release, "images": images})
-        )
+        state = {"schemaVersion": 1, "slot": slot, "release_id": release, "images": images}
+        if draining is not None:
+            state["draining"] = draining
+        (self.root / "live-state.json").write_text(json.dumps(state))
 
     def patches(self, bundles=None):
         bundles = bundles or {"v-old": self.old, "v-new": self.new}
@@ -677,7 +679,7 @@ class DeployLiveTests(unittest.TestCase):
         self.assert_published("v-new")
 
     def test_committing_operation_finishes_before_publishing_existing_stage(self):
-        self.write_state("v-new", "b")
+        self.write_state("v-new", "b", draining=self.draining)
         job = self.root / "v-new"
         job.mkdir()
         write_json(
@@ -973,7 +975,7 @@ class DeployLiveTests(unittest.TestCase):
         self.sync.assert_not_called()
 
     def test_interrupted_rolling_back_with_ready_stage_delegates_to_update_live(self):
-        self.write_state("v-new", "b")
+        self.write_state("v-new", "b", draining=self.draining)
         job = self.root / "v-new"
         job.mkdir()
         write_json(
@@ -1094,7 +1096,7 @@ class DeployLiveTests(unittest.TestCase):
         self.assertTrue(not report.exists() or json.loads(report.read_bytes()).get("success") is not True)
 
     def test_committing_with_corrupt_stage_delegates_to_update_live(self):
-        self.write_state("v-new", "b")
+        self.write_state("v-new", "b", draining=self.draining)
         job = self.root / "v-new"
         job.mkdir()
         (job / LIVE_STAGE).write_text("{")
@@ -1258,7 +1260,7 @@ class DeployLiveTests(unittest.TestCase):
         old["server"]["compatibility"]["backendProtocol"] = 1
         old["client"].update(minBackendProtocol=1, maxBackendProtocol=2)
         new["server"]["compatibility"]["backendProtocol"] = 2
-        self.write_state("v-new", "b", new["server"]["images"])
+        self.write_state("v-new", "b", new["server"]["images"], draining=self.draining)
         write_json(
             self.root / "live-operation.json",
             {
@@ -1395,6 +1397,99 @@ class DeployLiveTests(unittest.TestCase):
                 self.persist.assert_not_called()
                 self.sync.assert_not_called()
                 self.assertFalse((job / "report.json").exists())
+
+    def test_switched_state_requires_matching_draining_pair_before_download(self):
+        cases = [
+            ("self pair", "v-new", self.draining),
+            ("other draining release", "v-other", self.draining),
+            ("missing draining", "v-old", None),
+            ("wrong draining slot", "v-old", {**self.draining, "slot": "b"}),
+            ("wrong draining release", "v-old", {**self.draining, "release_id": "v-other"}),
+            ("draining list", "v-old", []),
+        ]
+        for phase in ("committing", "rolling_back"):
+            for label, from_release, draining in cases:
+                with self.subTest(phase=phase, label=label):
+                    self.write_state("v-new", "b", draining=draining)
+                    write_json(
+                        self.root / "live-operation.json",
+                        {
+                            "release_id": "v-new", "from_slot": "a",
+                            "from_release_id": from_release, "to_slot": "b", "phase": phase,
+                        },
+                    )
+                    self.downloads.clear()
+                    self.mirror_calls = 0
+                    self.servers.clear()
+                    self.checkout.reset_mock()
+                    self.persist.reset_mock()
+                    self.sync.reset_mock()
+                    with self.patches():
+                        with self.assertRaisesRegex(MaintenanceBlocked, "Некорректный журнал live-операции"):
+                            deploy_live(self.args, self.root)
+                    self.assertEqual(self.mirror_calls, 0)
+                    self.assertEqual(self.downloads, [])
+                    self.assertEqual(self.servers, [])
+                    self.checkout.assert_not_called()
+                    self.persist.assert_not_called()
+                    self.sync.assert_not_called()
+                    self.assertFalse((self.root / "v-new" / "report.json").exists())
+
+    def test_self_pair_operation_blocks_before_download(self):
+        for phase in ("committing", "rolling_back"):
+            with self.subTest(phase=phase):
+                self.write_state()
+                write_json(
+                    self.root / "live-operation.json",
+                    {
+                        "release_id": "v-new", "from_slot": "a",
+                        "from_release_id": "v-new", "to_slot": "b", "phase": phase,
+                    },
+                )
+                self.downloads.clear()
+                self.mirror_calls = 0
+                self.servers.clear()
+                self.checkout.reset_mock()
+                self.persist.reset_mock()
+                self.sync.reset_mock()
+                with self.patches():
+                    with self.assertRaisesRegex(MaintenanceBlocked, "Некорректный журнал live-операции"):
+                        deploy_live(self.args, self.root)
+                self.assertEqual(self.mirror_calls, 0)
+                self.assertEqual(self.downloads, [])
+                self.assertEqual(self.servers, [])
+                self.checkout.assert_not_called()
+                self.persist.assert_not_called()
+                self.sync.assert_not_called()
+
+    def test_corrupt_live_state_blocks_before_download(self):
+        cases = [
+            ("null", "null"),
+            ("list", "[]"),
+            ("string", '"x"'),
+            ("slot list", '{"slot": []}'),
+            ("release list", '{"slot": "a", "release_id": [], "images": {}}'),
+            ("images list", '{"slot": "a", "release_id": "v-old", "images": []}'),
+        ]
+        for prepare in (False, True):
+            for label, content in cases:
+                with self.subTest(prepare=prepare, label=label):
+                    (self.root / "live-state.json").write_text(content)
+                    self.downloads.clear()
+                    self.mirror_calls = 0
+                    self.servers.clear()
+                    self.checkout.reset_mock()
+                    self.persist.reset_mock()
+                    self.sync.reset_mock()
+                    with self.patches():
+                        with self.assertRaises(MaintenanceBlocked):
+                            deploy_live(self.args, self.root, prepare=prepare)
+                    self.assertEqual(self.mirror_calls, 0)
+                    self.assertEqual(self.downloads, [])
+                    self.assertEqual(self.servers, [])
+                    self.checkout.assert_not_called()
+                    self.persist.assert_not_called()
+                    self.sync.assert_not_called()
 
 
 class RequestedDeploymentModeTests(unittest.TestCase):

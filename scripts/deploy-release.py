@@ -276,8 +276,11 @@ def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
             except (ValueError, OSError):
                 raise MaintenanceBlocked("Live-слот уже подготовлен.") from None
             if (
-                state.get("slot") not in {"a", "b"}
-                or state.get("release_id") != version
+                not isinstance(state, dict)
+                or not isinstance(state.get("slot"), str)
+                or state["slot"] not in {"a", "b"}
+                or not isinstance(state.get("release_id"), str)
+                or state["release_id"] != version
                 or not isinstance(state.get("images"), dict)
             ):
                 raise MaintenanceBlocked("Live-слот уже подготовлен.")
@@ -305,7 +308,8 @@ def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
         except (ValueError, OSError):
             raise MaintenanceBlocked("Некорректное состояние live-слота.") from None
         if (
-            not isinstance(state.get("slot"), str)
+            not isinstance(state, dict)
+            or not isinstance(state.get("slot"), str)
             or state["slot"] not in {"a", "b"}
             or not isinstance(state.get("images"), dict)
             or not isinstance(state.get("release_id"), str)
@@ -341,6 +345,7 @@ def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
                     or to_slot not in {"a", "b"}
                     or from_slot == to_slot
                     or not isinstance(from_release, str)
+                    or from_release == version
                 ):
                     raise MaintenanceBlocked(invalid_operation)
                 try:
@@ -349,11 +354,19 @@ def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
                     raise MaintenanceBlocked(invalid_operation) from None
                 switched = state["release_id"] == version and state["slot"] == to_slot
                 pending = state["slot"] == from_slot and state["release_id"] == from_release
-                if not (switched or pending):
-                    raise MaintenanceBlocked(invalid_operation)
                 if switched:
-                    # shortcut: повтор после обновления live-state должен сверить исходную пару из журнала
+                    draining = state.get("draining")
+                    if (
+                        not isinstance(draining, dict)
+                        or not isinstance(draining.get("slot"), str)
+                        or draining["slot"] != from_slot
+                        or not isinstance(draining.get("release_id"), str)
+                        or draining["release_id"] != from_release
+                    ):
+                        raise MaintenanceBlocked(invalid_operation)
                     previous = from_release
+                elif not pending:
+                    raise MaintenanceBlocked(invalid_operation)
             elif operation["release_id"] != version and operation["phase"] not in {
                 "completed", "rolled_back"
             }:
@@ -440,6 +453,8 @@ def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
                 current = json.loads(state_path.read_bytes())
             except (ValueError, OSError):
                 raise MaintenanceBlocked("Некорректное состояние live-слота.") from None
+            if not isinstance(current, dict):
+                raise MaintenanceBlocked("Некорректное состояние live-слота.")
             try:
                 current_report = json.loads(report.read_bytes()) if report.exists() else {}
             except (ValueError, OSError):
