@@ -347,6 +347,62 @@ class LiveDeploymentTests(LiveFixture):
             self.prepare(counts=[b"0\n"], free=MIN_LIVE_FREE_BYTES - 1)
         self.assertEqual([action[0] for action in self.actions], ["config", "ps"])
 
+    def test_prepare_live_refuses_existing_state_running_slots_and_unfinished_migration(self):
+        """
+        Проверяет, что подготовка live-слота отклоняется до мутаций при уже
+        подготовленном состоянии, работающем прокси/слотах, сервисах вне
+        выбранного Compose и незавершённой миграции.
+        """
+        def existing_state():
+            (self.root / "live-state").mkdir()
+            (self.root / "live-state" / "live-state.json").write_text("{}")
+
+        cases = [
+            ("state", existing_state,
+             "уже подготовлен", ["config"]),
+            ("proxy", lambda: self.running.append("edge-proxy"),
+             "уже работают", ["config", "ps"]),
+            ("slot", lambda: self.running.append("backend-http-b"),
+             "уже работают", ["config", "ps"]),
+            ("foreign", lambda: self.running.append("rogue"),
+             "вне выбранного Compose", ["config", "ps"]),
+            ("migration", lambda: (self.root / "migration-started.json").write_text("{}"),
+             "Незавершённая миграция", ["config"]),
+        ]
+        for label, change, message, commands in cases:
+            with self.subTest(label=label):
+                self.tearDown()
+                self.setUp()
+                change()
+                with self.assertRaisesRegex(MaintenanceBlocked, message):
+                    self.prepare(counts=[b"0\n"])
+                self.assertEqual([action[0] for action in self.actions], commands)
+                self.assertFalse((self.root / "server-stage.json").exists())
+
+    def test_prepare_live_cleans_new_slot_and_proxy_when_readiness_or_smoke_fails(self):
+        """
+        Проверяет, что сбой готовности или smoke-проверки при подготовке
+        останавливает только новый слот вместе с прокси и не возвращает legacy.
+        """
+        slot_a = self.server._slot_services("a")
+        for failure in ("readiness", "smoke"):
+            with self.subTest(failure=failure):
+                self.tearDown()
+                self.setUp()
+                if failure == "readiness":
+                    blocked = MaintenanceBlocked("Новый слот не прошёл проверку готовности.")
+                    with patch.object(self.server, "_slot_ready", side_effect=blocked):
+                        with self.assertRaisesRegex(MaintenanceBlocked, "Новый слот не прошёл"):
+                            self.prepare(counts=[b"0\n", b"0\n"])
+                else:
+                    with patch.object(self, "smoke", side_effect=RuntimeError("smoke failed")):
+                        with self.assertRaisesRegex(RuntimeError, "smoke failed"):
+                            self.prepare(counts=[b"0\n", b"0\n"])
+                self.assertEqual(self.actions[-1], ("stop", "--timeout", "30", "edge-proxy", *slot_a))
+                self.assertFalse(any(action[0] == "start" for action in self.actions))
+                self.assertFalse((self.root / "live-state" / "live-state.json").exists())
+                self.assertFalse((self.root / "server-stage.json").exists())
+
     def test_proxy_switch_sets_weights_and_records_active_slot(self):
         commands = []
         self.server.proxy_control = commands.append
@@ -383,12 +439,18 @@ class LiveDeploymentTests(LiveFixture):
             self.server.proxy_control = lambda command: "# pxname,svname\nhttp_slots,slot-a\n"
             with self.assertRaisesRegex(MaintenanceBlocked, "проверить соединения"):
                 self.server.proxy_active_sessions("a")
+            self.server.proxy_control = lambda command: (
+                "# pxname,svname,scur,status\nhttp_slots,slot-a,abc,UP\n"
+            )
+            with self.assertRaisesRegex(MaintenanceBlocked, "проверить соединения"):
+                self.server.proxy_active_sessions("a")
 
 
 class LiveSwitchTests(LiveFixture):
     S1 = "11111111-1111-4111-8111-111111111111"
     S2 = "22222222-2222-4222-8222-222222222222"
     S3 = "33333333-3333-4333-8333-333333333333"
+    S4 = "44444444-4444-4444-8444-444444444444"
     BACKENDS = ("http_slots", "frontend_slots", "grpc_slots", "steam_slots")
 
     def setUp(self):
@@ -523,6 +585,44 @@ class LiveSwitchTests(LiveFixture):
                     self.switch(free=free or MIN_LIVE_FREE_BYTES + 1)
                 self.assertEqual(self.mutations(), [])
 
+    def test_missing_proxy_active_web_slot_or_foreign_service_blocks_switch(self):
+        """
+        Проверяет, что отсутствие прокси или активного веб-слота, а также
+        сервис вне Compose блокируют live-переключение до любых мутаций.
+        """
+        cases = [
+            ("proxy", lambda: self.running.remove("edge-proxy"), "Live-прокси или веб-слот"),
+            ("web", lambda: self.running.remove("backend-http-a"), "Live-прокси или веб-слот"),
+            ("foreign", lambda: self.running.append("rogue"), "вне выбранного Compose"),
+        ]
+        for label, change, message in cases:
+            with self.subTest(label=label):
+                self.tearDown()
+                self.setUp()
+                change()
+                with self.assertRaisesRegex(MaintenanceBlocked, message):
+                    self.switch()
+                self.assertEqual(self.mutations(), [])
+
+    def test_invalid_draining_state_blocks_switch(self):
+        """
+        Проверяет, что некорректный или равный активному слот в draining
+        блокирует переключение до остановки сервисов и смены маршрутов.
+        """
+        states = (
+            {"slot": "a", "release_id": "release-0"},
+            {"slot": "c", "release_id": "release-0"},
+            "b",
+        )
+        for draining in states:
+            with self.subTest(draining=draining):
+                self.tearDown()
+                self.setUp()
+                self.write_state({**self.state, "draining": draining})
+                with self.assertRaisesRegex(MaintenanceBlocked, "Некорректное состояние освобождающегося слота"):
+                    self.switch()
+                self.assertEqual(self.mutations(), [])
+
     def test_draining_slot_blocks_until_connections_close_then_releases(self):
         self.state["draining"] = {"slot": "b", "release_id": "release-0", "images": self.images}
         self.write_state(self.state)
@@ -601,6 +701,25 @@ class LiveSwitchTests(LiveFixture):
                         self.assertEqual(json.loads(self.server._live_state_path.read_bytes())["slot"], "a")
                         self.assertIn("set server http_slots/slot-a weight 100", self.proxy_commands)
 
+    def test_mixed_completed_and_lost_sessions_trigger_rollback(self):
+        """
+        Проверяет, что при нескольких сессиях до переключения исчезновение хотя
+        бы одной из них, кроме явно completed, вызывает откат, а новые сессии
+        после переключения этому не мешают.
+        """
+        with (
+            patch.object(self.server, "_active_session_ids",
+                         side_effect=[{self.S1, self.S2, self.S3}, {self.S3, self.S4}]),
+            patch.object(self.server, "_session_statuses", return_value={self.S1: "completed"}),
+        ):
+            with self.assertRaisesRegex(MaintenanceBlocked, "После переключения произошёл сбой"):
+                self.switch()
+        state = json.loads(self.server._live_state_path.read_bytes())
+        self.assertEqual((state["slot"], state["release_id"]), ("a", "release-1"))
+        self.assertEqual(state["draining"],
+                         {"slot": "b", "release_id": "release-2", "images": self.new_images})
+        self.assertIn("set server http_slots/slot-a weight 100", self.proxy_commands)
+
     def test_keyboard_interrupt_resumes_without_repeating_mutations(self):
         def interrupt():
             self.actions.append(("smoke",))
@@ -620,6 +739,12 @@ class LiveSwitchTests(LiveFixture):
         with self.assertRaisesRegex(MaintenanceBlocked, "Этот выпуск уже активен"):
             self.switch("release-1")
         self.write_operation("switched", "release-3")
+        with self.assertRaisesRegex(MaintenanceBlocked, "Незавершённая live-операция другого выпуска"):
+            self.switch()
+        self.write_operation("committing", from_slot="b", to_slot="a")
+        with self.assertRaisesRegex(MaintenanceBlocked, "Незавершённая live-операция другого выпуска"):
+            self.switch()
+        self.write_operation("unknown")
         with self.assertRaisesRegex(MaintenanceBlocked, "Незавершённая live-операция другого выпуска"):
             self.switch()
         self.running = sorted([*self.running, *self.server._slot_services("b", SLOT_BACKGROUND)])
