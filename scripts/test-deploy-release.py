@@ -1023,6 +1023,73 @@ class DeployLiveTests(unittest.TestCase):
         self.persist.assert_not_called()
         self.sync.assert_not_called()
 
+    def test_prepare_live_refuses_pending_operation_before_publishing(self):
+        self.write_state("v-new", "b")
+        job = self.root / "v-new"
+        job.mkdir()
+        write_json(
+            job / LIVE_STAGE,
+            {
+                "release_id": "v-new", "slot": "b", "ready": True, "live": True,
+                "images": self.new["server"]["images"],
+            },
+        )
+        cases = [
+            ("committing", json.dumps({"release_id": "v-new", "phase": "committing"})),
+            ("rolled_back", json.dumps({"release_id": "v-new", "phase": "rolled_back"})),
+            ("corrupt", "{"),
+        ]
+        for label, content in cases:
+            with self.subTest(label=label):
+                (self.root / "live-operation.json").write_text(content)
+                (job / "report.json").unlink(missing_ok=True)
+                self.checkout.reset_mock()
+                self.persist.reset_mock()
+                self.sync.reset_mock()
+                self.servers.clear()
+                downloads = len(self.downloads)
+                with self.patches():
+                    with self.assertRaisesRegex(MaintenanceBlocked, "завершения через --live"):
+                        deploy_live(self.args, self.root, prepare=True)
+                self.assertEqual(len(self.downloads), downloads)
+                self.checkout.assert_not_called()
+                self.assertEqual(self.servers, [])
+                self.persist.assert_not_called()
+                self.sync.assert_not_called()
+                self.assertFalse((job / "report.json").exists())
+
+    def test_prepare_live_resumes_finalizing_when_operation_completed(self):
+        self.write_state("v-new", "a")
+        write_json(self.root / "live-operation.json", {"release_id": "v-new", "phase": "completed"})
+        with patch.object(FakeLiveServer, "prepare_live", side_effect=AssertionError("unexpected prepare_live")):
+            with self.patches():
+                deploy_live(self.args, self.root, prepare=True)
+        self.assertEqual(self.servers[0].calls, [("finalize_prepared_live", "v-new")])
+        self.assert_published("v-new")
+
+    def test_rolling_back_with_corrupt_stage_report_delegates_to_update_live(self):
+        self.write_state()
+        job = self.root / "v-new"
+        job.mkdir()
+        (job / LIVE_STAGE).write_bytes(b"{")
+        write_json(
+            self.root / "live-operation.json",
+            {"release_id": "v-new", "from_slot": "a", "to_slot": "b", "phase": "rolling_back"},
+        )
+
+        def update_live(server, version, smoke):
+            server.calls.append(("update_live", version))
+            raise MaintenanceBlocked("откат")
+
+        with self.patches(), patch.object(FakeLiveServer, "update_live", update_live):
+            with self.assertRaisesRegex(MaintenanceBlocked, "откат"):
+                deploy_live(self.args, self.root)
+        self.assertEqual(self.servers[0].calls, [("update_live", "v-new")])
+        self.persist.assert_not_called()
+        self.sync.assert_not_called()
+        report = job / "report.json"
+        self.assertTrue(not report.exists() or json.loads(report.read_bytes()).get("success") is not True)
+
     def test_live_stage_with_other_release_id_is_rejected_before_publishing(self):
         stage = {
             "release_id": "v-old", "slot": "b", "ready": True, "live": True,
