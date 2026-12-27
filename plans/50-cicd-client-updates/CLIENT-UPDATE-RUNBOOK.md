@@ -227,6 +227,11 @@ OpenSSL, Git, Docker Compose и закрытый каталог настроек
 подставив имя пула. Эта копия переключается на коммит развёртываемого релиза.
 В нём нужны `release-public-key.pem`, `stack.env` с действующими настройками
 Compose, `backend-token.json`, `dockhand-token.json` и `github-token.json`.
+`stack.env` — единственный источник env для CD-раннера, поэтому в нём должны быть
+все переменные `compose.deploy.yml`, включая `GAMECLUB_BOT_*` (env стека Dockhand
+сюда не подставляется, а секретные значения Dockhand отдаёт замаскированными).
+Изменение только `stack.env` без нового релиза не пересоздаёт контейнеры:
+повторная заявка на уже развёрнутый `commit-<SHA>` пропускает server stage.
 Файлы с секретами — 600. В `github-token.json` положить
 `{"access_token":"..."}` с токеном GitHub только для репозитория HubShell
 и правом Deployments read/write. GitHub Actions создаёт заявку на обычном
