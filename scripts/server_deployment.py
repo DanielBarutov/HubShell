@@ -595,10 +595,15 @@ class ComposeServer:
 
     def _verify_live_alive(self, slot: str, release_id: str) -> None:
         self._slot_ready(slot, release_id)
+        background = set(self._slot_services(slot, SLOT_BACKGROUND))
         running = set(self.run("ps", "--status", "running", "--services").stdout.decode().split())
-        if not set(self._slot_services(slot, SLOT_BACKGROUND)).issubset(running):
+        if not background.issubset(running):
             raise MaintenanceBlocked("Фоновые обработчики нового слота не запущены.")
         self._background_ready()
+        # Handlers may disappear while Kafka readiness is being polled.
+        running = set(self.run("ps", "--status", "running", "--services").stdout.decode().split())
+        if not background.issubset(running):
+            raise MaintenanceBlocked("Фоновые обработчики нового слота не запущены.")
         self._proxy_verify_active(slot)
 
     def prepare_live(self, release_id: str, smoke) -> dict:
@@ -802,6 +807,23 @@ class ComposeServer:
             raise MaintenanceBlocked(
                 "Предыдущий слот не готов к откату; маршруты оставлены на текущем слоте."
             ) from None
+        from_images = (
+            operation.get("from_images")
+            or (state.get("draining") or {}).get("images")
+            or state["images"]
+        )
+        try:
+            release = self.run(
+                "exec", "-T", f"backend-http-{operation['from_slot']}",
+                "printenv", "GAMECLUB_SERVER_RELEASE_ID",
+            )
+            if release.stdout.decode().strip() != operation["from_release_id"]:
+                raise ValueError("release mismatch")
+            self._verify_slot_images(operation["from_slot"], from_images, SLOT_WEB)
+        except Exception:
+            raise MaintenanceBlocked(
+                "Исходный слот не соответствует ожидаемому релизу; откат не переключил маршруты."
+            ) from None
         # Web slot keeps serving open connections; only routes and background handlers move back.
         self.proxy_switch(operation["from_slot"])
         to_slot = operation["to_slot"]
@@ -819,14 +841,18 @@ class ComposeServer:
                 raise MaintenanceBlocked(message)
         except Exception:
             raise MaintenanceBlocked(message) from None
+        try:
+            self._proxy_verify_active(operation["from_slot"])
+        except MaintenanceBlocked:
+            raise MaintenanceBlocked(
+                "Маршруты предыдущего слота не подтверждены; повтор отката безопасен."
+            ) from None
         # Declare the old slot active only after routes and handlers have actually moved back.
         write_json(self._live_state_path, {
             **state,
             "slot": operation["from_slot"],
             "release_id": operation["from_release_id"],
-            "images": operation.get("from_images")
-            or (state.get("draining") or {}).get("images")
-            or state["images"],
+            "images": from_images,
             "draining": {
                 "slot": operation["to_slot"],
                 "release_id": operation["release_id"],

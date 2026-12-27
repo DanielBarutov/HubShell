@@ -812,7 +812,8 @@ class LiveSwitchTests(LiveFixture):
     def write_operation(self, phase, release="release-2", **extra):
         write_json(self.server._operation_path, {
             "release_id": release, "from_slot": "a", "from_release_id": "release-1",
-            "to_slot": "b", "phase": phase, "sessions": None, **extra,
+            "to_slot": "b", "phase": phase, "sessions": None,
+            "from_images": self.images, "to_images": self.new_images, **extra,
         })
 
     def operation(self):
@@ -2002,6 +2003,141 @@ class LiveSwitchTests(LiveFixture):
         self.assertEqual(self.operation()["phase"], "rolled_back")
         self.assertEqual(json.loads(self.server._live_state_path.read_bytes()), {
             **self.state, "slot": "a", "release_id": "release-1", "images": self.images,
+            "draining": {"slot": "b", "release_id": "release-2", "images": self.new_images},
+        })
+        self.assertFalse((self.root / "live-stage.json").exists())
+
+    def test_verify_live_alive_rechecks_background_after_kafka_before_commit(self):
+        self.write_operation("background_started")
+        self.activate_b()
+        stage_report = {"release_id": "release-2", "images": self.new_images,
+                        "ready": True, "live": True, "slot": "b"}
+        write_json(self.root / "live-stage.json", stage_report)
+        original_run, original_ready = self.server.run, self.server._background_ready
+        ps_calls, ready_calls, ps_at_ready = [0], [0], []
+        kafka_done, dropped = [False], [False]
+
+        def run_with_late_worker_loss(*args, **kwargs):
+            response = original_run(*args, **kwargs)
+            if args[0] == "ps" and "--status" in args:
+                ps_calls[0] += 1
+                if kafka_done[0] and not dropped[0]:
+                    dropped[0] = True
+                    names = set(response.stdout.decode().split()) - {"scheduler-b"}
+                    response.stdout = " ".join(sorted(names)).encode()
+            return response
+
+        def ready(*args, **kwargs):
+            if not dropped[0]:
+                ready_calls[0] += 1
+                ps_at_ready.append(ps_calls[0])
+            original_ready(*args, **kwargs)
+            kafka_done[0] = True
+
+        with (
+            patch.object(self.server, "run", side_effect=run_with_late_worker_loss),
+            patch.object(self.server, "_background_ready", side_effect=ready),
+        ):
+            with self.assertRaisesRegex(MaintenanceBlocked, "После переключения произошёл сбой"):
+                self.switch()
+        # Two ps before Kafka: the update_live preflight and the first check in _verify_live_alive.
+        self.assertEqual((dropped, ready_calls, ps_at_ready), ([True], [1], [2]))
+        self.assertEqual(self.operation()["phase"], "rolled_back")
+        self.assertEqual(json.loads(self.server._live_state_path.read_bytes()), {
+            **self.state,
+            "slot": "a", "release_id": "release-1", "images": self.images,
+            "draining": {"slot": "b", "release_id": "release-2", "images": self.new_images},
+        })
+        self.assertEqual([c for c in self.proxy_commands if c.startswith("set server")],
+                         self.weights("a"))
+        self.assertFalse((self.root / "live-stage.json").exists())
+
+    def test_rollback_verifies_original_release_and_images_before_switch(self):
+        for mismatch in ("release", "image"):
+            with self.subTest(mismatch=mismatch):
+                self.tearDown()
+                self.setUp()
+                self.write_operation("background_started")
+                self.activate_b()
+                self.proxy_down_backend = "grpc_slots"
+                stage_report = {"release_id": "release-2", "images": self.new_images,
+                                "ready": True, "live": True, "slot": "b"}
+                write_json(self.root / "live-stage.json", stage_report)
+                if mismatch == "release":
+                    self.actual_release = "release-0"
+                else:
+                    self.slot_images["a"] = self.new_images
+                with self.assertRaisesRegex(
+                    MaintenanceBlocked,
+                    "Исходный слот не соответствует ожидаемому релизу; откат не переключил маршруты",
+                ):
+                    self.switch()
+                self.assertEqual(self.operation()["phase"], "rolling_back")
+                self.assertEqual([c for c in self.proxy_commands if c.startswith("set server")], [])
+                self.assertEqual((self.proxy_weights["http_slots", "slot-a"],
+                                  self.proxy_weights["http_slots", "slot-b"]), (0, 100))
+                self.assertEqual(json.loads(self.server._live_state_path.read_bytes()), self.state)
+                self.assertEqual(json.loads((self.root / "live-stage.json").read_bytes()), stage_report)
+                self.assertEqual([a[0] for a in self.actions if a[0] in {"start", "stop"}], [])
+                self.actual_release = "release-1"
+                self.slot_images["a"] = self.images
+                with self.assertRaisesRegex(MaintenanceBlocked, "После переключения произошёл сбой"):
+                    self.switch()
+                self.assertEqual(self.operation()["phase"], "rolled_back")
+                self.assertEqual(json.loads(self.server._live_state_path.read_bytes()), {
+                    **self.state,
+                    "slot": "a", "release_id": "release-1", "images": self.images,
+                    "draining": {"slot": "b", "release_id": "release-2", "images": self.new_images},
+                })
+                self.assertFalse((self.root / "live-stage.json").exists())
+
+    def test_rollback_verifies_routes_after_kafka_before_state_restore(self):
+        self.write_operation("rolling_back")
+        self.write_state({**self.state, "slot": "b", "release_id": "release-2",
+                          "images": self.new_images,
+                          "draining": {"slot": "a", "release_id": "release-1", "images": self.images}})
+        self.activate_b()
+        stage_report = {"release_id": "release-2", "images": self.new_images,
+                        "ready": True, "live": True, "slot": "b"}
+        write_json(self.root / "live-stage.json", stage_report)
+        original_control, original_run = self.server.proxy_control, self.server.run
+        kafka_down = [False]
+
+        def control(command):
+            response = original_control(command)
+            if command == "show stat" and kafka_down[0]:
+                response = "\n".join(
+                    line.replace("grpc_slots,slot-a,0,UP,", "grpc_slots,slot-a,0,DOWN,")
+                    for line in response.splitlines()
+                ) + "\n"
+            return response
+
+        def run_flip(*args, **kwargs):
+            response = original_run(*args, **kwargs)
+            if args[:3] == ("exec", "-T", "kafka"):
+                kafka_down[0] = True
+            return response
+
+        with (
+            patch.object(self.server, "proxy_control", side_effect=control),
+            patch.object(self.server, "run", side_effect=run_flip),
+        ):
+            with self.assertRaisesRegex(MaintenanceBlocked, "Маршруты предыдущего слота не подтверждены"):
+                self.switch("release-2")
+        self.assertEqual(self.operation()["phase"], "rolling_back")
+        self.assertEqual(json.loads(self.server._live_state_path.read_bytes()), {
+            **self.state, "slot": "b", "release_id": "release-2", "images": self.new_images,
+            "draining": {"slot": "a", "release_id": "release-1", "images": self.images},
+        })
+        self.assertEqual(json.loads((self.root / "live-stage.json").read_bytes()), stage_report)
+        self.assertEqual([c for c in self.proxy_commands if c.startswith("set server")],
+                         self.weights("a"))
+        with self.assertRaisesRegex(MaintenanceBlocked, "После переключения произошёл сбой"):
+            self.switch("release-2")
+        self.assertEqual(self.operation()["phase"], "rolled_back")
+        self.assertEqual(json.loads(self.server._live_state_path.read_bytes()), {
+            **self.state,
+            "slot": "a", "release_id": "release-1", "images": self.images,
             "draining": {"slot": "b", "release_id": "release-2", "images": self.new_images},
         })
         self.assertFalse((self.root / "live-stage.json").exists())
