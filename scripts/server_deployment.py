@@ -793,14 +793,6 @@ class ComposeServer:
         write_json(self._live_state_path, state)
 
     def _rollback_live(self, state: dict, operation: dict, error: Exception | None = None) -> None:
-        stage = self.job / LIVE_STAGE
-        if not stage.is_symlink():
-            try:
-                report = json.loads(stage.read_bytes())
-            except (ValueError, OSError):
-                report = None
-            if isinstance(report, dict) and report.get("release_id") == operation["release_id"]:
-                stage.unlink(missing_ok=True)
         # Persist the phase and restored state before any action so an interrupted rollback resumes.
         operation["phase"] = "rolling_back"
         write_json(self._operation_path, operation)
@@ -822,6 +814,19 @@ class ComposeServer:
         to_slot = operation["to_slot"]
         self.run("stop", "--timeout", "30", *self._slot_services(to_slot, SLOT_BACKGROUND))
         self.run("start", *self._slot_services(operation["from_slot"], SLOT_BACKGROUND))
+        stage = self.job / LIVE_STAGE
+        if not stage.is_symlink():
+            try:
+                report = json.loads(stage.read_bytes())
+            except (ValueError, OSError):
+                report = None
+            if isinstance(report, dict) and report.get("release_id") == operation["release_id"]:
+                try:
+                    stage.unlink(missing_ok=True)
+                except OSError:
+                    raise MaintenanceBlocked(
+                        "Не удалось аннулировать live-отчёт; повтор отката безопасен."
+                    ) from None
         operation["phase"] = "rolled_back"
         write_json(self._operation_path, operation)
         raise MaintenanceBlocked(
