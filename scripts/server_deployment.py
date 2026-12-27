@@ -815,15 +815,23 @@ class ComposeServer:
         self.run("stop", "--timeout", "30", *self._slot_services(to_slot, SLOT_BACKGROUND))
         self.run("start", *self._slot_services(operation["from_slot"], SLOT_BACKGROUND))
         stage = self.job / LIVE_STAGE
-        if not stage.is_symlink():
+        if stage.exists() and not stage.is_symlink():
             try:
                 report = json.loads(stage.read_bytes())
             except (ValueError, OSError):
                 report = None
-            if isinstance(report, dict) and report.get("release_id") == operation["release_id"]:
+            # A readable report for another release belongs to a different job.
+            foreign = (
+                isinstance(report, dict)
+                and isinstance(report.get("release_id"), str)
+                and report["release_id"] != operation["release_id"]
+            )
+            if not foreign:
                 try:
                     stage.unlink(missing_ok=True)
                 except OSError:
+                    operation["phase"] = "rolling_back"
+                    write_json(self._operation_path, operation)
                     raise MaintenanceBlocked(
                         "Не удалось аннулировать live-отчёт; повтор отката безопасен."
                     ) from None
