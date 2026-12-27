@@ -1,3 +1,4 @@
+using System.Reflection;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
@@ -6,7 +7,11 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Styling;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
+using GameClub.Client.Application;
+using GameClub.Client.Application.Ports;
 using GameClub.Client.Avalonia;
+using GameClub.Client.Domain;
 using GameClub.Client.Presentation;
 using Xunit;
 
@@ -365,6 +370,110 @@ public sealed class AvaloniaHostSmokeTests(HeadlessUi ui)
         typeof(Window).GetMethod("CloseCore", flags)!.Invoke(window, [WindowCloseReason.OSShutdown, true, true]);
     });
 
+    [Fact]
+    /// <summary>
+    /// Проверяет, что строка каталога тарифов показывает длительность
+    /// в часах, а не исходное число минут.
+    /// </summary>
+    public Task TariffCatalogRowShowsDurationInHours() => ui.Run(async () =>
+    {
+        var viewModel = CreateUnlockedViewModel();
+        var window = new MainWindow(new CountingHost(viewModel));
+        window.Show();
+        try
+        {
+            SetPortalSnapshot(viewModel, PortalSnapshotWithTwoHourTariff());
+            Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+
+            var tariffList = window.FindControl<ItemsControl>("PortalTariffList")!;
+            Assert.True(tariffList.IsEffectivelyVisible);
+            var texts = tariffList.GetVisualDescendants().OfType<TextBlock>()
+                .Where(text => text.IsEffectivelyVisible)
+                .Select(text => text.Text)
+                .ToArray();
+            Assert.Contains("2 ч", texts);
+            Assert.DoesNotContain("120 мин", texts);
+        }
+        finally
+        {
+            await CloseWindowAsync(window, viewModel);
+        }
+    });
+
+    [Fact]
+    /// <summary>
+    /// Проверяет, что подтверждение покупки тарифа показывает ту же длительность
+    /// в часах, что и строка каталога, и отмена закрывает диалог без покупки.
+    /// </summary>
+    public Task TariffPurchaseConfirmationUsesSameHourDurationFormat() => ui.Run(async () =>
+    {
+        var viewModel = CreateUnlockedViewModel();
+        var window = new MainWindow(new CountingHost(viewModel));
+        window.Show();
+        try
+        {
+            SetPortalSnapshot(viewModel, PortalSnapshotWithTwoHourTariff());
+            Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+
+            var tariffList = window.FindControl<ItemsControl>("PortalTariffList")!;
+            var buy = Assert.Single(tariffList.GetVisualDescendants().OfType<Button>(),
+                button => button.IsEffectivelyVisible && Equals(button.Content, "Купить"));
+            Assert.Equal("tariff-120", buy.Tag);
+            buy.RaiseEvent(new(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+
+            var dialog = Assert.Single(window.OwnedWindows);
+            var content = (StackPanel)((Border)dialog.Content!).Child!;
+            var message = ((TextBlock)content.Children[1]).Text;
+            Assert.StartsWith("2 ч · ", message);
+            Assert.DoesNotContain("120 мин", message);
+
+            var actions = (StackPanel)content.Children[2];
+            var cancel = (Button)actions.Children[0];
+            cancel.RaiseEvent(new(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            Assert.Empty(window.OwnedWindows);
+        }
+        finally
+        {
+            await CloseWindowAsync(window, viewModel);
+        }
+    });
+
+    private static MainViewModel CreateUnlockedViewModel()
+    {
+        var backend = DispatchProxy.Create<IBackendClient, UnconfiguredBackendProxy>();
+        var viewModel = new MainViewModel(
+            new ClientSessionCoordinator(backend),
+            new AcceptingCredentials(),
+            deviceId: "device-01");
+        viewModel.UserAccessCode = "4826";
+        Assert.True(viewModel.TryUnlockUser());
+        return viewModel;
+    }
+
+    private static void SetPortalSnapshot(MainViewModel viewModel, ClientPortalSnapshot snapshot) =>
+        typeof(MainViewModel).GetMethod("SetPortalSnapshot",
+            BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(viewModel, [snapshot]);
+
+    private static ClientPortalSnapshot PortalSnapshotWithTwoHourTariff() =>
+        new("client-1", "Игрок", "79990000000", 10000, 12, 0, [], [], [], [], [],
+            [new ClientPortalTariff("tariff-120", "Два часа", null, 120, 5000, false,
+                null, null, null, null, null, "all")],
+            []);
+
+    private static async Task CloseWindowAsync(Window window, MainViewModel viewModel)
+    {
+        viewModel.LockClient();
+        viewModel.ApplyDeploymentBlock(true);
+        viewModel.AuthorizeUpdateShutdown();
+        Dispatcher.UIThread.RunJobs();
+        window.Close();
+        await viewModel.DisposeAsync();
+    }
+
     private sealed class CountingHost(MainViewModel viewModel) : GameClub.Client.Avalonia.Hosting.IClientHost
     {
         public int Starts { get; private set; }
@@ -374,6 +483,31 @@ public sealed class AvaloniaHostSmokeTests(HeadlessUi ui)
         public GameClub.Client.Avalonia.Hosting.IClientWindowAdapter? WindowAdapter => null;
         public Task StartAsync() { Starts++; return Task.CompletedTask; }
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private class UnconfiguredBackendProxy : DispatchProxy
+    {
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            if (targetMethod?.Name == nameof(IClientPortalGateway.Logout))
+            {
+                return null;
+            }
+            if (targetMethod?.ReturnType == typeof(ValueTask))
+            {
+                return ValueTask.CompletedTask;
+            }
+            throw new NotSupportedException($"Unexpected backend call: {targetMethod?.Name}");
+        }
+    }
+
+    private sealed class AcceptingCredentials : IAccessCredentialVerifier
+    {
+        public bool IsUserAccessConfigured => true;
+        public bool IsManagerAccessConfigured => true;
+        public bool VerifyUserAccess(string accessCode) => accessCode == "4826";
+        public bool VerifyManagerPassword(string password) => false;
+        public void UpdateManagerPasswordVerifier(string verifier) { }
     }
 
     [Theory]

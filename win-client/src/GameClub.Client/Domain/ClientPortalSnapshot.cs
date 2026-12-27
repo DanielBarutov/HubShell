@@ -118,7 +118,7 @@ public sealed record ClientPortalTariff(
     string? WindowTimezone,
     string Audience)
 {
-    public string DurationSummary => $"{DurationMinutes} мин";
+    public string DurationSummary => DurationDisplay.FromMinutes(DurationMinutes);
     public string PriceSummary => $"{(PriceCents / 100m):N0} ₽";
 }
 
