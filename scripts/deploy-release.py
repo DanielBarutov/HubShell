@@ -248,9 +248,13 @@ def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
         raise MaintenanceBlocked("Live-деплой выключен.")
     version = release_id(args.release_id)
     state_path = root / "live-state.json"
+    resume_prepared = False
     if prepare:
         if state_path.exists():
-            raise MaintenanceBlocked("Live-слот уже подготовлен.")
+            state = json.loads(state_path.read_bytes())
+            if state.get("slot") not in {"a", "b"} or state.get("release_id") != version:
+                raise MaintenanceBlocked("Live-слот уже подготовлен.")
+            resume_prepared = True
         bundle = download_release(version, mirror_directory(), args.public_key)
     else:
         if not state_path.exists():
@@ -268,11 +272,22 @@ def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
         raise ValueError("Signed release does not match the requested commit.")
     gui_component(bundle["client"])
     repository = Path(__file__).resolve().parents[1]
-    checkout_release(repository, bundle["server"]["commit"])
     images = bundle["server"]["images"]
     job = root / version
     if job.is_symlink():
         raise ValueError("CD job cannot be a symlink")
+    report = job / "server-stage.json"
+    if resume_prepared:
+        saved = json.loads(report.read_bytes()) if report.exists() else {}
+        if (
+            saved.get("release_id") != version
+            or saved.get("ready") is not True
+            or saved.get("live") is not True
+            or saved.get("slot") != state["slot"]
+            or saved.get("images") != images
+        ):
+            raise MaintenanceBlocked("Live-слот уже подготовлен.")
+    checkout_release(repository, bundle["server"]["commit"])
     job.mkdir(exist_ok=True, mode=0o700)
     api = JsonApi(args.backend, args.token_file, refresh=True)
 
@@ -281,10 +296,12 @@ def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
             raise ValueError("Backend не готов после live-этапа.")
 
     server = ComposeServer(repository, args.env_file, job, images, live=True, state_root=root)
-    report = job / "server-stage.json"
     try:
         if prepare:
-            server.prepare_live(version, smoke)
+            if resume_prepared:
+                smoke()
+            else:
+                server.prepare_live(version, smoke)
         elif report.exists():
             saved = json.loads(report.read_bytes())
             if (
