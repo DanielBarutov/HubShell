@@ -10,7 +10,7 @@ DOWN_LINE = re.compile(r"^down_revision(?:\s*:\s*[^=\n]+)?\s*=\s*(.*(?:\n[ \t].*
 QUOTED = re.compile(r"""["']([^"']*)["']""")
 TOPIC_OPTION = re.compile(r"--topic\s+(v2\.[a-z0-9-]+)")
 PROTOCOL = re.compile(r'"backend_protocol"\s*:\s*(\d+)')
-KEYS = {"backendProtocol", "databaseRevision", "v2Topics"}
+KEYS = {"backendProtocol", "databaseRevision", "v2Topics", "ciVerified"}
 
 
 def _head_revision(repository: Path) -> str:
@@ -60,6 +60,7 @@ def compute_compatibility(repository: Path) -> dict:
         "backendProtocol": _backend_protocol(repository),
         "databaseRevision": _head_revision(repository),
         "v2Topics": _v2_topics(repository),
+        "ciVerified": True,
     }
     validate_compatibility(value)
     return value
@@ -75,6 +76,7 @@ def validate_compatibility(value: object) -> None:
         and isinstance(topics, list) and 1 <= len(topics) <= 64
         and all(isinstance(topic, str) and re.fullmatch(TOPIC, topic) is not None for topic in topics)
         and topics == sorted(set(topics))
+        and value["ciVerified"] is True
     )
     if not valid:
         raise ValueError("Invalid compatibility metadata")
@@ -101,6 +103,14 @@ def validate_live_pair(previous: dict, next: dict) -> None:
         raise ValueError("Live deployment requires unchanged database revision")
     if servers[0]["v2Topics"] != servers[1]["v2Topics"]:
         raise ValueError("Live deployment requires unchanged V2 topics")
+    steam_key = "HUBSHELL_STEAM_GUEST_IMAGE"
+    images = (previous["server"].get("images"), next["server"].get("images"))
+    if (
+        not all(isinstance(items, dict) and steam_key in items for items in images)
+        or images[0][steam_key] != images[1][steam_key]
+    ):
+        # Steam Guest runs DDL and a background worker on start, so a digest change needs separate approval.
+        raise ValueError("Live deployment requires unchanged steam guest image")
     old, new = _range(clients[0]), _range(clients[1])
     if not (old[0] <= servers[1]["backendProtocol"] <= old[1] and new[0] <= servers[0]["backendProtocol"] <= new[1]):
         raise ValueError("Live deployment requires compatible backend protocol")

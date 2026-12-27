@@ -12,6 +12,7 @@ COMPAT = {
     "backendProtocol": 1,
     "databaseRevision": "20260102_0002",
     "v2Topics": ["v2.client-events", "v2.server-events"],
+    "ciVerified": True,
 }
 TOPICS = "--topic v2.server-events --topic v2.client-events\n"
 
@@ -43,7 +44,11 @@ class ServerCompatibilityTests(unittest.TestCase):
     def bundle(self, protocol, bounds=(1, 2)):
         return {
             "client": {"minBackendProtocol": bounds[0], "maxBackendProtocol": bounds[1]},
-            "server": {"schemaVersion": 2, "compatibility": {**COMPAT, "backendProtocol": protocol}},
+            "server": {
+                "schemaVersion": 2,
+                "images": {"HUBSHELL_STEAM_GUEST_IMAGE": "steam-guest@sha256:" + "a" * 64},
+                "compatibility": {**COMPAT, "backendProtocol": protocol},
+            },
         }
 
     def assert_fixed_error(self, function, message, *forbidden):
@@ -92,6 +97,9 @@ class ServerCompatibilityTests(unittest.TestCase):
         validate_compatibility(COMPAT)
         cases = (
             {**COMPAT, "extra": 1},
+            {key: value for key, value in COMPAT.items() if key != "ciVerified"},
+            {**COMPAT, "ciVerified": False},
+            {**COMPAT, "ciVerified": 1},
             {key: value for key, value in COMPAT.items() if key != "v2Topics"},
             {**COMPAT, "backendProtocol": True},
             {**COMPAT, "backendProtocol": 0},
@@ -166,6 +174,16 @@ class ServerCompatibilityTests(unittest.TestCase):
                 snapshot = copy.deepcopy((previous, next))
                 self.assert_fixed_error(lambda: validate_live_pair(previous, next), message, *forbidden)
                 self.assertEqual((previous, next), snapshot)
+
+    def test_validate_live_pair_rejects_steam_guest_image_change(self):
+        previous, next = self.bundle(1), self.bundle(2)
+        digest = "steam-guest@sha256:" + "b" * 64
+        next["server"]["images"]["HUBSHELL_STEAM_GUEST_IMAGE"] = digest
+        self.assert_fixed_error(
+            lambda: validate_live_pair(previous, next),
+            "Live deployment requires unchanged steam guest image",
+            digest,
+        )
 
 
 if __name__ == "__main__":

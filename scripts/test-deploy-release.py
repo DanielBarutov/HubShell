@@ -340,13 +340,18 @@ def live_bundle(release: str, commit: str, digest: str) -> dict:
             "releaseId": release,
             "commit": commit,
             "images": {
-                f"HUBSHELL_{component}_IMAGE": f"{IMAGE_ROOT}/{name}@sha256:{digest * 64}"
+                f"HUBSHELL_{component}_IMAGE": (
+                    f"{IMAGE_ROOT}/{name}@sha256:{'a' * 64}"
+                    if component == "STEAM_GUEST"
+                    else f"{IMAGE_ROOT}/{name}@sha256:{digest * 64}"
+                )
                 for component, name in COMPONENTS.items()
             },
             "compatibility": {
                 "backendProtocol": 1,
                 "databaseRevision": "rev1",
                 "v2Topics": ["v2.client-events"],
+                "ciVerified": True,
             },
         },
     }
