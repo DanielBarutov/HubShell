@@ -183,6 +183,7 @@ class LiveFixture(unittest.TestCase):
             state_root=self.root / "live-state",
         )
         self.actions = []
+        self.backup_kwargs = []
         self.compat = {
             "backendProtocol": 3,
             "databaseRevision": "20261227_120000_head",
@@ -236,8 +237,9 @@ class LiveFixture(unittest.TestCase):
     def smoke(self):
         self.actions.append(("smoke",))
 
-    def backup(self, *args):
+    def backup(self, *args, **kwargs):
         self.actions.append(("backup", *args))
+        self.backup_kwargs.append(kwargs)
 
     def inspect_image(self, container_id):
         service, slot = container_id.removeprefix("cid-").rsplit("-", 1)
@@ -306,6 +308,7 @@ class LiveDeploymentTests(LiveFixture):
             ("start", "backend-grpc", "backend-http", "frontend", "steam-guest-server"),
         )
         self.assertFalse((self.root / "migration-started.json").exists())
+        self.assertFalse((self.root / "live-migration-started.json").exists())
         self.assertNotIn("up", [action[0] for action in self.actions])
 
     def test_successful_preparation_orders_checks_and_writes_live_state(self):
@@ -374,7 +377,12 @@ class LiveDeploymentTests(LiveFixture):
         stage = json.loads((self.root / "server-stage.json").read_bytes())
         self.assertTrue(stage["live"] and stage["ready"])
         self.assertEqual(stage["slot"], "a")
-        self.assertTrue((self.root / "migration-started.json").exists())
+        self.assertEqual(
+            json.loads((self.root / "live-migration-started.json").read_bytes()),
+            {"images": self.images, "live": True},
+        )
+        self.assertFalse((self.root / "migration-started.json").exists())
+        self.assertEqual(self.backup_kwargs, [{"directory": self.root / "live-backups"}] * 2)
 
     def test_live_config_requires_steam_guest_init_and_worker_images(self):
         for name in ("steam-guest-init", "steam-guest-worker-a"):
@@ -417,6 +425,8 @@ class LiveDeploymentTests(LiveFixture):
              "вне выбранного Compose", ["config", "ps"]),
             ("migration", lambda: (self.root / "migration-started.json").write_text("{}"),
              "Незавершённая миграция", ["config"]),
+            ("live migration", lambda: (self.root / "live-migration-started.json").write_text("{}"),
+             "Незавершённая миграция", ["config"]),
         ]
         for label, change, message, commands in cases:
             with self.subTest(label=label):
@@ -427,6 +437,70 @@ class LiveDeploymentTests(LiveFixture):
                     self.prepare(counts=[b"0\n"])
                 self.assertEqual([action[0] for action in self.actions], commands)
                 self.assertFalse((self.root / "server-stage.json").exists())
+
+    def test_prepare_live_uses_isolated_backups_and_marker(self):
+        old = self.root / "backups"
+        old.mkdir()
+        for database in ("gameclub", "steam_guest"):
+            dump = old / f"{database}.dump"
+            dump.write_bytes(b"old dump")
+            write_json(old / f"{database}.json", {
+                "database": database, "sha256": hashlib.sha256(b"old dump").hexdigest(),
+                "bytes": len(b"old dump"), "restore_verified": True,
+            })
+        write_json(self.root / "server-stage.json", {"ready": True})
+        original_run = self.server.run
+
+        def run_with_dump(*args, **kwargs):
+            if "pg_dump" in args:
+                kwargs["stdout"].write(b"fresh dump")
+                return subprocess.CompletedProcess(args, 0, stdout=b"")
+            return original_run(*args, **kwargs)
+
+        self.server.run = run_with_dump
+        self.server.backup = lambda *args, **kwargs: ComposeServer.backup(self.server, *args, **kwargs)
+        self.prepare(counts=[b"0\n", b"0\n"])
+        live = self.root / "live-backups"
+        for database in ("gameclub", "steam_guest"):
+            self.assertEqual((live / f"{database}.dump").read_bytes(), b"fresh dump")
+            marker = json.loads((live / f"{database}.json").read_bytes())
+            self.assertTrue(marker["restore_verified"])
+            self.assertEqual(marker["sha256"], hashlib.sha256(b"fresh dump").hexdigest())
+            self.assertEqual((old / f"{database}.dump").read_bytes(), b"old dump")
+        self.assertEqual(
+            json.loads((self.root / "live-migration-started.json").read_bytes()),
+            {"images": self.images, "live": True},
+        )
+        self.assertFalse((self.root / "migration-started.json").exists())
+
+    def test_live_migration_marker_requires_live_stage_report(self):
+        for label, report in (
+            ("normal stage", {"ready": True, "live": False, "slot": "a"}),
+            ("not ready", {"ready": False, "live": True, "slot": "a"}),
+            ("bad slot", {"ready": True, "live": True, "slot": "c"}),
+            ("malformed", "not json"),
+        ):
+            with self.subTest(label=label):
+                self.tearDown()
+                self.setUp()
+                marker = self.root / "live-migration-started.json"
+                stage = self.root / "server-stage.json"
+                marker.write_text("{}")
+                stage.write_text(json.dumps(report) if isinstance(report, dict) else report)
+                with self.assertRaisesRegex(MaintenanceBlocked, "Незавершённая миграция"):
+                    self.prepare(counts=[b"0\n"])
+                self.assertEqual([action[0] for action in self.actions], ["config"])
+        self.tearDown()
+        self.setUp()
+        marker = self.root / "live-migration-started.json"
+        stage = self.root / "server-stage.json"
+        marker.write_text("{}")
+        write_json(stage, {
+            "release_id": "release-1", "images": self.images,
+            "ready": True, "live": True, "slot": "a",
+        })
+        self.prepare(counts=[b"0\n", b"0\n"])
+        self.assertTrue((self.root / "live-state" / "live-state.json").exists())
 
     def test_prepare_live_cleans_new_slot_and_proxy_when_readiness_or_smoke_fails(self):
         """
@@ -743,6 +817,10 @@ class LiveSwitchTests(LiveFixture):
         self.assertEqual((stage["slot"], self.operation()["phase"]), ("b", "completed"))
 
     def test_preflight_refusals_do_not_mutate(self):
+        def normal_stage_with_live_marker():
+            (self.root / "live-migration-started.json").write_text("{}")
+            write_json(self.root / "server-stage.json", {"ready": True, "live": False, "slot": "a"})
+
         cases = [
             ("env", lambda: (self.root / "secrets.env").write_bytes(b"SECRET=other\n"), "Файл секретов изменился", 0),
             ("infra", lambda: self.config["services"]["postgres"].update(image="postgres:17"), "Инфраструктура Compose изменилась", 0),
@@ -751,6 +829,7 @@ class LiveSwitchTests(LiveFixture):
             ("db_revision", lambda: setattr(self.server, "_db_revision", lambda: "20260101_head"), "Ревизия БД изменилась", 0),
             ("release_id", lambda: setattr(self, "actual_release", "release-0"), "Фактическая версия работающего слота", 0),
             ("migration", lambda: (self.root / "migration-started.json").write_text("{}"), "Незавершённая миграция", 0),
+            ("live migration", normal_stage_with_live_marker, "Незавершённая миграция", 0),
             ("disk", lambda: None, "Недостаточно свободного места", MIN_LIVE_FREE_BYTES - 1),
         ]
         for label, change, message, free in cases:
@@ -1068,11 +1147,97 @@ class LiveSwitchTests(LiveFixture):
     def test_resume_after_background_up_crash_completes(self):
         self.write_operation("old_background_stopped", from_images=self.images)
         self.running = sorted([*self.running, *self.server._slot_services("b", SLOT_BACKGROUND)])
+        for backend in self.BACKENDS:
+            self.proxy_weights[backend, "slot-b"] = 100
+            self.proxy_weights[backend, "slot-a"] = 0
         state = self.switch()
         self.assertEqual((state["slot"], self.operation()["phase"]), ("b", "completed"))
         self.assertNotIn("pull", [a[0] for a in self.actions])
         self.assertEqual(state["draining"],
                          {"slot": "a", "release_id": "release-1", "images": self.images})
+
+    def test_background_started_reentry_with_down_target_rolls_back(self):
+        self.write_operation("background_started", from_images=self.images)
+        self.running = sorted([*self.running, *self.server._slot_services("b", SLOT_BACKGROUND)])
+        for backend in self.BACKENDS:
+            self.proxy_weights[backend, "slot-b"] = 100
+            self.proxy_weights[backend, "slot-a"] = 0
+        self.proxy_down_backend = "grpc_slots"
+        with self.assertRaisesRegex(MaintenanceBlocked, "После переключения произошёл сбой"):
+            self.switch()
+        sets = [c for c in self.proxy_commands if c.startswith("set server")]
+        self.assertEqual(sets, self.weights("a"))
+        self.assertEqual([a for a in self.actions if a[0] == "start"],
+                         [("start", *self.server._slot_services("a", SLOT_BACKGROUND))])
+        self.assertFalse(any("backend-http-b" in a for a in self.actions if a[0] == "stop"))
+        state = json.loads(self.server._live_state_path.read_bytes())
+        self.assertEqual((state["slot"], state["release_id"]), ("a", "release-1"))
+        self.assertEqual(state["draining"],
+                         {"slot": "b", "release_id": "release-2", "images": self.new_images})
+        self.assertEqual(self.operation()["phase"], "rolled_back")
+
+    def test_up_wait_failure_stops_target_web_without_switching_routes(self):
+        original_run = self.server.run
+
+        def fail_up(*args, **kwargs):
+            if args[0] == "up" and "--wait" in args:
+                raise subprocess.CalledProcessError(1, args)
+            return original_run(*args, **kwargs)
+
+        with patch.object(self.server, "run", side_effect=fail_up):
+            with self.assertRaisesRegex(MaintenanceBlocked, "Новый слот не прошёл проверку готовности"):
+                self.switch()
+        self.assertEqual(self.actions[-1],
+                         ("stop", "--timeout", "30", *self.server._slot_services("b", SLOT_WEB)))
+        self.assertEqual(self.proxy_commands, [])
+        self.assertEqual(self.operation()["phase"], "failed_ready")
+        self.assertEqual(json.loads(self.server._live_state_path.read_bytes()), self.state)
+        self.assertFalse((self.root / "server-stage.json").exists())
+        self.assertNotIn("smoke", [a[0] for a in self.actions])
+
+    def test_live_migration_marker_allows_switch_with_live_stage_report(self):
+        (self.root / "live-migration-started.json").write_text("{}")
+        write_json(self.root / "server-stage.json", {
+            "release_id": "release-1", "images": self.images,
+            "ready": True, "live": True, "slot": "a",
+        })
+        state = self.switch()
+        self.assertEqual((state["slot"], self.operation()["phase"]), ("b", "completed"))
+
+    def test_finalize_prepared_live_writes_stage_without_mutations(self):
+        self.server.images, self.server.environment = self.images, dict(os.environ, **self.images)
+        with patch.dict(os.environ, {LIVE_FLAG: "1"}):
+            state = self.server.finalize_prepared_live("release-1", self.smoke)
+        self.assertEqual(state, self.state)
+        self.assertEqual(self.mutations(), [])
+        self.assertEqual(self.proxy_commands, ["show stat"])
+        self.assertIn(("smoke",), self.actions)
+        self.assertEqual(json.loads((self.root / "server-stage.json").read_bytes()), {
+            "release_id": "release-1", "images": self.images,
+            "backup_restore_verified": True, "ready": True, "live": True, "slot": "a",
+        })
+        self.assertFalse((self.root / "migration-started.json").exists())
+        self.assertFalse((self.root / "live-migration-started.json").exists())
+        self.assertFalse(self.server._operation_path.exists())
+
+    def test_finalize_prepared_live_rejects_unready_slot_or_bad_smoke(self):
+        for failure in ("readiness", "smoke"):
+            with self.subTest(failure=failure):
+                self.tearDown()
+                self.setUp()
+                self.server.images, self.server.environment = self.images, dict(os.environ, **self.images)
+                with patch.dict(os.environ, {LIVE_FLAG: "1"}):
+                    if failure == "readiness":
+                        self.actual_release = "release-0"
+                        with self.assertRaisesRegex(
+                            MaintenanceBlocked, "Новый слот не прошёл проверку готовности"
+                        ):
+                            self.server.finalize_prepared_live("release-1", self.smoke)
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "smoke failed"):
+                            self.server.finalize_prepared_live("release-1", self.fail_smoke)
+                self.assertEqual(self.mutations(), [])
+                self.assertFalse((self.root / "server-stage.json").exists())
 
     def test_resume_after_state_commit_does_not_overwrite_draining(self):
         draining = {"slot": "a", "release_id": "release-1", "images": self.images}
