@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from client_release import COMPONENTS, IMAGE_ROOT
+from client_update_cd import write_json
 from server_deployment import (
     LIVE_FLAG,
     MIN_LIVE_FREE_BYTES,
@@ -164,7 +165,7 @@ class ServerDeploymentTests(unittest.TestCase):
         self.assertEqual(self.actions, [])
 
 
-class LiveDeploymentTests(unittest.TestCase):
+class LiveFixture(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.root = Path(self.temporary.name)
@@ -252,6 +253,7 @@ class LiveDeploymentTests(unittest.TestCase):
         ):
             return self.server.prepare_live("release-1", self.smoke)
 
+class LiveDeploymentTests(LiveFixture):
     def test_live_flag_guard_rejects_without_compose_commands(self):
         self.assertIn("compose.live.yml", self.server.command[-1])
         with patch.dict(os.environ, {LIVE_FLAG: ""}):
@@ -381,6 +383,267 @@ class LiveDeploymentTests(unittest.TestCase):
             self.server.proxy_control = lambda command: "# pxname,svname\nhttp_slots,slot-a\n"
             with self.assertRaisesRegex(MaintenanceBlocked, "проверить соединения"):
                 self.server.proxy_active_sessions("a")
+
+
+class LiveSwitchTests(LiveFixture):
+    S1 = "11111111-1111-4111-8111-111111111111"
+    S2 = "22222222-2222-4222-8222-222222222222"
+    S3 = "33333333-3333-4333-8333-333333333333"
+    BACKENDS = ("http_slots", "frontend_slots", "grpc_slots", "steam_slots")
+
+    def setUp(self):
+        super().setUp()
+        self.new_images = {k: v.replace("a" * 64, "b" * 64) for k, v in self.images.items()}
+        mapping = dict(zip(self.images.values(), self.new_images.values()))
+        for item in self.config["services"].values():
+            item["image"] = mapping.get(item["image"], item["image"])
+        self.server.images, self.server.environment = self.new_images, dict(os.environ, **self.new_images)
+        self.state = {
+            "schemaVersion": 1, "slot": "a", "release_id": "release-1", "images": self.images,
+            "env_sha256": self.server._env_sha256(), "infra_images": self.server._infra_images(self.config),
+            "topics": list(self.compat["v2Topics"]), "db_revision": self.compat["databaseRevision"],
+            "draining": None,
+        }
+        self.active_ids, self.statuses, self.actual_release = [], {}, "release-1"
+        self.proxy_commands, self.proxy_stats = [], 0
+        self.running = sorted(["edge-proxy", "postgres", "redis", *self.server._slot_services("a")])
+        self.server.proxy_control, self.server.run = self.proxy_control, self.switch_run
+        self.write_state(self.state)
+
+    def write_state(self, state):
+        self.server.state_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        write_json(self.server._live_state_path, state)
+
+    def write_operation(self, phase, release="release-2", **extra):
+        write_json(self.server._operation_path, {
+            "release_id": release, "from_slot": "a", "from_release_id": "release-1",
+            "to_slot": "b", "phase": phase, "sessions": None, **extra,
+        })
+
+    def operation(self):
+        return json.loads(self.server._operation_path.read_bytes())
+
+    def proxy_control(self, command):
+        self.proxy_commands.append(command)
+        if command == "show stat":
+            return f"# pxname,svname,scur,status\nhttp_slots,slot-a,0,UP\nhttp_slots,slot-b,{self.proxy_stats},UP\n"
+        return "ok"
+
+    def switch_run(self, *args, **kwargs):
+        response = self.compose_run(*args, **kwargs)
+        if args[0] == "ps" and "--status" in args:
+            response.stdout = " ".join(self.running).encode()
+        elif args[:3] == ("exec", "-T", "postgres"):
+            query = args[-1]
+            if query.startswith("SELECT id FROM gaming_sessions"):
+                response.stdout = "".join(f"{item}\n" for item in self.active_ids).encode()
+            elif query.startswith("SELECT id || ':' || status"):
+                response.stdout = "".join(f"{item}:{self.statuses[item]}\n" for item in self.active_ids if item in self.statuses).encode()
+            elif query.startswith("SELECT version_num"):
+                response.stdout = self.compat["databaseRevision"].encode() + b"\n"
+        elif args[:4] == ("exec", "-T", "backend-http-a", "printenv"):
+            response.stdout = self.actual_release.encode() + b"\n"
+        elif args[:4] == ("exec", "-T", "backend-http-b", "printenv"):
+            response.stdout = b"release-2\n"
+        elif args[0] in {"up", "stop"}:
+            names = set(args) & self.config["services"].keys()
+            self.running = sorted((set(self.running) - names) if args[0] == "stop" else (set(self.running) | names))
+        return response
+
+    def smoke(self):
+        self.actions.append(("smoke",))
+
+    def fail_smoke(self):
+        self.actions.append(("smoke",))
+        raise RuntimeError("smoke failed")
+
+    def switch(self, release_id="release-2", smoke=None, free=MIN_LIVE_FREE_BYTES + 1):
+        with (
+            patch.dict(os.environ, {LIVE_FLAG: "1"}),
+            patch("server_deployment.compute_compatibility", return_value=self.compat),
+            patch("server_deployment.shutil.disk_usage", return_value=SimpleNamespace(free=free)),
+        ):
+            return self.server.update_live(release_id, smoke or self.smoke)
+
+    def mutations(self):
+        return [a for a in self.actions if a[0] in {"pull", "stop", "up", "backup", "down", "run"}] + [
+            c for c in self.proxy_commands if c.startswith("set server")
+        ]
+
+    def weights(self, slot):
+        other = "b" if slot == "a" else "a"
+        return [c for b in self.BACKENDS for c in (
+            f"set server {b}/slot-{slot} weight 100", f"set server {b}/slot-{other} weight 0")]
+
+    def test_happy_path_orders_web_switch_background_and_commit(self):
+        self.active_ids = [self.S1, self.S2]
+        state = self.switch()
+        actions, names = self.actions, [a[0] for a in self.actions]
+        self.assertEqual([a for a in actions if a[0] == "pull"], [("pull", *self.server._slot_services("b"))])
+        self.assertEqual([a[1:] for a in actions if a[0] == "backup"], [
+            ("postgres", "gameclub", "gameclub"), ("steam-guest-postgres", "steam_guest", "steam_guest")])
+        ups = [a for a in actions if a[0] == "up"]
+        self.assertEqual(ups[0], ("up", "-d", "--no-deps", "--pull", "never", "--wait", "--wait-timeout", "180",
+                                  *self.server._slot_services("b", SLOT_WEB)))
+        self.assertEqual(ups[1], ("up", "-d", "--no-deps", "--pull", "never",
+                                  *self.server._slot_services("b", SLOT_BACKGROUND)))
+        self.assertIn("scheduler-b", ups[1])
+        self.assertEqual(self.proxy_commands[:8], self.weights("b"))
+        self.assertIn(("exec", "-T", "edge-proxy", "sh", "-c", "printf '%s' 'b' > /etc/haproxy/live/active"), actions)
+        stops = [a for a in actions if a[0] == "stop"]
+        self.assertEqual(stops[0], ("stop", "--timeout", "120", *self.server._slot_services("a", SLOT_BACKGROUND)))
+        self.assertFalse(any("backend-http-a" in a for a in stops))
+        self.assertEqual(names[-1], "smoke")
+        self.assertNotIn("down", names)
+        self.assertNotIn("pg_restore", [str(arg) for a in actions for arg in a])
+        self.assertEqual(state, {**self.state, "slot": "b", "release_id": "release-2", "images": self.new_images,
+                                 "draining": {"slot": "a", "release_id": "release-1", "images": self.images}})
+        self.assertEqual(json.loads(self.server._live_state_path.read_bytes()), state)
+        stage = json.loads((self.root / "server-stage.json").read_bytes())
+        self.assertTrue(stage["live"] and stage["ready"] and stage["backup_restore_verified"])
+        self.assertEqual((stage["slot"], self.operation()["phase"]), ("b", "completed"))
+
+    def test_preflight_refusals_do_not_mutate(self):
+        cases = [
+            ("env", lambda: (self.root / "secrets.env").write_bytes(b"SECRET=other\n"), "Файл секретов изменился", 0),
+            ("infra", lambda: self.config["services"]["postgres"].update(image="postgres:17"), "Инфраструктура Compose изменилась", 0),
+            ("topics", lambda: self.compat.update(v2Topics=["v2.other"]), "V2-топики изменились", 0),
+            ("target_revision", lambda: self.compat.update(databaseRevision="20260101_head"), "Требуется миграция БД", 0),
+            ("db_revision", lambda: setattr(self.server, "_db_revision", lambda: "20260101_head"), "Ревизия БД изменилась", 0),
+            ("release_id", lambda: setattr(self, "actual_release", "release-0"), "Фактическая версия работающего слота", 0),
+            ("migration", lambda: (self.root / "migration-started.json").write_text("{}"), "Незавершённая миграция", 0),
+            ("disk", lambda: None, "Недостаточно свободного места", MIN_LIVE_FREE_BYTES - 1),
+        ]
+        for label, change, message, free in cases:
+            with self.subTest(label=label):
+                self.tearDown()
+                self.setUp()
+                change()
+                with self.assertRaisesRegex(MaintenanceBlocked, message):
+                    self.switch(free=free or MIN_LIVE_FREE_BYTES + 1)
+                self.assertEqual(self.mutations(), [])
+
+    def test_draining_slot_blocks_until_connections_close_then_releases(self):
+        self.state["draining"] = {"slot": "b", "release_id": "release-0", "images": self.images}
+        self.write_state(self.state)
+        self.proxy_stats = 3
+        with self.assertRaisesRegex(MaintenanceBlocked, "Старый слот ещё обслуживает"):
+            self.switch()
+        self.assertEqual(self.mutations(), [])
+        self.proxy_stats = 0
+        self.actions.clear()
+        state = self.switch()
+        names = [a[0] for a in self.actions]
+        self.assertEqual(next(a for a in self.actions if a[0] == "stop"),
+                         ("stop", "--timeout", "120", *self.server._slot_services("b")))
+        self.assertLess(names.index("stop"), names.index("pull"))
+        self.assertIn("show stat", self.proxy_commands)
+        self.assertEqual((state["slot"], state["draining"]["slot"]), ("b", "a"))
+
+    def test_readiness_failure_stops_target_web_and_retry_completes(self):
+        failure = MaintenanceBlocked("Новый слот не прошёл проверку готовности.")
+        with patch.object(self.server, "_slot_ready", side_effect=failure):
+            with self.assertRaisesRegex(MaintenanceBlocked, "Новый слот не прошёл"):
+                self.switch()
+        self.assertEqual(self.actions[-1],
+                         ("stop", "--timeout", "30", *self.server._slot_services("b", SLOT_WEB)))
+        self.assertEqual(self.proxy_commands, [])
+        self.assertEqual(json.loads(self.server._live_state_path.read_bytes())["slot"], "a")
+        self.assertEqual(self.operation()["phase"], "failed_ready")
+        self.assertFalse(any("backend-http-a" in a for a in self.actions if a[0] == "stop"))
+        self.actions.clear()
+        self.assertEqual((self.switch()["slot"], self.operation()["phase"]), ("b", "completed"))
+
+    def test_post_switch_failures_rollback_routes_and_background(self):
+        for failure in ("smoke", "session"):
+            with self.subTest(failure=failure):
+                self.tearDown()
+                self.setUp()
+                self.active_ids, self.statuses = [self.S1], {self.S1: "running"}
+                smoke = self.fail_smoke if failure == "smoke" else self.smoke
+                sessions = ([{self.S1}, {self.S2}] if failure == "session" else None)
+                with patch.object(self.server, "_active_session_ids",
+                                  wraps=self.server._active_session_ids, side_effect=sessions):
+                    with self.assertRaisesRegex(MaintenanceBlocked, "После переключения произошёл сбой"):
+                        self.switch(smoke=smoke)
+                self.assertEqual(self.proxy_commands[:8], self.weights("b"))
+                self.assertEqual(self.proxy_commands[8:16], self.weights("a"))
+                stops = [a for a in self.actions if a[0] == "stop"]
+                ups = [a for a in self.actions if a[0] == "up"]
+                self.assertEqual(stops[-1],
+                                 ("stop", "--timeout", "30", *self.server._slot_services("b", SLOT_BACKGROUND)))
+                self.assertEqual(ups[-1], ("up", "-d", "--no-deps", "--pull", "never",
+                                           *self.server._slot_services("a", SLOT_BACKGROUND)))
+                self.assertFalse(any("backend-http-b" in a for a in stops))
+                state = json.loads(self.server._live_state_path.read_bytes())
+                self.assertEqual((state["slot"], state["release_id"]), ("a", "release-1"))
+                self.assertEqual(state["draining"],
+                                 {"slot": "b", "release_id": "release-2", "images": self.new_images})
+                self.assertEqual(self.operation()["phase"], "rolled_back")
+                self.assertEqual(len([a for a in self.actions if a[0] == "backup"]), 2)
+                self.assertNotIn("pg_restore", [str(arg) for a in self.actions for arg in a])
+
+    def test_completed_session_allows_switch_other_status_rolls_back(self):
+        for status in ("completed", "running", None):
+            with self.subTest(status=status):
+                self.tearDown()
+                self.setUp()
+                statuses = {} if status is None else {self.S1: status}
+                with (
+                    patch.object(self.server, "_active_session_ids", side_effect=[{self.S1, self.S2}, {self.S2, self.S3}]),
+                    patch.object(self.server, "_session_statuses", return_value=statuses),
+                ):
+                    if status == "completed":
+                        self.assertEqual((self.switch()["slot"], self.operation()["phase"]), ("b", "completed"))
+                    else:
+                        with self.assertRaisesRegex(MaintenanceBlocked, "После переключения"):
+                            self.switch()
+                        self.assertEqual(json.loads(self.server._live_state_path.read_bytes())["slot"], "a")
+                        self.assertIn("set server http_slots/slot-a weight 100", self.proxy_commands)
+
+    def test_keyboard_interrupt_resumes_without_repeating_mutations(self):
+        def interrupt():
+            self.actions.append(("smoke",))
+            raise KeyboardInterrupt
+
+        with self.assertRaises(KeyboardInterrupt):
+            self.switch(smoke=interrupt)
+        self.assertEqual(self.operation()["phase"], "background_started")
+        self.assertEqual(json.loads(self.server._live_state_path.read_bytes())["slot"], "a")
+        self.actions.clear()
+        self.proxy_commands.clear()
+        self.assertEqual(self.switch()["slot"], "b")
+        self.assertEqual(self.operation()["phase"], "completed")
+        self.assertEqual(self.mutations(), [])
+
+    def test_operation_guards_and_commit_idempotency(self):
+        with self.assertRaisesRegex(MaintenanceBlocked, "Этот выпуск уже активен"):
+            self.switch("release-1")
+        self.write_operation("switched", "release-3")
+        with self.assertRaisesRegex(MaintenanceBlocked, "Незавершённая live-операция другого выпуска"):
+            self.switch()
+        self.running = sorted([*self.running, *self.server._slot_services("b", SLOT_BACKGROUND)])
+        self.write_operation("prepare")
+        with self.assertRaisesRegex(MaintenanceBlocked, "Параллельный live-деплой уже запущен"):
+            self.switch()
+        self.assertEqual(self.mutations(), [])
+        self.actions.clear()
+        self.write_state({**self.state, "slot": "b", "release_id": "release-2", "images": self.new_images,
+                          "draining": {"slot": "a", "release_id": "release-1", "images": self.images}})
+        self.write_operation("committing", sessions=[self.S1])
+        self.assertEqual((self.switch()["slot"], self.operation()["phase"]), ("b", "completed"))
+        self.assertEqual(self.mutations(), [])
+
+    def test_malformed_session_queries_are_rejected(self):
+        bad = subprocess.CompletedProcess((), 0, stdout=b"not-a-uuid\n")
+        with patch.object(self.server, "run", return_value=bad), self.assertRaisesRegex(
+            MaintenanceBlocked, "Не удалось получить список активных сессий"
+        ):
+            self.server._active_session_ids()
+        with patch.object(self.server, "run", return_value=subprocess.CompletedProcess(
+            (), 0, stdout=b"broken\n"
+        )), self.assertRaisesRegex(MaintenanceBlocked, "Не удалось проверить сохранность сессий"):
+            self.server._session_statuses({self.S1})
 
 
 if __name__ == "__main__":
