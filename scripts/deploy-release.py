@@ -286,6 +286,13 @@ def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
         ensure_no_unfinished_migrations(root)
     if os.environ.get(LIVE_FLAG) != "1":
         raise MaintenanceBlocked("Live-деплой выключен.")
+    if prepare and operation_path.exists():
+        try:
+            pending = json.loads(operation_path.read_bytes())
+        except (ValueError, OSError):
+            raise MaintenanceBlocked("Незавершённая live-операция требует завершения через --live.") from None
+        if not isinstance(pending, dict) or pending.get("phase") != "completed":
+            raise MaintenanceBlocked("Незавершённая live-операция требует завершения через --live.")
     if prepare:
         bundle = download_release(version, mirror_directory(), args.public_key)
     else:
@@ -315,7 +322,6 @@ def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
     if job.is_symlink():
         raise ValueError("CD job cannot be a symlink")
     report = job / LIVE_STAGE
-    saved = json.loads(report.read_bytes()) if report.exists() else {}
     operation = None
     if not prepare and operation_path.exists():
         try:
@@ -326,6 +332,7 @@ def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
             raise MaintenanceBlocked("Незавершённая live-операция не соответствует активному слоту.")
         if operation.get("release_id") == version and operation.get("phase") == "rolling_back":
             resume_rolling_back = True
+    saved = {} if resume_rolling_back or not report.exists() else json.loads(report.read_bytes())
     if resume_prepared:
         if report.exists() and not _live_report_matches(state, saved, version, images):
             raise MaintenanceBlocked("Live-слот уже подготовлен.")
@@ -369,7 +376,10 @@ def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
                 current = json.loads(state_path.read_bytes())
             except (ValueError, OSError):
                 raise MaintenanceBlocked("Некорректное состояние live-слота.") from None
-            current_report = json.loads(report.read_bytes()) if report.exists() else {}
+            try:
+                current_report = json.loads(report.read_bytes()) if report.exists() else {}
+            except (ValueError, OSError):
+                raise MaintenanceBlocked("Некорректный отчёт live-этапа.") from None
             if not _live_report_matches(current, current_report, version, images):
                 raise ValueError("Ранее сохранённый отчёт не соответствует активному слоту.")
             if resume_committing:
