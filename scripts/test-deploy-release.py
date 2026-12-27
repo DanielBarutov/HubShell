@@ -418,6 +418,15 @@ class FakeLiveServer:
         )
         return result
 
+    def finalize_prepared_live(self, version, smoke):
+        result = self._stage("finalize_prepared_live", version, smoke)
+        state = json.loads((self.state_root / "live-state.json").read_bytes())
+        write_json(
+            self.job / "server-stage.json",
+            {"release_id": version, "images": self.images, "ready": True, "live": True, "slot": state["slot"]},
+        )
+        return result
+
     def update_live(self, version, smoke):
         result = self._stage("update_live", version, smoke)
         state_path = self.state_root / "live-state.json"
@@ -812,16 +821,15 @@ class DeployLiveTests(unittest.TestCase):
             ("bad slot", state, {**stage, "slot": "b"}),
             ("not ready", state, {**stage, "ready": False}),
             ("wrong images", state, {**stage, "images": {}}),
-            ("missing stage", state, None),
+            ("plain stage", state, {"ready": True, "images": self.new["server"]["images"]}),
         ]
         for label, saved_state, saved_stage in cases:
             with self.subTest(label=label):
                 write_json(state_path, saved_state)
-                if saved_stage is None:
-                    stage_path.unlink(missing_ok=True)
-                else:
-                    write_json(stage_path, saved_stage)
+                write_json(stage_path, saved_stage)
                 self.checkout.reset_mock()
+                self.persist.reset_mock()
+                self.sync.reset_mock()
                 downloads, servers = len(self.downloads), len(self.servers)
                 with self.patches():
                     with self.assertRaisesRegex(MaintenanceBlocked, "подготовлен"):
@@ -830,6 +838,29 @@ class DeployLiveTests(unittest.TestCase):
                 self.assertEqual(len(self.downloads), expected_downloads)
                 self.assertEqual(len(self.servers), servers)
                 self.checkout.assert_not_called()
+                self.persist.assert_not_called()
+                self.sync.assert_not_called()
+
+    def test_prepare_live_finalizes_when_state_exists_without_stage_report(self):
+        self.write_state("v-new", "a")
+        with patch.object(FakeLiveServer, "prepare_live", side_effect=AssertionError("unexpected prepare_live")):
+            with self.patches():
+                deploy_live(self.args, self.root, prepare=True)
+        self.assertEqual(self.servers[0].calls, [("finalize_prepared_live", "v-new")])
+        self.assertEqual(self.backend.ready_checks, 1)
+        self.assertEqual(self.checkout.call_count, 1)
+        stage = json.loads((self.root / "v-new" / "server-stage.json").read_bytes())
+        self.assertEqual(
+            stage,
+            {
+                "release_id": "v-new",
+                "images": self.new["server"]["images"],
+                "ready": True,
+                "live": True,
+                "slot": "a",
+            },
+        )
+        self.assert_published("v-new")
 
 
 class RequestedDeploymentModeTests(unittest.TestCase):
