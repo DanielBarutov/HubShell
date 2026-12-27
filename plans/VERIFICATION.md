@@ -1,5 +1,27 @@
 # Verification matrix
 
+### 2026-12-26/27 — Bot API через edge-nginx и webhook MAX (TASK-93/BUN-8)
+
+`backend-http` доверяет `X-Forwarded-Proto` от встроенного frontend-nginx и
+адреса хоста `HUBSHELL_BIND_HOST`, на котором работает `edge-nginx`:
+`--forwarded-allow-ips 172.30.251.2,${HUBSHELL_BIND_HOST:-127.0.0.1}`; `'*'`
+не используется, LAN-клиенты с других адресов не доверяются. Обновлены
+`compose.deploy.yml`, `scripts/check-compose.py`, `DOCKER.md`, `API.md`.
+Проверки на Linux: `python3 scripts/check-compose.py` — passed,
+`git diff --check` — passed.
+
+Постоянный конфиг `edge-nginx` (`/mnt/POOL/edge-nginx/conf.d/bunkerarena.conf`)
+получил `location = /webhook` → `http://127.0.0.1:8200` с `client_max_body_size
+128k` и пробросом `Host`/`X-Real-IP`/`X-Forwarded-For`/`X-Forwarded-Proto`;
+`nginx -t` и reload/restart прошли. Снаружи без секрета и с неверным секретом
+`POST https://api.bunkerarena.ru/webhook` → 401, с верным секретом и тестовым
+`{"update_type":"noop_probe"}` → 200; `/health/live` → 200, `/api/bot/v1/occupancy`
+без Bearer → 401. Подписка MAX одна: `https://api.bunkerarena.ru/webhook`,
+события `bot_started`, `message_created`, `message_callback`. Проверка
+живого `/api/bot/v1/events` с токеном бота и логов после выкладки HubShell —
+отдельным шагом при деплое; `bot.bunkerarena.ru/bot-login` → 502, потому что
+профиль `login` не запущен (не затрагивалось).
+
 ### 2026-12-27 — TASK-97: виджет Win+D и компактный HUD
 
 Win-client: в `WindowsClientWindowAdapter` собственный window proc блокирует

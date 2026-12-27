@@ -1,5 +1,18 @@
 # GameClub / HubShell — сводка проекта
 
+### 2026-12-26/27 — Bot API через edge-nginx и webhook MAX (TASK-93/BUN-8)
+
+`backend-http` теперь доверяет `X-Forwarded-Proto` от встроенного frontend-nginx
+и адреса `HUBSHELL_BIND_HOST`, где слушает `edge-nginx`
+(`--forwarded-allow-ips 172.30.251.2,${HUBSHELL_BIND_HOST:-127.0.0.1}`, без
+`'*'`); обновлены `compose.deploy.yml`, `scripts/check-compose.py`, `DOCKER.md`,
+`API.md` и план 51. `python3 scripts/check-compose.py` и `git diff --check` прошли.
+В постоянном конфиге `edge-nginx` добавлен `POST /webhook` → `127.0.0.1:8200`,
+MAX-подписка на `https://api.bunkerarena.ru/webhook` (`bot_started`,
+`message_created`, `message_callback`) создана; внешние 401/200 и `nginx -t`
+проверены. Живая проверка `/api/bot/v1/events` с токеном бота — после выкладки.
+`bot.bunkerarena.ru/bot-login` отдаёт 502: профиль `login` не запущен.
+
 ### 2026-12-27 — виджет при Win+D и сворачивание только в компактный HUD (TASK-97)
 
 В `WindowsClientWindowAdapter` добавлен собственный window proc User-виджета:
@@ -45,6 +58,32 @@ passed, typecheck и production build, Ruff check и `git diff --check` чист
 (`ruff format --check` — только 5 чужих предсуществующих файлов). Tester
 подтвердил независимые регрессии; BugHunter — 4 раунда `CHANGES_REQUIRED` →
 `APPROVED`. Не проверены: PostgreSQL с DSN, native Windows, живой браузер.
+
+### 2026-12-23 — live-проверка TASK-86 и TASK-87
+
+На production 23.12 (образ backend/frontend revision `4e7abdf`, 08:26 UTC,
+включает `f09b0e5`, `e6fdd2e`, `7a2ad0a`) подтверждено срабатывание обеих
+оптимизаций.
+
+TASK-86: вкладка оператора `192.168.0.47` перезагружена в 09:20 UTC на бандл
+`index-EG5yAYId.js`; по access-логам nginx 18:51–19:01 UTC полный
+`refreshWorkspace` идёт ровно раз в 30 с (10 плановых полных обновлений за
+5 минут), карта и брони — раз в 5 с. Prometheus 5/15 минут: полные справочники
+0,0386 запроса/с (11,6 за 5 минут; до — 0,20/с, 60 за 5 минут),
+`list_workstations`/`list_reservations` — 0,242/с. Гонки map/full/full
+защищены ревизиями в `workspaceSlice.ts` (в бандле есть
+`mapRequestSequence`/`refreshRequestId`).
+
+TASK-87: Prometheus за 15 минут (около 18:52 UTC, 8 ПК онлайн):
+`GetPendingTransfer` — 7,00/с, p95 9,78 мс (до 8/с, 17,8 мс);
+`RedeemGuestAccess` — 1,40/с, p95 17,12 мс (до 1,6/с, 21,9 мс); частоты
+`GetHealth` 1,60/с и `Heartbeat` 0,801/с не менялись. PostgreSQL
+`pg_stat_user_tables` за 15 с: seq_scan `workstation_groups` ~1,6/с против
+~10,4/с до. `pg_stat_statements` в production не включён
+(`shared_preload_libraries` пуст, расширения нет), поэтому per-method SQL-замер
+без рестарта PostgreSQL невозможен; эффект подтверждён p95, табличными
+счётчиками и тестами. Детали — `plans/01-workstations/PLAN.md`,
+`plans/33-session-transfer/V2-PLAN.md`, `plans/VERIFICATION.md`.
 
 ### 2026-12-23 — live-прогресс заданий и наград (доработка TASK-80/81/84)
 

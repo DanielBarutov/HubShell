@@ -99,11 +99,15 @@ def main() -> None:
                 continue
             if (name, key) == ("backend-http", "command"):
                 local_value, deploy_value = local_value.copy(), deploy_value.copy()
-                for stack, command in ((local, local_value), (config, deploy_value)):
+                for stack, command, host in (
+                    (local, local_value, None),
+                    (config, deploy_value, "127.0.0.1"),
+                ):
                     frontend = stack["services"]["frontend"]
                     proxy_ip = frontend["networks"]["operator-proxy"]["ipv4_address"]
                     option = command.index("--forwarded-allow-ips")
-                    assert command[option + 1] == proxy_ip, (stack["name"], proxy_ip)
+                    expected = proxy_ip if host is None else f"{proxy_ip},{host}"
+                    assert command[option + 1] == expected, (stack["name"], expected)
                     del command[option : option + 2]
             assert deploy_value == local_value, (name, key)
     bot_env = {
@@ -130,6 +134,11 @@ def main() -> None:
         p["host_ip"] == "192.168.0.21"
         for service in lan["services"].values()
         for p in service.get("ports", [])
+    )
+    lan_command = lan["services"]["backend-http"]["command"]
+    assert (
+        lan_command[lan_command.index("--forwarded-allow-ips") + 1]
+        == "172.30.251.2,192.168.0.21"
     )
     assert config["name"] == "hubshell"
     for deployment, host in ((config, "127.0.0.1"), (lan, "192.168.0.21")):

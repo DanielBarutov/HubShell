@@ -317,7 +317,7 @@ services:
   backend-http:
     image: ${HUBSHELL_BACKEND_IMAGE:?Set immutable image reference from images.env}
     pull_policy: always
-    command: ["uvicorn", "--host", "0.0.0.0", "--port", "8100", "--forwarded-allow-ips", "172.30.251.2", "gameclub_backend.presentation.http.app:app"]
+    command: ["uvicorn", "--host", "0.0.0.0", "--port", "8100", "--forwarded-allow-ips", "172.30.251.2,${HUBSHELL_BIND_HOST:-127.0.0.1}", "gameclub_backend.presentation.http.app:app"]
     networks:
       default: {}
       operator-proxy:
