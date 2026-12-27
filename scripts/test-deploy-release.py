@@ -474,6 +474,10 @@ class DeployReleaseCliTests(unittest.TestCase):
                 ("not ready", json.dumps({"ready": False, "backup_restore_verified": True, "images": images}).encode()),
                 ("backup not verified", json.dumps({"ready": True, "images": images}).encode()),
                 ("images mismatch", json.dumps({"ready": True, "backup_restore_verified": True, "images": {}}).encode()),
+                ("live report", json.dumps({
+                    "live": True, "ready": True, "backup_restore_verified": True, "images": images,
+                }).encode()),
+                ("deep json", b"[" * 10000 + b"]" * 10000),
             ]
             for label, content in cases:
                 with self.subTest(label=label):
@@ -560,6 +564,7 @@ class DeployReleaseCliTests(unittest.TestCase):
                 ("backup false", json.dumps({**valid_report, "backup_restore_verified": False}).encode(), False),
                 ("backup missing", json.dumps({"ready": True, "images": images}).encode(), False),
                 ("live report", json.dumps({**valid_report, "live": True}).encode(), False),
+                ("deep json", b"[" * 10000 + b"]" * 10000, False),
                 ("valid", json.dumps(valid_report).encode(), True),
             ]
             for label, content, valid in cases:

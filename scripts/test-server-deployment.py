@@ -234,6 +234,31 @@ class ServerDeploymentTests(unittest.TestCase):
                     self.server.update_idle(self.smoke)
                     self.assertTrue((self.root / "server-stage.json").exists())
 
+    def test_live_or_deep_stage_report_does_not_close_normal_marker(self):
+        write_json(self.root / "migration-started.json", {"images": self.server.images})
+        stage = self.root / "server-stage.json"
+        cases = [
+            (
+                "live report",
+                json.dumps({
+                    "live": True, "ready": True,
+                    "backup_restore_verified": True, "images": self.server.images,
+                }).encode(),
+            ),
+            ("deep json", b"[" * 10000 + b"]" * 10000),
+        ]
+        for label, content in cases:
+            with self.subTest(label=label):
+                stage.write_bytes(content)
+                for check in (
+                    lambda: ensure_no_unfinished_migrations(self.root),
+                    self.server._ensure_no_unfinished_migration,
+                ):
+                    with self.assertRaisesRegex(
+                        MaintenanceBlocked, "Незавершённая миграция требует ручной проверки."
+                    ):
+                        check()
+
     def test_unhashable_live_stage_slot_blocks_without_type_error(self):
         marker = self.root / "live-migration-started.json"
         stage = self.root / "live-stage.json"

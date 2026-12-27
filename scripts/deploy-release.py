@@ -216,7 +216,7 @@ def deploy_independent(args, root: Path) -> None:
     if report.exists():
         try:
             saved = json.loads(report.read_bytes())
-        except (ValueError, OSError):
+        except (ValueError, OSError, RecursionError, TypeError, AttributeError):
             raise ValueError("Ранее сохранённый отчёт не соответствует релизу.") from None
         if (
             not isinstance(saved, dict)
@@ -282,7 +282,7 @@ def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
         if state_path.exists():
             try:
                 state = json.loads(state_path.read_bytes())
-            except (ValueError, OSError):
+            except (ValueError, OSError, RecursionError):
                 raise MaintenanceBlocked("Live-слот уже подготовлен.") from None
             if (
                 not isinstance(state, dict)
@@ -303,7 +303,7 @@ def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
     if prepare and operation_path.exists():
         try:
             pending = json.loads(operation_path.read_bytes())
-        except (ValueError, OSError):
+        except (ValueError, OSError, RecursionError):
             raise MaintenanceBlocked("Незавершённая live-операция требует завершения через --live.") from None
         if not isinstance(pending, dict) or pending.get("phase") != "completed":
             raise MaintenanceBlocked("Незавершённая live-операция требует завершения через --live.")
@@ -314,7 +314,7 @@ def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
             raise MaintenanceBlocked("Live-слот не подготовлен.")
         try:
             state = json.loads(state_path.read_bytes())
-        except (ValueError, OSError):
+        except (ValueError, OSError, RecursionError):
             raise MaintenanceBlocked("Некорректное состояние live-слота.") from None
         if (
             not isinstance(state, dict)
@@ -332,7 +332,7 @@ def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
             invalid_operation = "Некорректный журнал live-операции."
             try:
                 operation = json.loads(operation_path.read_bytes())
-            except (ValueError, OSError):
+            except (ValueError, OSError, RecursionError):
                 raise MaintenanceBlocked(invalid_operation) from None
             if (
                 not isinstance(operation, dict)
@@ -418,11 +418,13 @@ def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
                 resume_committing = True
             else:
                 raise MaintenanceBlocked(unfinished_operation)
-    saved = (
-        {}
-        if resume_rolling_back or resume_committing or not report.exists()
-        else json.loads(report.read_bytes())
-    )
+    if resume_rolling_back or resume_committing or not report.exists():
+        saved = {}
+    else:
+        try:
+            saved = json.loads(report.read_bytes())
+        except (ValueError, OSError, RecursionError):
+            raise MaintenanceBlocked("Некорректный отчёт live-этапа.") from None
     if resume_prepared:
         if report.exists() and not _live_report_matches(state, saved, version, images):
             raise MaintenanceBlocked("Live-слот уже подготовлен.")
@@ -463,26 +465,30 @@ def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
         if not prepare:
             try:
                 current = json.loads(state_path.read_bytes())
-            except (ValueError, OSError):
+            except (ValueError, OSError, RecursionError):
                 raise MaintenanceBlocked("Некорректное состояние live-слота.") from None
             if not isinstance(current, dict):
                 raise MaintenanceBlocked("Некорректное состояние live-слота.")
             try:
                 current_report = json.loads(report.read_bytes()) if report.exists() else {}
-            except (ValueError, OSError):
+            except (ValueError, OSError, RecursionError):
                 raise MaintenanceBlocked("Некорректный отчёт live-этапа.") from None
             if not _live_report_matches(current, current_report, version, images):
                 raise ValueError("Ранее сохранённый отчёт не соответствует активному слоту.")
             if resume_committing:
                 try:
                     finished = json.loads(operation_path.read_bytes())
-                except (ValueError, OSError):
+                except (ValueError, OSError, RecursionError):
                     raise MaintenanceBlocked(unfinished_operation) from None
                 if not isinstance(finished, dict) or finished.get("phase") != "completed":
                     raise MaintenanceBlocked(unfinished_operation)
     except BaseException:
         report_path = job / "report.json"
-        if not (report_path.exists() and json.loads(report_path.read_bytes()).get("success") is True):
+        try:
+            completed = report_path.exists() and json.loads(report_path.read_bytes()).get("success") is True
+        except (ValueError, OSError, RecursionError, TypeError, AttributeError):
+            completed = False
+        if not completed:
             write_json(report_path, {"phase": "failed", "success": False, "live": True, "release_id": version})
         raise
     persist_images(JsonApi(args.dockhand, args.dockhand_token_file), images)

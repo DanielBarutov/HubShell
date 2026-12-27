@@ -45,7 +45,7 @@ class MaintenanceBlocked(ValueError):
 def _live_stage_complete(stage: Path) -> bool:
     try:
         report = json.loads(stage.read_bytes())
-    except (ValueError, OSError):
+    except (ValueError, OSError, RecursionError):
         return False
     return (
         isinstance(report, dict)
@@ -60,12 +60,13 @@ def _normal_stage_complete(marker: Path, stage: Path) -> bool:
     try:
         started = json.loads(marker.read_bytes())
         report = json.loads(stage.read_bytes())
-    except (ValueError, OSError):
+    except (ValueError, OSError, RecursionError):
         return False
     return (
         isinstance(started, dict)
         and isinstance(started.get("images"), dict)
         and isinstance(report, dict)
+        and report.get("live") is not True
         and report.get("ready") is True
         and report.get("backup_restore_verified") is True
         and isinstance(report.get("images"), dict)
@@ -203,7 +204,7 @@ class ComposeServer:
         stage = self.job / "server-stage.json"
         try:
             report = json.loads(stage.read_bytes())
-        except (ValueError, OSError):
+        except (ValueError, OSError, RecursionError):
             report = None
         if isinstance(report, dict) and (
             report.get("ready") is True
@@ -740,7 +741,7 @@ class ComposeServer:
         self._require_live_enabled()
         try:
             state = json.loads(self._live_state_path.read_bytes())
-        except (ValueError, OSError):
+        except (ValueError, OSError, RecursionError):
             raise MaintenanceBlocked("Некорректное состояние live-слота.") from None
         if (
             not isinstance(state, dict)
@@ -896,7 +897,7 @@ class ComposeServer:
         if stage.exists() and not stage.is_symlink():
             try:
                 report = json.loads(stage.read_bytes())
-            except (ValueError, OSError):
+            except (ValueError, OSError, RecursionError):
                 report = None
             # A readable report for another release belongs to a different job.
             foreign = (
@@ -957,7 +958,7 @@ class ComposeServer:
             raise MaintenanceBlocked("Live-слот не подготовлен.")
         try:
             state = json.loads(self._live_state_path.read_bytes())
-        except (ValueError, OSError):
+        except (ValueError, OSError, RecursionError):
             raise MaintenanceBlocked("Некорректное состояние live-слота.") from None
         if (
             not isinstance(state, dict)
@@ -972,7 +973,7 @@ class ComposeServer:
                 json.loads(self._operation_path.read_bytes())
                 if self._operation_path.exists() else None
             )
-        except (ValueError, OSError):
+        except (ValueError, OSError, RecursionError):
             raise MaintenanceBlocked("Некорректное состояние live-операции.") from None
         committing_retry = bool(
             operation
