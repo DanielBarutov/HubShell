@@ -784,7 +784,7 @@ class ComposeServer:
                 "sessions": None,
             }
         elif operation.get("release_id") != release_id or operation.get("phase") not in {
-            "prepare", "web_started", "failed_ready", "switched",
+            "prepare", "web_started", "failed_ready", "switching", "switched",
             "old_background_stopped", "background_started", "committing", "rolling_back",
         }:
             raise MaintenanceBlocked("Незавершённая live-операция другого выпуска.")
@@ -829,12 +829,14 @@ class ComposeServer:
         if (
             set(self._slot_services(other, SLOT_BACKGROUND)) & running
             and operation["phase"] not in {
-                "old_background_stopped", "background_started", "committing", "rolling_back",
+                "switching", "old_background_stopped", "background_started",
+                "committing", "rolling_back",
             }
         ):
             raise MaintenanceBlocked("Параллельный live-деплой уже запущен.")
 
-        if operation["phase"] == "rolling_back":
+        if operation["phase"] in {"rolling_back", "switching"}:
+            # A switching target web may be DOWN; roll back routes without stopping it.
             self._rollback_live(state, operation)
         self._release_drained_slot(state)
         self.state_root.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -870,6 +872,8 @@ class ComposeServer:
 
         try:
             if operation["phase"] in {"prepare", "web_started"}:
+                operation["phase"] = "switching"
+                write_json(self._operation_path, operation)
                 self.proxy_switch(other)
                 operation["phase"] = "switched"
                 write_json(self._operation_path, operation)
