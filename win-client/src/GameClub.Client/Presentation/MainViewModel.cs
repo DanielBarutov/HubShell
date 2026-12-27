@@ -914,6 +914,52 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
                     ClientLog.Exception("v2.portal", error, "device identity unavailable during resume");
                     _portalMessage = "Не удалось восстановить профиль; локальная сессия сохранена.";
                 }
+                catch (RpcException error) when (error.StatusCode == StatusCode.AlreadyExists)
+                {
+                    ClientLog.RpcFailure("v2.recovery", error, "resume portal after restart conflict");
+                    if (!string.Equals(
+                            error.Status.Detail,
+                            "V2 session is completed or missing for this device and account",
+                            StringComparison.Ordinal))
+                    {
+                        ClientLog.Exception("v2.ledger", error, "resume portal conflict requires reconciliation");
+                        throw;
+                    }
+
+                    var serverSessionActive = false;
+                    try
+                    {
+                        var snapshot = await RefreshPortalSnapshotAsync(DeviceId, cancellationToken);
+                        var serverSession = snapshot.Sessions.FirstOrDefault(item =>
+                            Guid.TryParse(item.Id, out var sessionId) && sessionId == result.Ledger.SessionId);
+                        serverSessionActive = serverSession is not null
+                            && !serverSession.Status.Equals("completed", StringComparison.OrdinalIgnoreCase);
+                    }
+                    catch (DeviceAuthenticationRequiredException refreshError)
+                    {
+                        ClientLog.Exception("v2.ledger", refreshError, "refresh portal after completed session conflict");
+                        ClientLog.Info("v2.ledger", "resume conflict confirmed completed or missing V2 session for local ledger");
+                        await ApplyV2ServerStopAsync();
+                        return;
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception refreshError)
+                    {
+                        ClientLog.Exception("v2.ledger", refreshError, "refresh portal after completed session conflict");
+                        throw;
+                    }
+
+                    if (serverSessionActive)
+                    {
+                        ClientLog.Exception("v2.ledger", error, "resume conflict while server session is active");
+                        throw;
+                    }
+                    await ApplyV2ServerStopAsync();
+                    return;
+                }
             }
             // При первичном восстановлении после перезапуска: если сервер не отслеживает
             // эту сессию (нет в портале) и ledger был реально использован, завершаем его

@@ -1,5 +1,21 @@
 # Verification matrix
 
+### 2026-12-28 — TASK-101: восстановление V2 ledger после завершённой сессии
+
+Проверено на Linux: `uv run --directory ./backend pytest
+tests/test_v2_offline_login.py -q` — 26 passed, Ruff check изменённого файла;
+`dotnet build win-client/GameClub.Client.sln --configuration Debug --no-restore`
+— 0 ошибок/предупреждений; targeted `V2RecoveryConflictTests` — 11/11; полный
+`dotnet test` — 597 + 2 passed; `git diff --check`. Тесты покрывают operator
+`interrupt` и отсутствующий `session_id` → точный конфликт, `ACTIVE` без lease →
+reconciliation detail без токена, старый/иной detail → ledger остаётся Active и
+`StopSession` не вызывается, холодный рестарт без портального JWT → Stopped →
+успешный Login без удаления файла. Bughunter: 3 раунда замечаний → `APPROVED`.
+Не проверены: native Windows и живой рестарт, смешанные версии backend/клиента;
+в одном промежуточном полном прогоне интермиттентно падал существующий
+`V2AccessGateTests.OfflineMinuteUpdatesDisplayedNegativeBalanceFromLocalLedger`
+(гонка dispose/countdown в `MainViewModel.cs:1117`, вне изменений задачи).
+
 ### 2026-12-27 — TASK-100: live-развёртывание при активных сессиях
 
 Подготовлен и реализован выключенный по умолчанию live-путь: подписанная

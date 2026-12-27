@@ -177,10 +177,11 @@ async def test_v2_bonus_package_quote_confirmation_and_signed_money(limit: int) 
 
 
 class SnapshotIssueMemoryRepository:
-    def __init__(self, sessions: InMemorySessionRepository) -> None:
+    def __init__(self, sessions: InMemorySessionRepository, *, active_lease: bool = True) -> None:
         self._items = {}
         self._leases = {}
         self._sessions = sessions
+        self._active_lease = active_lease
 
     async def has_active_lease(
         self,
@@ -188,6 +189,8 @@ class SnapshotIssueMemoryRepository:
         client_id: uuid.UUID,
         device_id: str,
     ) -> bool:
+        if not self._active_lease:
+            return False
         lease = self._leases.get(session_id)
         return bool(
             lease is not None and lease.client_id == client_id and lease.device_id == device_id
@@ -234,6 +237,7 @@ async def build_service(
     discount_bps: int | None = None,
     free_minutes: int = 0,
     bonuses: bool = False,
+    active_lease: bool = True,
 ) -> tuple[V2OfflineLoginService, SessionService, ClientPortalService, ClientService, Client]:
     client_groups = InMemoryClientGroupRepository()
     if allow_debt:
@@ -317,7 +321,9 @@ async def build_service(
         client_portal=portal,
         sessions=sessions,
         client_groups=ClientGroupService(client_groups),
-        snapshot_issues=V2SnapshotIssueService(SnapshotIssueMemoryRepository(session_repository)),
+        snapshot_issues=V2SnapshotIssueService(
+            SnapshotIssueMemoryRepository(session_repository, active_lease=active_lease)
+        ),
         signing_key_id="test-v2-key",
         signer=V2Ed25519SnapshotSigner("nWGxne/9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A="),
         policy_version="v2-local-ledger-1",
@@ -488,6 +494,59 @@ async def test_v2_portal_resume_issues_token_for_the_same_active_session_and_dev
     assert principal.device_id == "v2-device-01"
     assert resumed.client_id == client.id
     assert resumed.portal_access_expires_in > 0
+
+
+@pytest.mark.parametrize("unknown_session", [False, True])
+async def test_v2_resume_portal_reports_missing_session_with_exact_conflict_detail(
+    unknown_session: bool,
+) -> None:
+    """При отсутствии или завершении V2-сессии возвращает точный detail для остановки ledger."""
+    service, sessions, _, _, client = await build_service(WorkstationSessionMode.LOCAL_LEDGER)
+    signed_snapshot = await service.login(
+        device_id="v2-device-01",
+        identifier="V2 Player",
+        password="safe-password",
+        idempotency_key="v2-resume-missing-login",
+    )
+    session_id = uuid.uuid4() if unknown_session else uuid.UUID(signed_snapshot.payload.session_id)
+    if not unknown_session:
+        await sessions.interrupt(session_id, "owner", "Interrupt", "interrupt")
+
+    with pytest.raises(ApplicationError) as error:
+        await service.resume_portal(
+            device_id="v2-device-01",
+            session_id=session_id,
+            client_id=client.id,
+        )
+
+    assert error.value.code is ErrorCode.CONFLICT
+    assert error.value.message == "V2 session is completed or missing for this device and account"
+
+
+async def test_v2_resume_portal_requires_reconciliation_when_active_session_has_no_lease() -> None:
+    """Активная сессия без действующего lease требует сверки, а не завершения ledger."""
+    service, sessions, _, _, client = await build_service(
+        WorkstationSessionMode.LOCAL_LEDGER, active_lease=False
+    )
+    signed_snapshot = await service.login(
+        device_id="v2-device-01",
+        identifier="V2 Player",
+        password="safe-password",
+        idempotency_key="v2-resume-no-lease-login",
+    )
+    session_id = uuid.UUID(signed_snapshot.payload.session_id)
+
+    with pytest.raises(ApplicationError) as error:
+        await service.resume_portal(
+            device_id="v2-device-01",
+            session_id=session_id,
+            client_id=client.id,
+        )
+
+    assert error.value.code is ErrorCode.CONFLICT
+    assert error.value.message == "Active V2 session requires reconciliation"
+    assert error.value.message != "No active V2 session matches this device and account"
+    assert (await sessions.get(session_id)).status is SessionStatus.ACTIVE
 
 
 async def test_v2_login_rejects_a_workstation_that_remains_in_v1_mode() -> None:

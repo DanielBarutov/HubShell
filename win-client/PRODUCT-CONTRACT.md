@@ -450,6 +450,16 @@
 - При восстановлении гостевого ledger клиент не вызывает кабинет аккаунта.
   Новый вход или регистрация при активном local ledger отклоняются до запроса
   серверного snapshot, чтобы отказ локального хранения не создавал новую сессию.
+- При восстановлении аккаунтного ledger после перезапуска только точный detail
+  `V2 session is completed or missing for this device and account` при conflict
+  `ALREADY_EXISTS` от resume портала подтверждает отсутствие/завершение сессии:
+  refresh с отсутствующей или `completed` сессией ledger, а при отсутствии
+  портального токена `DeviceAuthenticationRequiredException`, переводят ledger
+  в Stopped и разблокируют вход. Активная сессия в снимке или другая ошибка
+  refresh сохраняют блокировку. Любой другой detail, включая старый
+  `No active V2 session matches this device and account` и
+  `Active V2 session requires reconciliation`, сохраняет блокировку ledger
+  без refresh и без остановки; файл ledger не удаляется.
 - До входа Windows V2 host использует только V2 `DeviceControlService`: health,
   enrollment по MAC/`installation_id` и device-authenticated heartbeat. Полученный
   heartbeat содержит policy/тему места, но не V1 session snapshot; локальный ledger

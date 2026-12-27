@@ -1,5 +1,24 @@
 # GameClub / HubShell — сводка проекта
 
+### 2026-12-28 — вход после завершённой сервером V2-сессии (TASK-101)
+
+После конфликта `ALREADY_EXISTS` от `ResumePortal` аккаунтный ledger после
+рестарта проверяется по refresh-снимку: отсутствие или `completed` сессии
+переводят ledger в Stopped и разблокируют вход без удаления файла. Введён
+однозначный серверный detail `V2 session is completed or missing for this device
+and account` (включая `NOT_FOUND`); активная сессия без lease/с несовпадением
+возвращает `Active V2 session requires reconciliation`, старый detail и любой
+иной конфликт сохраняют блокировку без refresh и остановки ledger. Обновлены
+`win-client/PRODUCT-CONTRACT.md` и план 46. Проверено на Linux: backend
+`test_v2_offline_login.py` — 26 passed, Ruff; .NET build Debug — 0 ошибок,
+`V2RecoveryConflictTests` — 11/11, полный `dotnet test` — 597 + 2 passed;
+`git diff --check`. Tester добавил регрессии, Bughunter — 3 раунда находок
+(разделение active-lease/отсутствия, смешанные версии и refresh при конфликте
+сверки, приёмочный холодный рестарт) → `APPROVED`. Не проверены: native Windows
+и живой рестарт, смешанные версии backend/клиента; в одном промежуточном
+полном прогоне интермиттентно падал существующий `V2AccessGateTests` из-за
+гонки dispose/countdown вне задачи.
+
 ### 2026-12-27 — live-деплой при активных сессиях (TASK-100)
 
 Реализован отдельный выключенный по умолчанию live-путь релиза N при активных

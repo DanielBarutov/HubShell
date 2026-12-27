@@ -275,3 +275,27 @@ Signed receipt покупки также переносит срок и вклю
 Rollout: backend-gRPC перед клиентом; активные журналы и старые финансовые
 факты не переписывать. Native Windows/live Kafka и реальная проблемная сессия
 требуют отдельной проверки; старые лишние списания автоматически не возвращаются.
+
+2026-12-28 (TASK-101): обработан конфликт `AlreadyExists` при resume портала
+после рестарта аккаунтного ledger. Введено однозначное подтверждение
+завершения/отсутствия сессии: detail
+`V2 session is completed or missing for this device and account` (его возвращают
+`NOT_FOUND` и `session is None or status is not ACTIVE` в `resume_portal`,
+причём `NOT_FOUND` приводится к `CONFLICT`). Только при этом detail клиент
+проверяет refresh-снимок: отсутствие/`completed` сессии ledger или отсутствие
+портального токена переводят ledger в Stopped и разблокируют вход без удаления
+файла; активная сессия в снимке или другая ошибка refresh сохраняют блокировку.
+Активная сессия с несовпадением client/device/workstation/режима или без lease
+возвращает `Active V2 session requires reconciliation`. Любой иной detail,
+включая старый `No active V2 session matches this device and account` от смешанной
+версии backend, сохраняет блокировку без refresh и без остановки ledger, что
+исключает сжигание пакетов активной сессии. Гостевой ledger не затронут.
+Проверки на Linux: `uv run --directory ./backend pytest tests/test_v2_offline_login.py -q`
+— 26 passed, ruff check и `git diff --check` пройдены; `dotnet build
+win-client/GameClub.Client.sln` — 0 ошибок/предупреждений, targeted
+`V2RecoveryConflictTests` — 11/11, полный `dotnet test` — 597 passed + 2 passed
+(в промежуточном прогоне интермиттентно падал существующий
+`V2AccessGateTests.OfflineMinuteUpdatesDisplayedNegativeBalanceFromLocalLedger`
+из-за гонки dispose/countdown в `MainViewModel.cs:1117`, вне изменений TASK-101;
+повторный полный прогон прошёл). Не проверены: Windows и живой рестарт,
+смешанные версии backend/клиента.

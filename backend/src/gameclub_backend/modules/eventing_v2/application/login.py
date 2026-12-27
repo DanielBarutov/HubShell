@@ -222,11 +222,17 @@ class V2OfflineLoginService:
                 "V2 portal authentication is not configured",
             )
         workstation = await self._workstations.get_by_device_id(device_id)
-        session = await self._sessions.get(session_id)
+        missing_session_detail = "V2 session is completed or missing for this device and account"
+        try:
+            session = await self._sessions.get(session_id)
+        except ApplicationError as error:
+            if error.code is ErrorCode.NOT_FOUND:
+                raise ApplicationError(ErrorCode.CONFLICT, missing_session_detail) from error
+            raise
+        if session is None or session.status is not SessionStatus.ACTIVE:
+            raise ApplicationError(ErrorCode.CONFLICT, missing_session_detail)
         if (
-            session is None
-            or session.status is not SessionStatus.ACTIVE
-            or session.source != "local_ledger"
+            session.source != "local_ledger"
             or session.client_id != client_id
             or session.workstation_id != workstation.id
             or workstation.session_mode is not WorkstationSessionMode.LOCAL_LEDGER
@@ -238,7 +244,7 @@ class V2OfflineLoginService:
         ):
             raise ApplicationError(
                 ErrorCode.CONFLICT,
-                "No active V2 session matches this device and account",
+                "Active V2 session requires reconciliation",
             )
 
         token, expires_in = self._token_service.issue_access_token(
