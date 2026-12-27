@@ -218,8 +218,12 @@ class LiveFixture(unittest.TestCase):
             if name not in {"backend-migrate", "edge-proxy", "steam-guest-init"}
             and "-a" not in name and "-b" not in name
         )
+        self.kafka_ready = True
+        self.slot_images = {"a": self.images, "b": self.images}
+        self.bad_image_role = None
         self.server.run = self.compose_run
         self.server.backup = self.backup
+        self.server.docker_inspect_image = self.inspect_image
 
     def tearDown(self):
         self.temporary.cleanup()
@@ -230,11 +234,23 @@ class LiveFixture(unittest.TestCase):
     def backup(self, *args):
         self.actions.append(("backup", *args))
 
+    def inspect_image(self, container_id):
+        service, slot = container_id.removeprefix("cid-").rsplit("-", 1)
+        key = {
+            "frontend": "HUBSHELL_FRONTEND_IMAGE",
+            "steam-guest-server": "HUBSHELL_STEAM_GUEST_IMAGE",
+            "steam-guest-worker": "HUBSHELL_STEAM_GUEST_IMAGE",
+        }.get(service, "HUBSHELL_BACKEND_IMAGE")
+        image = self.slot_images[slot][key]
+        return image.replace("sha256:", "sha256:0") if self.bad_image_role == service else image
+
     def compose_run(self, *args, **kwargs):
         self.actions.append(args)
         stdout = b""
         if args[0] == "config":
             stdout = json.dumps(self.config).encode()
+        elif args[:2] == ("ps", "-q"):
+            stdout = f"cid-{args[2]}".encode()
         elif args[0] == "ps":
             stdout = " ".join(self.running).encode()
         elif args[:3] == ("exec", "-T", "postgres"):
@@ -242,6 +258,12 @@ class LiveFixture(unittest.TestCase):
                 stdout = next(self.idle_counts)
             elif args[-1].startswith("SELECT version_num"):
                 stdout = self.compat["databaseRevision"].encode() + b"\n"
+        elif args[:3] == ("exec", "-T", "kafka"):
+            group = args[-1]
+            stdout = (
+                f"GROUP           TOPIC\n{group}  v2.server.outbox\n".encode()
+                if self.kafka_ready else b""
+            )
         elif args[:4] == ("exec", "-T", "backend-http-a", "printenv"):
             stdout = b"release-1\n"
         return subprocess.CompletedProcess(args, 0, stdout=stdout)
@@ -287,7 +309,8 @@ class LiveDeploymentTests(LiveFixture):
             [action[0] for action in self.actions],
             [
                 "config", "ps", "pull", "exec", "stop", "exec", "backup", "backup",
-                "run", "exec", "run", "run", "up", "exec", "exec", "exec", "exec", "exec", "smoke",
+                "run", "exec", "run", "run", "up", "exec", "ps", "ps", "ps", "ps",
+                "exec", "exec", "exec", "exec", "smoke",
             ],
         )
         pull = self.actions[2]
@@ -318,12 +341,11 @@ class LiveDeploymentTests(LiveFixture):
         self.assertEqual(runs.count(("run", "--rm", "--no-deps", "steam-guest-init")), 1)
         self.assertNotIn("down", [action[0] for action in self.actions])
         self.assertFalse(any(str(arg).endswith("-b") for action in self.actions for arg in action))
-        checks = self.actions[13:18]
+        checks = self.actions[18:22]
         self.assertEqual(
             [check[2] for check in checks],
-            ["backend-http-a", "backend-http-a", "backend-grpc-a", "frontend-a", "steam-guest-server-a"],
+            ["backend-http-a", "backend-grpc-a", "frontend-a", "steam-guest-server-a"],
         )
-        self.assertEqual(checks[0][3:], ("printenv", "GAMECLUB_SERVER_RELEASE_ID"))
         self.assertEqual(
             state,
             {
@@ -332,6 +354,7 @@ class LiveDeploymentTests(LiveFixture):
                 "release_id": "release-1",
                 "images": self.images,
                 "env_sha256": hashlib.sha256(b"SECRET=value\n").hexdigest(),
+                "config_sha256": self.server._config_sha256(self.config),
                 "infra_images": {
                     "edge-proxy": "haproxy:3",
                     "postgres": "postgres:16",
@@ -476,6 +499,17 @@ class LiveDeploymentTests(LiveFixture):
                     for backend in ("http_slots", "frontend_slots", "grpc_slots", "steam_slots")
                     for slot in ("a", "b")
                 ])),
+                ("down target", self.proxy_stat_csv([
+                    f"{backend},slot-{slot},0,"
+                    f"{'DOWN' if backend == 'grpc_slots' and slot == 'b' else 'UP'},"
+                    f"{100 if slot == 'b' else 0}"
+                    for backend in ("http_slots", "frontend_slots", "grpc_slots", "steam_slots")
+                    for slot in ("a", "b")
+                ])),
+                ("no status", "# pxname,svname,scur,weight\n"
+                 "\n".join(f"{backend},slot-{slot},0,{100 if slot == 'b' else 0}"
+                           for backend in ("http_slots", "frontend_slots", "grpc_slots", "steam_slots")
+                           for slot in ("a", "b")) + "\n"),
             ):
                 with self.subTest(label=label):
                     self.server.proxy_control = lambda command, stats=stats: (
@@ -492,7 +526,7 @@ class LiveDeploymentTests(LiveFixture):
     def test_proxy_active_sessions_parses_csv_and_rejects_broken_stats(self):
         valid = lambda: self.proxy_stat_csv([
             "http_slots,slot-a,3,UP,100",
-            "http_slots,slot-b,,UP,0",
+            "http_slots,slot-b,0,UP,0",
             "frontend_slots,slot-a,2,UP,100",
             "frontend_slots,slot-b,0,UP,0",
             "grpc_slots,slot-b,4,UP,0",
@@ -524,18 +558,31 @@ class LiveDeploymentTests(LiveFixture):
                     "http_slots,slot-a,-3,UP,100", "frontend_slots,slot-a,2,UP,100",
                     "grpc_slots,slot-a,0,UP,100", "steam_slots,slot-a,0,UP,100",
                 ])),
+                ("empty scur", self.proxy_stat_csv([
+                    "http_slots,slot-a,,UP,100", "frontend_slots,slot-a,2,UP,100",
+                    "grpc_slots,slot-a,0,UP,100", "steam_slots,slot-a,0,UP,100",
+                ])),
             ):
                 with self.subTest(label=label):
                     self.server.proxy_control = lambda command, stats=stats: stats
                     with self.assertRaisesRegex(MaintenanceBlocked, "проверить соединения"):
                         self.server.proxy_active_sessions("a")
             self.actions.clear()
-            self.server.proxy_control = lambda command: "# pxname,svname,scur,status,weight\n"
-            state = {"slot": "a", "draining": {"slot": "b"}}
-            with self.assertRaisesRegex(MaintenanceBlocked, "проверить соединения"):
-                self.server._release_drained_slot(state)
-            self.assertFalse(any(a[0] == "stop" for a in self.actions))
-            self.assertEqual(state["draining"], {"slot": "b"})
+            for label, stats in (
+                ("header only", "# pxname,svname,scur,status,weight\n"),
+                ("empty scur", self.proxy_stat_csv([
+                    "http_slots,slot-b,,UP,0", "frontend_slots,slot-b,0,UP,0",
+                    "grpc_slots,slot-b,0,UP,0", "steam_slots,slot-b,0,UP,0",
+                ])),
+            ):
+                with self.subTest(label=label):
+                    self.actions.clear()
+                    self.server.proxy_control = lambda command, stats=stats: stats
+                    state = {"slot": "a", "draining": {"slot": "b"}}
+                    with self.assertRaisesRegex(MaintenanceBlocked, "проверить соединения"):
+                        self.server._release_drained_slot(state)
+                    self.assertFalse(any(a[0] == "stop" for a in self.actions))
+                    self.assertEqual(state["draining"], {"slot": "b"})
 
 
 class LiveSwitchTests(LiveFixture):
@@ -552,14 +599,17 @@ class LiveSwitchTests(LiveFixture):
         for item in self.config["services"].values():
             item["image"] = mapping.get(item["image"], item["image"])
         self.server.images, self.server.environment = self.new_images, dict(os.environ, **self.new_images)
+        self.slot_images = {"a": self.images, "b": self.new_images}
         self.state = {
             "schemaVersion": 1, "slot": "a", "release_id": "release-1", "images": self.images,
-            "env_sha256": self.server._env_sha256(), "infra_images": self.server._infra_images(self.config),
+            "env_sha256": self.server._env_sha256(),
+            "config_sha256": self.server._config_sha256(self.config),
+            "infra_images": self.server._infra_images(self.config),
             "topics": list(self.compat["v2Topics"]), "db_revision": self.compat["databaseRevision"],
             "draining": None,
         }
         self.active_ids, self.statuses, self.actual_release = [], {}, "release-1"
-        self.proxy_commands, self.proxy_stats = [], 0
+        self.proxy_commands, self.proxy_stats, self.proxy_down_backend = [], 0, None
         self.proxy_weights = {
             (backend, f"slot-{slot}"): 100 if slot == "a" else 0
             for backend in self.BACKENDS for slot in ("a", "b")
@@ -587,7 +637,9 @@ class LiveSwitchTests(LiveFixture):
         self.proxy_commands.append(command)
         if command == "show stat":
             return "# pxname,svname,scur,status,weight\n" + "\n".join(
-                f"{backend},{server},{self.proxy_stats},UP,{self.proxy_weights[backend, server]}"
+                f"{backend},{server},{self.proxy_stats},"
+                f"{'DOWN' if backend == self.proxy_down_backend and server == 'slot-b' else 'UP'},"
+                f"{self.proxy_weights[backend, server]}"
                 for backend in self.BACKENDS for server in ("slot-a", "slot-b")
             ) + "\n"
         if command.startswith("set server "):
@@ -613,6 +665,12 @@ class LiveSwitchTests(LiveFixture):
                 response.stdout = "".join(f"{item}:{self.statuses[item]}\n" for item in self.active_ids if item in self.statuses).encode()
             elif query.startswith("SELECT version_num"):
                 response.stdout = self.compat["databaseRevision"].encode() + b"\n"
+        elif args[:3] == ("exec", "-T", "kafka"):
+            group = args[-1]
+            response.stdout = (
+                f"GROUP           TOPIC\n{group}  v2.server.outbox\n".encode()
+                if self.kafka_ready else b""
+            )
         elif args[:4] == ("exec", "-T", "backend-http-a", "printenv"):
             response.stdout = self.actual_release.encode() + b"\n"
         elif args[:4] == ("exec", "-T", "backend-http-b", "printenv"):
@@ -898,7 +956,12 @@ class LiveSwitchTests(LiveFixture):
     def test_slot_ready_accepts_stdout_and_requires_ready_body(self):
         def ok_with_output(*args, **kwargs):
             self.actions.append(args)
-            stdout = b"release-2\n" if args[:3] == ("exec", "-T", "backend-http-b") and "printenv" in args else b'{"status":"ok"}\n'
+            if args[:2] == ("ps", "-q"):
+                stdout = f"cid-{args[2]}".encode()
+            elif args[:3] == ("exec", "-T", "backend-http-b") and "printenv" in args:
+                stdout = b"release-2\n"
+            else:
+                stdout = b'{"status":"ok"}\n'
             return subprocess.CompletedProcess(args, 0, stdout=stdout)
 
         with patch.object(self.server, "run", side_effect=ok_with_output):
@@ -982,6 +1045,112 @@ class LiveSwitchTests(LiveFixture):
         self.assertEqual(self.operation()["phase"], "completed")
         self.assertEqual(json.loads((self.root / "server-stage.json").read_bytes())["slot"], "b")
         self.assertEqual(self.mutations(), [])
+
+    def test_interrupted_rollback_resumes_without_forward_branch(self):
+        original_run = self.server.run
+
+        def interrupt_rollback(*args, **kwargs):
+            phase = self.operation()["phase"] if self.server._operation_path.exists() else None
+            if args[0] == "stop" and phase == "rolling_back":
+                raise KeyboardInterrupt
+            return original_run(*args, **kwargs)
+
+        with patch.object(self.server, "run", side_effect=interrupt_rollback):
+            with self.assertRaises(KeyboardInterrupt):
+                self.switch(smoke=self.fail_smoke)
+        self.assertEqual(self.operation()["phase"], "rolling_back")
+        self.assertEqual(self.proxy_weights["http_slots", "slot-a"], 100)
+        self.assertEqual(json.loads(self.server._live_state_path.read_bytes())["slot"], "a")
+        self.actions.clear()
+        self.proxy_commands.clear()
+        with self.assertRaisesRegex(MaintenanceBlocked, "После переключения произошёл сбой"):
+            self.switch()
+        sets = [c for c in self.proxy_commands if c.startswith("set server")]
+        self.assertEqual(sets[-8:], self.weights("a"))
+        self.assertIn("show stat", self.proxy_commands)
+        self.assertIn(("stop", "--timeout", "30", *self.server._slot_services("b", SLOT_BACKGROUND)),
+                      self.actions)
+        self.assertIn(("start", *self.server._slot_services("a", SLOT_BACKGROUND)), self.actions)
+        self.assertEqual(self.operation()["phase"], "rolled_back")
+        self.assertNotIn("smoke", [a[0] for a in self.actions])
+        self.assertFalse(any(a[0] in {"pull", "backup", "up"} for a in self.actions))
+        self.assertFalse((self.root / "server-stage.json").exists())
+        state = json.loads(self.server._live_state_path.read_bytes())
+        self.assertEqual((state["slot"], state["release_id"]), ("a", "release-1"))
+        self.assertEqual(state["draining"],
+                         {"slot": "b", "release_id": "release-2", "images": self.new_images})
+
+    def test_down_backend_restores_routes_and_blocks_switch(self):
+        self.proxy_down_backend = "grpc_slots"
+        with self.assertRaisesRegex(MaintenanceBlocked, "Прокси отклонил переключение"):
+            self.switch()
+        sets = [c for c in self.proxy_commands if c.startswith("set server")]
+        self.assertEqual(sets[:8], self.weights("b"))
+        self.assertEqual(sets[8:16], self.weights("a"))
+        self.assertEqual(self.actions[-1],
+                         ("stop", "--timeout", "30", *self.server._slot_services("b", SLOT_WEB)))
+        self.assertEqual(self.operation()["phase"], "failed_ready")
+        self.assertEqual(json.loads(self.server._live_state_path.read_bytes()), self.state)
+        self.assertNotIn("smoke", [a[0] for a in self.actions])
+        self.assertFalse((self.root / "server-stage.json").exists())
+
+    def test_unready_consumer_group_rolls_back(self):
+        original_run = self.server.run
+
+        def one_group_unready(*args, **kwargs):
+            response = original_run(*args, **kwargs)
+            if args[:3] == ("exec", "-T", "kafka") and args[-1] == "confirmed_analytics":
+                response.stdout = b"GROUP           TOPIC\nconfirmed_analytics has no active members\n"
+            return response
+
+        with patch.object(self.server, "run", side_effect=one_group_unready):
+            with self.assertRaisesRegex(MaintenanceBlocked, "После переключения произошёл сбой"):
+                self.switch()
+        sets = [c for c in self.proxy_commands if c.startswith("set server")]
+        self.assertEqual(sets[:8], self.weights("b"))
+        self.assertEqual(sets[8:16], self.weights("a"))
+        self.assertEqual([a for a in self.actions if a[0] == "start"],
+                         [("start", *self.server._slot_services("a", SLOT_BACKGROUND))])
+        self.assertEqual([a for a in self.actions if a[0] == "stop"][-1],
+                         ("stop", "--timeout", "30", *self.server._slot_services("b", SLOT_BACKGROUND)))
+        state = json.loads(self.server._live_state_path.read_bytes())
+        self.assertEqual((state["slot"], state["release_id"]), ("a", "release-1"))
+        self.assertEqual(state["draining"],
+                         {"slot": "b", "release_id": "release-2", "images": self.new_images})
+        self.assertEqual(self.operation()["phase"], "rolled_back")
+
+    def test_background_ready_rejects_empty_or_missing_group(self):
+        for stdout in (b"", b"GROUP\nclient_session_facts\n"):
+            with self.subTest(stdout=stdout):
+                with patch.object(self.server, "run",
+                                  return_value=subprocess.CompletedProcess((), 0, stdout=stdout)):
+                    with self.assertRaisesRegex(MaintenanceBlocked, "Фоновые обработчики"):
+                        self.server._background_ready()
+
+    def test_effective_config_change_blocks_before_mutations(self):
+        self.config["services"]["backend-http-a"]["environment"] = {"MODE": "other"}
+        with self.assertRaisesRegex(MaintenanceBlocked, "Эффективная конфигурация Compose изменилась"):
+            self.switch()
+        self.assertEqual(self.mutations(), [])
+
+    def test_active_slot_image_mismatch_blocks_before_mutations(self):
+        self.bad_image_role = "backend-grpc"
+        with self.assertRaisesRegex(MaintenanceBlocked, "Образы работающего слота не совпадают"):
+            self.switch()
+        self.assertEqual(self.mutations(), [])
+
+    def test_target_slot_image_mismatch_fails_readiness(self):
+        def bad_target_image(container_id):
+            image = self.inspect_image(container_id)
+            return image.replace("sha256:", "sha256:0") if container_id == "cid-backend-grpc-b" else image
+
+        with patch.object(self.server, "docker_inspect_image", side_effect=bad_target_image):
+            with self.assertRaisesRegex(MaintenanceBlocked, "Новый слот не прошёл проверку готовности"):
+                self.switch()
+        self.assertEqual(self.actions[-1],
+                         ("stop", "--timeout", "30", *self.server._slot_services("b", SLOT_WEB)))
+        self.assertEqual(self.operation()["phase"], "failed_ready")
+        self.assertEqual(json.loads(self.server._live_state_path.read_bytes())["slot"], "a")
 
 
 if __name__ == "__main__":
