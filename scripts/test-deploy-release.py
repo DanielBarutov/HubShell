@@ -443,6 +443,95 @@ class DeployReleaseCliTests(unittest.TestCase):
             self.assertFalse((root / "active-release.json").exists())
             self.assertFalse((root / "v-new").exists())
 
+    def test_invalid_migration_stage_blocks_cli_before_delivery(self):
+        """Битый или неполный server-stage.json рядом с маркером блокирует следующий деплой."""
+        from server_deployment import LIVE_FLAG
+
+        script = Path(__file__).with_name("deploy-release.py")
+        images = {"HUBSHELL_BACKEND_IMAGE": "registry/backend@sha256:" + "a" * 64}
+        secret = "do-not-print-this-secret"
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "jobs"
+            root.mkdir(mode=0o700)
+            root.chmod(0o700)
+            earlier = root / "earlier-job"
+            earlier.mkdir(mode=0o700)
+            write_json(earlier / "migration-started.json", {"images": images})
+            env_file = Path(temp) / "stack.env"
+            env_file.write_text(f"HUBSHELL_TOKEN={secret}\n")
+            env_file.chmod(0o600)
+            required = [
+                "--public-key", str(Path(temp) / "key.pem"),
+                "--job-root", str(root),
+                "--env-file", str(env_file),
+                "--backend", "http://127.0.0.1:8100",
+                "--token-file", str(Path(temp) / "token.json"),
+                "--dockhand", "http://127.0.0.1:9000",
+                "--dockhand-token-file", str(Path(temp) / "dockhand.json"),
+            ]
+            cases = [
+                ("corrupt", b"not json"),
+                ("not ready", json.dumps({"ready": False, "backup_restore_verified": True, "images": images}).encode()),
+                ("backup not verified", json.dumps({"ready": True, "images": images}).encode()),
+                ("images mismatch", json.dumps({"ready": True, "backup_restore_verified": True, "images": {}}).encode()),
+            ]
+            for label, content in cases:
+                with self.subTest(label=label):
+                    (earlier / "server-stage.json").write_bytes(content)
+                    result = subprocess.run(
+                        [sys.executable, str(script), "--independent", "--release-id", "v-test", *required],
+                        capture_output=True, text=True, check=False, timeout=10,
+                        env={**os.environ, LIVE_FLAG: "0"},
+                    )
+                    self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+                    self.assertIn("Незавершённая миграция", result.stdout)
+                    self.assertNotIn(secret, result.stdout + result.stderr)
+            self.assertFalse((Path(temp) / "key.pem").exists())
+            self.assertFalse((Path(temp) / "token.json").exists())
+            self.assertFalse((root / "active-release.json").exists())
+            self.assertFalse((root / "v-test").exists())
+
+    def test_valid_migration_stage_allows_independent_deployment(self):
+        """Полный server-stage.json снимает блокировку и пускает деплой к загрузке релиза."""
+        deploy_independent = runner["deploy_independent"]
+        images = {"HUBSHELL_BACKEND_IMAGE": "registry/backend@sha256:" + "a" * 64}
+
+        class ReachedDownload(RuntimeError):
+            pass
+
+        def download(*unused):
+            raise ReachedDownload("download reached")
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "jobs"
+            root.mkdir(mode=0o700)
+            root.chmod(0o700)
+            earlier = root / "earlier-job"
+            earlier.mkdir(mode=0o700)
+            write_json(earlier / "migration-started.json", {"images": images})
+            write_json(
+                earlier / "server-stage.json",
+                {"ready": True, "backup_restore_verified": True, "images": images},
+            )
+            env_file = Path(temp) / "stack.env"
+            env_file.write_text("")
+            env_file.chmod(0o600)
+            args = types.SimpleNamespace(
+                release_id="v-test",
+                public_key=Path(temp) / "key.pem",
+                backend="http://127.0.0.1:8100",
+                token_file=Path(temp) / "token.json",
+                env_file=env_file,
+                dockhand="http://127.0.0.1:9000",
+                dockhand_token_file=Path(temp) / "dockhand.json",
+            )
+            with patch.dict(
+                deploy_independent.__globals__,
+                {"download_release": download, "mirror_directory": lambda: root},
+            ):
+                with self.assertRaises(ReachedDownload):
+                    deploy_independent(args, root)
+
 
 def live_bundle(release: str, commit: str, digest: str) -> dict:
     from client_release import COMPONENTS, IMAGE_ROOT
