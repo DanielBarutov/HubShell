@@ -698,6 +698,42 @@ class DeployLiveTests(unittest.TestCase):
         self.sync.assert_not_called()
         self.assertFalse((job / "report.json").exists())
 
+    def test_pending_rolling_back_operation_recovers_without_stage_report(self):
+        self.write_state()
+        write_json(
+            self.root / "live-operation.json",
+            {"release_id": "v-new", "from_slot": "a", "to_slot": "b", "phase": "rolling_back"},
+        )
+        original = FakeLiveServer.update_live
+
+        def update_live(server, version, smoke):
+            self.persist.assert_not_called()
+            self.sync.assert_not_called()
+            original(server, version, smoke)
+
+        with self.patches(), patch.object(FakeLiveServer, "update_live", update_live):
+            deploy_live(self.args, self.root)
+        self.assertEqual(self.servers[0].calls, [("update_live", "v-new")])
+        self.assert_published("v-new")
+
+    def test_failed_recovery_of_pending_operation_does_not_publish(self):
+        self.write_state()
+        write_json(
+            self.root / "live-operation.json",
+            {"release_id": "v-new", "from_slot": "a", "to_slot": "b", "phase": "rolling_back"},
+        )
+        self.fail_next = True
+        with self.patches():
+            with self.assertRaises(RuntimeError):
+                deploy_live(self.args, self.root)
+        self.assertEqual(self.servers[0].calls, [("update_live", "v-new")])
+        self.assertEqual(
+            json.loads((self.root / "v-new" / "report.json").read_bytes()),
+            {"phase": "failed", "success": False, "live": True, "release_id": "v-new"},
+        )
+        self.persist.assert_not_called()
+        self.sync.assert_not_called()
+
     def test_failed_live_smoke_preserves_successful_report(self):
         """
         Проверяет, что повторный запуск уже развёрнутого выпуска с упавшей
@@ -738,6 +774,26 @@ class DeployLiveTests(unittest.TestCase):
         self.assertEqual(self.persist.call_count, 2)
         self.assertEqual(self.sync.call_count, 2)
         self.assert_published("v-new")
+
+    def test_prepare_live_ignores_existing_plain_server_stage(self):
+        job = self.root / "v-new"
+        job.mkdir()
+        cases = [
+            ("plain", {"ready": True, "images": self.new["server"]["images"]}),
+            ("non-live", {"ready": True, "live": False, "images": self.new["server"]["images"]}),
+        ]
+        for label, report in cases:
+            with self.subTest(label=label):
+                self.servers.clear()
+                self.checkout.reset_mock()
+                self.persist.reset_mock()
+                self.sync.reset_mock()
+                (self.root / "live-state.json").unlink(missing_ok=True)
+                write_json(job / "server-stage.json", report)
+                with self.patches():
+                    deploy_live(self.args, self.root, prepare=True)
+                self.assertEqual(self.servers[0].calls, [("prepare_live", "v-new")])
+                self.assert_published("v-new")
 
     def test_prepare_live_refuses_other_release_or_invalid_stage_before_checkout(self):
         with self.patches():
