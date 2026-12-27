@@ -1,6 +1,7 @@
 """Compatibility metadata derivation and live-pair checks."""
 
 import copy
+import hashlib
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,11 +9,16 @@ from pathlib import Path
 from server_compatibility import compute_compatibility, validate_compatibility, validate_live_pair
 
 ROOT = Path(__file__).resolve().parents[1]
+SCHEMA_SOURCE = "CREATE TABLE guest_accounts (id text);\n"
 COMPAT = {
     "backendProtocol": 1,
     "databaseRevision": "20260102_0002",
     "v2Topics": ["v2.client-events", "v2.server-events"],
     "ciVerified": True,
+    "steamGuestSchema": hashlib.sha256(SCHEMA_SOURCE.encode()).hexdigest(),
+}
+LEGACY_COMPAT = {
+    key: value for key, value in COMPAT.items() if key not in ("ciVerified", "steamGuestSchema")
 }
 TOPICS = "--topic v2.server-events --topic v2.client-events\n"
 
@@ -32,6 +38,11 @@ class ServerCompatibilityTests(unittest.TestCase):
         self.migration("20260102_0002", '"20260101_0001"')
         self.compose.write_text(TOPICS)
         self.service.write_text('return {"backend_protocol": 1}\n')
+        self.schema = (
+            self.root / "steam-guest/src/HubShell.SteamGuest.Server/PostgresGuestAccountStore.cs"
+        )
+        self.schema.parent.mkdir(parents=True)
+        self.schema.write_text(SCHEMA_SOURCE)
 
     def tearDown(self):
         self.temp.cleanup()
@@ -60,10 +71,29 @@ class ServerCompatibilityTests(unittest.TestCase):
 
     def test_compute_compatibility_from_chain_topics_and_protocol(self):
         self.assertEqual(compute_compatibility(self.root), COMPAT)
-        validate_compatibility(compute_compatibility(ROOT))
+        real = compute_compatibility(ROOT)
+        validate_compatibility(real)
         self.assertEqual(
-            compute_compatibility(ROOT)["v2Topics"],
+            real["v2Topics"],
             ["v2.client-events", "v2.confirmed-domain-events", "v2.failed-events", "v2.server-events"],
+        )
+        self.assertEqual(
+            real["steamGuestSchema"],
+            hashlib.sha256(
+                (ROOT / "steam-guest/src/HubShell.SteamGuest.Server/PostgresGuestAccountStore.cs").read_bytes()
+            ).hexdigest(),
+        )
+
+    def test_compute_compatibility_rejects_missing_or_empty_steam_schema(self):
+        self.schema.unlink()
+        self.assert_fixed_error(
+            lambda: compute_compatibility(self.root),
+            "Steam guest schema is missing or empty",
+            "PostgresGuestAccountStore",
+        )
+        self.schema.write_text("")
+        self.assert_fixed_error(
+            lambda: compute_compatibility(self.root), "Steam guest schema is missing or empty"
         )
 
     def test_compute_compatibility_accepts_merges_and_rejects_two_heads(self):
@@ -95,11 +125,15 @@ class ServerCompatibilityTests(unittest.TestCase):
 
     def test_validate_compatibility_accepts_valid_and_rejects_invalid(self):
         validate_compatibility(COMPAT)
+        validate_compatibility(LEGACY_COMPAT)
         cases = (
             {**COMPAT, "extra": 1},
-            {key: value for key, value in COMPAT.items() if key != "ciVerified"},
             {**COMPAT, "ciVerified": False},
             {**COMPAT, "ciVerified": 1},
+            {**COMPAT, "steamGuestSchema": "E" * 64},
+            {**COMPAT, "steamGuestSchema": "e" * 63},
+            {**COMPAT, "steamGuestSchema": "g" * 64},
+            {**COMPAT, "steamGuestSchema": 64},
             {key: value for key, value in COMPAT.items() if key != "v2Topics"},
             {**COMPAT, "backendProtocol": True},
             {**COMPAT, "backendProtocol": 0},
@@ -121,8 +155,27 @@ class ServerCompatibilityTests(unittest.TestCase):
                     "topic-64",
                 )
 
+    def test_validate_compatibility_require_live_needs_ci_and_steam_schema(self):
+        cases = (
+            (LEGACY_COMPAT, "Live deployment requires signed CI verification"),
+            ({**COMPAT, "ciVerified": False}, "Live deployment requires signed CI verification"),
+            ({**COMPAT, "ciVerified": 1}, "Live deployment requires signed CI verification"),
+            (
+                {key: value for key, value in COMPAT.items() if key != "steamGuestSchema"},
+                "Live deployment requires steam guest schema",
+            ),
+            ({**COMPAT, "steamGuestSchema": "e" * 63}, "Live deployment requires steam guest schema"),
+        )
+        for case, message in cases:
+            with self.subTest(case=case):
+                self.assert_fixed_error(
+                    lambda case=case: validate_compatibility(case, require_live=True), message
+                )
+        validate_compatibility(COMPAT, require_live=True)
+
     def test_validate_live_pair_accepts_compatible_bundles_without_mutation(self):
         previous, next = self.bundle(1), self.bundle(2)
+        next["server"]["images"]["HUBSHELL_STEAM_GUEST_IMAGE"] = "steam-guest@sha256:" + "b" * 64
         snapshot = copy.deepcopy((previous, next))
         validate_live_pair(previous, next)
         self.assertEqual((previous, next), snapshot)
@@ -175,14 +228,34 @@ class ServerCompatibilityTests(unittest.TestCase):
                 self.assert_fixed_error(lambda: validate_live_pair(previous, next), message, *forbidden)
                 self.assertEqual((previous, next), snapshot)
 
-    def test_validate_live_pair_rejects_steam_guest_image_change(self):
+    def test_validate_live_pair_rejects_legacy_compatibility(self):
+        for side in (0, 1):
+            previous, next = self.bundle(1), self.bundle(2)
+            (previous, next)[side]["server"]["compatibility"] = {
+                **LEGACY_COMPAT,
+                "backendProtocol": (previous, next)[side]["server"]["compatibility"]["backendProtocol"],
+            }
+            with self.subTest(side=side, reason="no_ci"):
+                self.assert_fixed_error(
+                    lambda: validate_live_pair(previous, next),
+                    "Live deployment requires signed CI verification",
+                )
+            (previous, next)[side]["server"]["compatibility"]["ciVerified"] = True
+            with self.subTest(side=side, reason="no_steam_schema"):
+                self.assert_fixed_error(
+                    lambda: validate_live_pair(previous, next),
+                    "Live deployment requires steam guest schema",
+                )
+
+    def test_validate_live_pair_rejects_steam_guest_schema_change(self):
         previous, next = self.bundle(1), self.bundle(2)
-        digest = "steam-guest@sha256:" + "b" * 64
-        next["server"]["images"]["HUBSHELL_STEAM_GUEST_IMAGE"] = digest
+        schema = "f" * 64
+        next["server"]["compatibility"]["steamGuestSchema"] = schema
+        next["server"]["images"]["HUBSHELL_STEAM_GUEST_IMAGE"] = "steam-guest@sha256:" + "b" * 64
         self.assert_fixed_error(
             lambda: validate_live_pair(previous, next),
-            "Live deployment requires unchanged steam guest image",
-            digest,
+            "Live deployment requires compatible steam guest schema",
+            schema,
         )
 
 
