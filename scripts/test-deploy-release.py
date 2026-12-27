@@ -14,6 +14,7 @@ import uuid
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from client_update_cd import write_json
 from server_deployment import MaintenanceBlocked
 
 runner = runpy.run_path(str(Path(__file__).with_name("deploy-release.py")))
@@ -406,7 +407,13 @@ class FakeLiveServer:
         return {"slot": "b", "release_id": version}
 
     def prepare_live(self, version, smoke):
-        return self._stage("prepare_live", version, smoke)
+        result = self._stage("prepare_live", version, smoke)
+        write_json(self.state_root / "live-state.json", {"schemaVersion": 1, "slot": "a", "release_id": version})
+        write_json(
+            self.job / "server-stage.json",
+            {"release_id": version, "images": self.images, "ready": True, "live": True, "slot": "a"},
+        )
+        return result
 
     def update_live(self, version, smoke):
         return self._stage("update_live", version, smoke)
@@ -623,7 +630,23 @@ class DeployLiveTests(unittest.TestCase):
         self.persist.assert_not_called()
         self.sync.assert_not_called()
 
-    def test_prepare_live_requires_no_state_and_refuses_when_prepared(self):
+    def test_prepare_live_resumes_completion_after_client_sync_failure(self):
+        self.sync.side_effect = [subprocess.CalledProcessError(1, "sync"), None]
+        with self.patches():
+            with self.assertRaises(subprocess.CalledProcessError):
+                deploy_live(self.args, self.root, prepare=True)
+            self.assertFalse((self.root / "v-new" / "report.json").exists())
+            deploy_live(self.args, self.root, prepare=True)
+        self.assertEqual(len(self.servers), 2)
+        self.assertEqual(self.servers[0].calls, [("prepare_live", "v-new")])
+        self.assertEqual(self.servers[1].calls, [])
+        self.assertEqual(self.backend.ready_checks, 2)
+        self.assertEqual(self.checkout.call_count, 2)
+        self.assertEqual(self.persist.call_count, 2)
+        self.assertEqual(self.sync.call_count, 2)
+        self.assert_published("v-new")
+
+    def test_prepare_live_refuses_other_release_or_invalid_stage_before_checkout(self):
         with self.patches():
             deploy_live(self.args, self.root, prepare=True)
         self.assertEqual(self.downloads, [("v-new", self.mirror)])
@@ -631,11 +654,33 @@ class DeployLiveTests(unittest.TestCase):
         self.assertTrue(self.servers[0].live)
         self.assertEqual(self.servers[0].state_root, self.root)
         self.assert_published("v-new")
-        self.write_state()
-        with self.patches():
-            with self.assertRaisesRegex(MaintenanceBlocked, "подготовлен"):
-                deploy_live(self.args, self.root, prepare=True)
-        self.assertEqual(self.downloads, [("v-new", self.mirror)])
+        state_path = self.root / "live-state.json"
+        stage_path = self.root / "v-new" / "server-stage.json"
+        state = json.loads(state_path.read_bytes())
+        stage = json.loads(stage_path.read_bytes())
+        cases = [
+            ("other release", {**state, "release_id": "v-other"}, stage),
+            ("bad slot", state, {**stage, "slot": "b"}),
+            ("not ready", state, {**stage, "ready": False}),
+            ("wrong images", state, {**stage, "images": {}}),
+            ("missing stage", state, None),
+        ]
+        for label, saved_state, saved_stage in cases:
+            with self.subTest(label=label):
+                write_json(state_path, saved_state)
+                if saved_stage is None:
+                    stage_path.unlink(missing_ok=True)
+                else:
+                    write_json(stage_path, saved_stage)
+                self.checkout.reset_mock()
+                downloads, servers = len(self.downloads), len(self.servers)
+                with self.patches():
+                    with self.assertRaisesRegex(MaintenanceBlocked, "подготовлен"):
+                        deploy_live(self.args, self.root, prepare=True)
+                expected_downloads = downloads + (0 if label == "other release" else 1)
+                self.assertEqual(len(self.downloads), expected_downloads)
+                self.assertEqual(len(self.servers), servers)
+                self.checkout.assert_not_called()
 
 
 class RequestedDeploymentModeTests(unittest.TestCase):
