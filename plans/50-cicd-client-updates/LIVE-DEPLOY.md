@@ -117,28 +117,43 @@ N−1:
 ## Задачи и приёмка
 
 - [x] План и границы зафиксированы (этот документ).
-- [ ] Подписанные metadata совместимости серверного релиза (schema 2) с
-      `backendProtocol`, `v2TopicContracts`; schema 1 остаётся читаемой, но не
-      допускается в live.
-- [ ] Live-оверлей Compose: HAProxy-прокси с admin-сокетом в изолированной
-      сети, два слота, отдельные `operator-proxy-a/-b`, ротация gRPC-каналов.
-- [ ] `prepare_live` / `update_live` с допуском, фазами, переключением,
+- [x] Подписанные metadata совместимости серверного релиза (schema 2) с
+      `backendProtocol`, `v2Topics`, `steamGuestSchema`, `ciVerified`;
+      старый schema 2 и schema 1 читаются обычной доставкой, но не
+      допускаются в live без подтверждения пары.
+- [x] Live-оверлей Compose: HAProxy-прокси с admin-сокетом в изолированной
+      сети, два слота, отдельные `operator-proxy-a/-b`, Steam Guest
+      init/worker, ротация gRPC-каналов (`GAMECLUB_GRPC_MAX_CONNECTION_AGE_MS`
+      в live-слотах).
+- [x] `prepare_live` / `update_live` с допуском, фазами, переключением,
       передачей обработчиков, проверкой сессий, откатом и блокировкой
-      следующего релиза до освобождения старого слота.
-- [ ] CD CLI `--live` без общего barrier `client_updates`: проверяет пару
-      подписанных бандлов, вызывает live-этап, обновляет Dockhand и
-      `sync-client-release`.
-- [ ] Расширить `scripts/test-server-deployment.py` и
-      `scripts/test-deploy-release.py`: live при активных играх, отказ
-      неподтверждённой пары/смены схемы до stop, гонка старта в
-      maintenance-пути, сбой готовности, повтор после сбоя runner, откат после
-      записи на N, блокировка слота до drain.
-- [ ] `scripts/check-compose.py` проверяет live-оверлей; `DOCKER.md`,
-      контракты и инструкция отката обновлены.
+      следующего релиза до освобождения старого слота; `update_live`
+      проверяет образы active/target, эффективную конфигурацию Compose,
+      Kafka consumer groups, маршруты/статусы HAProxy и последним —
+      обработчики перед фиксацией.
+- [x] CD CLI `--prepare-live`/`--live` (и `--independent`): проверяет пару
+      подписанных бандлов, журнал операции/состояние/отчёт, вызывает live-этап,
+      обновляет Dockhand и `sync-client-release` из активного слота; повтор
+      после сбоя возобновляет операцию без повторной миграции/переключения.
+- [x] Расширены `scripts/test-server-deployment.py` (93 теста) и
+      `scripts/test-deploy-release.py` (59 тестов): live при активных играх,
+      отказ неподтверждённой пары/смены схемы до stop, гонка старта в
+      maintenance-пути, сбой готовности/прокси/Kafka, повтор после сбоя
+      runner/Dockhand, откат после записи на N, блокировка слота до drain,
+      повреждённые состояние/журнал/отчёт.
+- [x] `scripts/check-compose.py` проверяет live-оверлей; `DOCKER.md`,
+      контракты, план 50 и инструкция отката обновлены.
 - [ ] Стенд PostgreSQL+Kafka и реальный Windows предыдущего релиза:
       контрольная игра/деньги/пакеты, обрыв сети и повтор operation_id,
       сверка session_id, проводок, копеек, пакета и фактов; сравнение с
       контролем. Без этого live остаётся выключенным.
+- [ ] До включения live: закрыть два P2/P3 замечания финального Bughunter —
+      `_live_stage_complete` должен также требовать
+      `backup_restore_verified is True` и совпадения images с live-маркером;
+      CLI-тест `[]`/`null` live-stage должен проверять ветку без чужого
+      маркера. Также добавить контрольное V2-событие end-to-end, проверить
+      сборку Steam Guest (`dotnet`), реальные HAProxy/PostgreSQL/Kafka/Windows
+      и перенастроить наблюдаемость live-слотов.
 
 ## Проверки
 
@@ -155,3 +170,17 @@ N−1:
   проверяется тестами с подменённым subprocess.
 - Native Windows-клиент N−1 и реальные долгоживущие каналы требуют отдельного
   стенда; до этого live-режим выключен.
+
+## Фактическая проверка
+
+Linux (2026-12-27): `test-server-deployment.py` — 93 OK,
+`test-deploy-release.py` — 59 OK, `test-sync-client-release.py` — 20 OK,
+`test-server-compatibility.py` — 11 OK, `test-client-release.py` — 15 OK,
+`test-requested-deployment.py` — 4 OK, целевой
+`backend/tests/test_grpc_channel_rotation.py` — 8 OK, `check-compose.py` и
+`git diff --check` прошли. Tester добавил независимые регрессии; Bughunter
+провёл несколько раундов (26 итераций) с исправлением находок, финальный
+вердикт — `APPROVED` для выключенного live; два P2/P3 пункта выше остаются
+условиями включения. Live-флаг `HUBSHELL_LIVE_DEPLOY` не включался; реальные
+HAProxy/PostgreSQL/Kafka, контрольное V2-событие, Windows-канал N−1, сборка
+Steam Guest (`dotnet` отсутствует) и наблюдаемость слотов не проверялись.

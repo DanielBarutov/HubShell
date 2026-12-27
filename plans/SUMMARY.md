@@ -1,5 +1,28 @@
 # GameClub / HubShell — сводка проекта
 
+### 2026-12-27 — live-деплой при активных сессиях (TASK-100)
+
+Реализован отдельный выключенный по умолчанию live-путь релиза N при активных
+играх на N−1: подписанная совместимость пары бандлов (`backendProtocol`,
+`databaseRevision`, `v2Topics`, `steamGuestSchema`, `ciVerified`; schema 1 и
+старый schema 2 читаются обычной доставкой, но не допускаются в live),
+`compose.live.yml` с HAProxy-прокси, слотами `-a/-b`, отдельными Steam Guest
+init/worker, ротация gRPC-каналов (`GAMECLUB_GRPC_MAX_CONNECTION_AGE_MS`).
+`prepare_live`/`finalize_prepared_live`/`update_live` и CLI
+`--prepare-live`/`--live` обеспечивают допуск до изменений, проверку бэкапов
+без остановки, readiness HTTP/gRPC/frontend/steam/Kafka/образов/конфигурации,
+переключение маршрутов и фоновых обработчиков с проверкой сессий, drain
+старого слота, возобновляемый откат и повтор после сбоя runner/Dockhand.
+`sync-client-release --live-state` назначает клиентский релиз по активному
+слоту. Обновлены `DOCKER.md`, план 50 `LIVE-DEPLOY.md` и контракты.
+Проверено на Linux: script-наборы 93/59/20/11/15/4 + gRPC-ротация 8 OK,
+`check-compose.py` и `git diff --check`; Tester добавил независимые регрессии,
+Bughunter — несколько раундов до финального `APPROVED` для выключенного live.
+Не проверены: реальные HAProxy/PostgreSQL/Kafka/Windows, включённый live-флаг,
+контрольное V2-событие, сборка Steam Guest (`dotnet` отсутствует),
+наблюдаемость слотов; два остаточных P2/P3 и стендовая приёмка остаются
+условиями включения live.
+
 ### 2026-12-27 — свои процессы в заданиях (TASK-95)
 
 Оператор с `settings.manage` добавляет/отключает свои Windows-процессы

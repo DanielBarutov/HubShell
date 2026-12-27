@@ -1,5 +1,30 @@
 # Verification matrix
 
+### 2026-12-27 — TASK-100: live-развёртывание при активных сессиях
+
+Подготовлен и реализован выключенный по умолчанию live-путь: подписанная
+совместимость пары бандлов (`ciVerified`, `steamGuestSchema`, schema 1/старый
+schema 2 читаются обычной доставкой), `compose.live.yml` с HAProxy,
+двумя слотами и отдельными Steam Guest init/worker, `prepare_live`/
+`finalize_prepared_live`/`update_live` с фазами, drain, откатом, проверкой
+маршрутов/образов/эффективной конфигурации/сессий/Kafka consumer groups и
+повтором после сбоя runner/Dockhand; CLI `--prepare-live`/`--live`,
+`sync-client-release --live-state`, ротация gRPC-каналов
+(`GAMECLUB_GRPC_MAX_CONNECTION_AGE_MS`). Обновлены `DOCKER.md`,
+`plans/50-cicd-client-updates/LIVE-DEPLOY.md` и три `PRODUCT-CONTRACT.md`.
+
+Проверено на Linux: `test-server-deployment.py` — 93 OK,
+`test-deploy-release.py` — 59 OK, `test-sync-client-release.py` — 20 OK,
+`test-server-compatibility.py` — 11 OK, `test-client-release.py` — 15 OK,
+`test-requested-deployment.py` — 4 OK, `test_grpc_channel_rotation.py` — 8 OK,
+`python3 scripts/check-compose.py` и `git diff --check` прошли. Tester добавил
+независимые регрессии; Bughunter — 26 итераций, финальный `APPROVED` для
+выключенного live (остаточные P2/P3 условия включения перечислены в
+`LIVE-DEPLOY.md`). Не проверены: реальные HAProxy/PostgreSQL/Kafka, включённый
+`HUBSHELL_LIVE_DEPLOY`, контрольное V2-событие end-to-end, сборка Steam Guest
+(`dotnet` отсутствует), Windows-канал N−1, наблюдаемость live-слотов; live до
+стендовой приёмки не включать.
+
 ### 2026-12-27 — TASK-95: свои процессы в заданиях
 
 Проверено на Linux: backend targeted pytest — 177 passed/1 skipped (PostgreSQL
