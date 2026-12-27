@@ -19,7 +19,8 @@ from pathlib import Path
 from cd_http import JsonApi, persist_images
 from client_release import download_release, gui_component, release_id
 from client_update_cd import advance, save_report, write_json
-from server_deployment import ComposeServer, MaintenanceBlocked
+from server_compatibility import validate_live_pair
+from server_deployment import LIVE_FLAG, ComposeServer, MaintenanceBlocked
 
 PREFIX = "/api/v1/client-updates"
 
@@ -242,12 +243,94 @@ def deploy_independent(args, root: Path) -> None:
     print(f"Развёрнут и назначен выпуск {version}")
 
 
+def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
+    if os.environ.get(LIVE_FLAG) != "1":
+        raise MaintenanceBlocked("Live-деплой выключен.")
+    version = release_id(args.release_id)
+    state_path = root / "live-state.json"
+    if prepare:
+        if state_path.exists():
+            raise MaintenanceBlocked("Live-слот уже подготовлен.")
+        bundle = download_release(version, mirror_directory(), args.public_key)
+    else:
+        if not state_path.exists():
+            raise MaintenanceBlocked("Live-слот не подготовлен.")
+        state = json.loads(state_path.read_bytes())
+        if state.get("slot") not in {"a", "b"}:
+            raise MaintenanceBlocked("Некорректное состояние live-слота.")
+        previous = release_id(state["release_id"])
+        mirror = mirror_directory()
+        previous_bundle = download_release(previous, mirror, args.public_key)
+        bundle = download_release(version, mirror, args.public_key)
+        validate_live_pair(previous_bundle, bundle)
+    # shortcut: commit-addressed ids are checked against the signed commit; tag ids rely on signed releaseId.
+    if version.startswith("commit-") and version != f"commit-{bundle['server']['commit']}":
+        raise ValueError("Signed release does not match the requested commit.")
+    gui_component(bundle["client"])
+    repository = Path(__file__).resolve().parents[1]
+    checkout_release(repository, bundle["server"]["commit"])
+    images = bundle["server"]["images"]
+    job = root / version
+    if job.is_symlink():
+        raise ValueError("CD job cannot be a symlink")
+    job.mkdir(exist_ok=True, mode=0o700)
+    api = JsonApi(args.backend, args.token_file, refresh=True)
+
+    def smoke():
+        if api.request("GET", "/health/ready").get("status") != "ready":
+            raise ValueError("Backend не готов после live-этапа.")
+
+    server = ComposeServer(repository, args.env_file, job, images, live=True, state_root=root)
+    report = job / "server-stage.json"
+    try:
+        if prepare:
+            server.prepare_live(version, smoke)
+        elif report.exists():
+            saved = json.loads(report.read_bytes())
+            if (
+                saved.get("ready") is not True
+                or saved.get("images") != images
+                or saved.get("live") is not True
+            ):
+                raise ValueError("Ранее сохранённый отчёт не соответствует релизу.")
+            smoke()
+        else:
+            server.update_live(version, smoke)
+    except BaseException:
+        report_path = job / "report.json"
+        if not (report_path.exists() and json.loads(report_path.read_bytes()).get("success") is True):
+            write_json(report_path, {"phase": "failed", "success": False, "live": True, "release_id": version})
+        raise
+    persist_images(JsonApi(args.dockhand, args.dockhand_token_file), images)
+    subprocess.run(
+        [
+            sys.executable,
+            str(repository / "scripts/sync-client-release.py"),
+            "--public-key",
+            str(args.public_key),
+            "--job-root",
+            str(root / "client-sync"),
+            "--backend",
+            args.backend,
+            "--token-file",
+            str(args.token_file),
+            "--expected-release-id",
+            version,
+        ],
+        check=True,
+    )
+    write_json(job / "report.json", {"phase": "completed", "success": True, "live": True, "release_id": version})
+    print(f"Развёрнут live-выпуск {version}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--release-id", help="Default: resume the active job, then GitHub latest release"
     )
     parser.add_argument("--independent", action="store_true")
+    parser.add_argument("--live", action="store_true")
+    parser.add_argument("--prepare-live", action="store_true")
     parser.add_argument("--public-key", type=Path, required=True)
     parser.add_argument("--job-root", type=Path, required=True)
     parser.add_argument("--env-file", type=Path, required=True)
@@ -257,8 +340,11 @@ def main() -> int:
     parser.add_argument("--dockhand-token-file", type=Path, required=True)
     parser.add_argument("--timeout", type=float, default=7200)
     args = parser.parse_args()
-    if args.independent and not args.release_id:
-        parser.error("--independent requires an explicit --release-id")
+    if sum((args.independent, args.live, args.prepare_live)) > 1:
+        parser.error("--independent, --live and --prepare-live are mutually exclusive")
+    for flag, enabled in (("--independent", args.independent), ("--live", args.live), ("--prepare-live", args.prepare_live)):
+        if enabled and not args.release_id:
+            parser.error(f"{flag} requires an explicit --release-id")
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         raise ValueError("CD timeout must be positive")
     os.umask(0o077)
@@ -276,6 +362,12 @@ def main() -> int:
             return 1 if args.independent else 0
         if args.env_file.is_symlink() or args.env_file.stat().st_mode & 0o077:
             raise ValueError("The stack env file must be private (chmod 600)")
+        if args.live:
+            deploy_live(args, root)
+            return 0
+        if args.prepare_live:
+            deploy_live(args, root, prepare=True)
+            return 0
         if args.independent:
             deploy_independent(args, root)
             return 0
