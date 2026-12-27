@@ -323,33 +323,49 @@ def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
         raise ValueError("CD job cannot be a symlink")
     report = job / LIVE_STAGE
     operation = None
+    unfinished_operation = "Незавершённая live-операция не соответствует активному слоту."
     if not prepare and operation_path.exists():
         try:
             operation = json.loads(operation_path.read_bytes())
         except (ValueError, OSError):
-            raise MaintenanceBlocked("Незавершённая live-операция не соответствует активному слоту.") from None
+            raise MaintenanceBlocked(unfinished_operation) from None
         if not isinstance(operation, dict):
-            raise MaintenanceBlocked("Незавершённая live-операция не соответствует активному слоту.")
-        if operation.get("release_id") == version and operation.get("phase") == "rolling_back":
-            resume_rolling_back = True
-    saved = {} if resume_rolling_back or not report.exists() else json.loads(report.read_bytes())
+            raise MaintenanceBlocked(unfinished_operation)
+        phase = operation.get("phase")
+        if phase == "rolling_back":
+            if operation.get("release_id") == version:
+                resume_rolling_back = True
+        elif phase == "committing":
+            if (
+                operation.get("release_id") == version
+                and state.get("release_id") == version
+                and state["slot"] == operation.get("to_slot")
+            ):
+                # shortcut: при committing live-stage.json может быть битым; проверку выполняет update_live
+                resume_committing = True
+            else:
+                raise MaintenanceBlocked(unfinished_operation)
+    saved = (
+        {}
+        if resume_rolling_back or resume_committing or not report.exists()
+        else json.loads(report.read_bytes())
+    )
     if resume_prepared:
         if report.exists() and not _live_report_matches(state, saved, version, images):
             raise MaintenanceBlocked("Live-слот уже подготовлен.")
         resume_finalizing = not report.exists()
-    elif not prepare and not resume_rolling_back and report.exists() and not _live_report_matches(state, saved, version, images):
+    elif (
+        not prepare
+        and not resume_rolling_back
+        and not resume_committing
+        and report.exists()
+        and not _live_report_matches(state, saved, version, images)
+    ):
         raise ValueError("Ранее сохранённый отчёт не соответствует активному слоту.")
     # shortcut: без готового отчёта фазу и журнал разбирает server.update_live при восстановлении
-    if not prepare and not resume_rolling_back and report.exists() and operation is not None:
-        phase = operation.get("phase")
-        if (
-            operation.get("release_id") == version
-            and operation.get("to_slot") == state["slot"]
-            and phase == "committing"
-        ):
-            resume_committing = True
-        elif phase != "completed":
-            raise MaintenanceBlocked("Незавершённая live-операция не соответствует активному слоту.")
+    if not prepare and not resume_rolling_back and not resume_committing and report.exists() and operation is not None:
+        if operation.get("phase") != "completed":
+            raise MaintenanceBlocked(unfinished_operation)
     checkout_release(repository, bundle["server"]["commit"])
     job.mkdir(exist_ok=True, mode=0o700)
     api = JsonApi(args.backend, args.token_file, refresh=True)
@@ -386,9 +402,9 @@ def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
                 try:
                     finished = json.loads(operation_path.read_bytes())
                 except (ValueError, OSError):
-                    raise MaintenanceBlocked("Незавершённая live-операция не соответствует активному слоту.") from None
-                if finished.get("phase") != "completed":
-                    raise MaintenanceBlocked("Незавершённая live-операция не соответствует активному слоту.")
+                    raise MaintenanceBlocked(unfinished_operation) from None
+                if not isinstance(finished, dict) or finished.get("phase") != "completed":
+                    raise MaintenanceBlocked(unfinished_operation)
     except BaseException:
         report_path = job / "report.json"
         if not (report_path.exists() and json.loads(report_path.read_bytes()).get("success") is True):
