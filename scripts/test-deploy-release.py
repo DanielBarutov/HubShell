@@ -940,6 +940,115 @@ class DeployLiveTests(unittest.TestCase):
         self.assertEqual(self.servers[0].calls, [("prepare_live", "v-new")])
         self.assert_published("v-new")
 
+    def test_prepare_live_resumes_after_live_state_before_stage(self):
+        self.write_state("v-new", "a")
+        job = self.root / "v-new"
+        job.mkdir()
+        write_json(job / "live-migration-started.json", {"images": self.new["server"]["images"], "live": True})
+        check = Mock(wraps=runner["ensure_no_unfinished_migrations"])
+        with patch.dict(deploy_live.__globals__, {"ensure_no_unfinished_migrations": check}):
+            with patch.object(FakeLiveServer, "prepare_live", side_effect=AssertionError("unexpected prepare_live")):
+                with self.patches():
+                    deploy_live(self.args, self.root, prepare=True)
+        check.assert_called_once_with(self.root, allow_live_job=job)
+        self.assertEqual(self.servers[0].calls, [("finalize_prepared_live", "v-new")])
+        self.assertEqual(self.backend.ready_checks, 1)
+        self.assert_published("v-new")
+
+    def test_prepare_live_blocks_live_migration_marker_of_other_job_before_download(self):
+        self.write_state("v-new", "a")
+        job = self.root / "v-new"
+        job.mkdir()
+        write_json(job / "live-migration-started.json", {"images": self.new["server"]["images"], "live": True})
+        earlier = self.root / "earlier-job"
+        earlier.mkdir()
+        write_json(earlier / "live-migration-started.json", {"release_id": "v-old"})
+        with self.patches():
+            with self.assertRaisesRegex(MaintenanceBlocked, "Незавершённая миграция"):
+                deploy_live(self.args, self.root, prepare=True)
+        self.assertEqual(self.downloads, [])
+        self.checkout.assert_not_called()
+        self.assertEqual(self.servers, [])
+        self.persist.assert_not_called()
+        self.sync.assert_not_called()
+
+    def test_interrupted_rolling_back_with_ready_stage_delegates_to_update_live(self):
+        self.write_state("v-new", "b")
+        job = self.root / "v-new"
+        job.mkdir()
+        write_json(
+            job / LIVE_STAGE,
+            {
+                "release_id": "v-new", "slot": "b", "ready": True, "live": True,
+                "images": self.new["server"]["images"],
+            },
+        )
+        write_json(
+            self.root / "live-operation.json",
+            {"release_id": "v-new", "from_slot": "a", "to_slot": "b", "phase": "rolling_back"},
+        )
+        def update_live(server, version, smoke):
+            server.calls.append(("update_live", version))
+            raise MaintenanceBlocked("откат")
+
+        with self.patches(), patch.object(FakeLiveServer, "update_live", update_live):
+            with self.assertRaisesRegex(MaintenanceBlocked, "откат"):
+                deploy_live(self.args, self.root)
+        self.assertEqual(self.servers[0].calls, [("update_live", "v-new")])
+        self.persist.assert_not_called()
+        self.sync.assert_not_called()
+        report = job / "report.json"
+        self.assertTrue(not report.exists() or json.loads(report.read_bytes()).get("success") is not True)
+
+    def test_interrupted_rolling_back_with_restored_state_delegates_to_update_live(self):
+        self.write_state("v-old", "a")
+        state_path = self.root / "live-state.json"
+        state = json.loads(state_path.read_bytes())
+        state["draining"] = {
+            "slot": "b", "release_id": "v-new", "images": self.new["server"]["images"],
+        }
+        write_json(state_path, state)
+        write_json(
+            self.root / "live-operation.json",
+            {"release_id": "v-new", "from_slot": "a", "to_slot": "b", "phase": "rolling_back"},
+        )
+        def update_live(server, version, smoke):
+            server.calls.append(("update_live", version))
+            raise MaintenanceBlocked("откат")
+
+        with self.patches(), patch.object(FakeLiveServer, "update_live", update_live):
+            with self.assertRaisesRegex(MaintenanceBlocked, "откат"):
+                deploy_live(self.args, self.root)
+        self.assertEqual(self.servers[0].calls, [("update_live", "v-new")])
+        self.persist.assert_not_called()
+        self.sync.assert_not_called()
+
+    def test_live_stage_with_other_release_id_is_rejected_before_publishing(self):
+        stage = {
+            "release_id": "v-old", "slot": "b", "ready": True, "live": True,
+            "images": self.new["server"]["images"],
+        }
+        for prepare in (False, True):
+            with self.subTest(prepare=prepare):
+                job = self.root / "v-new"
+                job.mkdir(exist_ok=True)
+                write_json(job / LIVE_STAGE, stage)
+                self.write_state("v-new", "b")
+                self.checkout.reset_mock()
+                self.persist.reset_mock()
+                self.sync.reset_mock()
+                self.servers.clear()
+                with self.patches():
+                    error = MaintenanceBlocked if prepare else ValueError
+                    message = "подготовлен" if prepare else "не соответствует активному слоту"
+                    with self.assertRaisesRegex(error, message):
+                        deploy_live(self.args, self.root, prepare=prepare)
+                self.checkout.assert_not_called()
+                self.assertEqual(self.servers, [])
+                self.persist.assert_not_called()
+                self.sync.assert_not_called()
+                self.assertFalse((job / "report.json").exists())
+
 
 class RequestedDeploymentModeTests(unittest.TestCase):
     def test_requested_deployment_passes_live_mode_flags_to_release_cli(self):
