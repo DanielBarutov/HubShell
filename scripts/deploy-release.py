@@ -251,22 +251,23 @@ def _live_report_matches(state: dict, saved: dict, version: str, images: dict) -
         and state.get("slot") in {"a", "b"}
         and state.get("slot") == saved.get("slot")
         and state.get("images") == images == saved.get("images")
+        and saved.get("release_id") == version
         and saved.get("live") is True
         and saved.get("ready") is True
     )
 
 
 def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
-    if os.environ.get(LIVE_FLAG) != "1":
-        raise MaintenanceBlocked("Live-деплой выключен.")
     version = release_id(args.release_id)
-    ensure_no_unfinished_migrations(root)
     state_path = root / "live-state.json"
     operation_path = root / "live-operation.json"
+    job = root / version
     resume_prepared = False
     resume_finalizing = False
+    resume_rolling_back = False
     resume_committing = False
     if prepare:
+        allow_live_job = None
         if state_path.exists():
             try:
                 state = json.loads(state_path.read_bytes())
@@ -279,6 +280,13 @@ def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
             ):
                 raise MaintenanceBlocked("Live-слот уже подготовлен.")
             resume_prepared = True
+            allow_live_job = job
+        ensure_no_unfinished_migrations(root, allow_live_job=allow_live_job)
+    else:
+        ensure_no_unfinished_migrations(root)
+    if os.environ.get(LIVE_FLAG) != "1":
+        raise MaintenanceBlocked("Live-деплой выключен.")
+    if prepare:
         bundle = download_release(version, mirror_directory(), args.public_key)
     else:
         if not state_path.exists():
@@ -304,26 +312,28 @@ def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
     gui_component(bundle["client"])
     repository = Path(__file__).resolve().parents[1]
     images = bundle["server"]["images"]
-    job = root / version
     if job.is_symlink():
         raise ValueError("CD job cannot be a symlink")
     report = job / LIVE_STAGE
     saved = json.loads(report.read_bytes()) if report.exists() else {}
-    if resume_prepared:
-        if report.exists() and (
-            not _live_report_matches(state, saved, version, images)
-            or saved.get("release_id") != version
-        ):
-            raise MaintenanceBlocked("Live-слот уже подготовлен.")
-        resume_finalizing = not report.exists()
-    elif not prepare and report.exists() and not _live_report_matches(state, saved, version, images):
-        raise ValueError("Ранее сохранённый отчёт не соответствует активному слоту.")
-    # shortcut: без готового отчёта фазу и журнал разбирает server.update_live при восстановлении
-    if not prepare and report.exists() and operation_path.exists():
+    operation = None
+    if not prepare and operation_path.exists():
         try:
             operation = json.loads(operation_path.read_bytes())
         except (ValueError, OSError):
             raise MaintenanceBlocked("Незавершённая live-операция не соответствует активному слоту.") from None
+        if not isinstance(operation, dict):
+            raise MaintenanceBlocked("Незавершённая live-операция не соответствует активному слоту.")
+        if operation.get("release_id") == version and operation.get("phase") == "rolling_back":
+            resume_rolling_back = True
+    if resume_prepared:
+        if report.exists() and not _live_report_matches(state, saved, version, images):
+            raise MaintenanceBlocked("Live-слот уже подготовлен.")
+        resume_finalizing = not report.exists()
+    elif not prepare and not resume_rolling_back and report.exists() and not _live_report_matches(state, saved, version, images):
+        raise ValueError("Ранее сохранённый отчёт не соответствует активному слоту.")
+    # shortcut: без готового отчёта фазу и журнал разбирает server.update_live при восстановлении
+    if not prepare and not resume_rolling_back and report.exists() and operation is not None:
         phase = operation.get("phase")
         if (
             operation.get("release_id") == version
@@ -350,7 +360,7 @@ def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
                 smoke()
             else:
                 server.prepare_live(version, smoke)
-        elif resume_committing or not report.exists():
+        elif resume_rolling_back or resume_committing or not report.exists():
             server.update_live(version, smoke)
         else:
             smoke()
@@ -437,7 +447,8 @@ def main() -> int:
             return 1 if (args.independent or args.live or args.prepare_live) else 0
         if args.env_file.is_symlink() or args.env_file.stat().st_mode & 0o077:
             raise ValueError("The stack env file must be private (chmod 600)")
-        ensure_no_unfinished_migrations(root)
+        if not args.prepare_live:
+            ensure_no_unfinished_migrations(root)
         if args.live:
             deploy_live(args, root)
             return 0
