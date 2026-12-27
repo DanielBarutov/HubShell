@@ -192,6 +192,8 @@ class ServerDeploymentTests(unittest.TestCase):
         self.assertEqual(report["round_id"], self.value["round_id"])
         self.assertEqual(report["images"], self.server.images)
         self.assertTrue((self.root / "migration-started.json").exists())
+        self.assertTrue(report["backup_restore_verified"])
+        self.assertNotIn("live", report)
         self.actions.clear()
         self.server.update(self.value, self.smoke)
         self.assertEqual(self.actions, [("smoke",)])
@@ -211,7 +213,26 @@ class ServerDeploymentTests(unittest.TestCase):
                 stage.write_text(content if isinstance(content, str) else json.dumps(content))
                 self.actions.clear()
                 with self.assertRaisesRegex(
-                    MaintenanceBlocked, "Предыдущая миграция требует ручной проверки перед повтором."
+                    MaintenanceBlocked, "Ранее сохранённый отчёт не соответствует релизу."
+                ):
+                    self.server.update(self.value, self.smoke)
+                self.assertEqual(self.actions, [])
+
+    def test_unverified_or_live_stage_report_blocks_retry_before_compose(self):
+        self.server.update(self.value, self.smoke)
+        stage = self.root / "server-stage.json"
+        saved = json.loads(stage.read_bytes())
+        cases = [
+            ("backup false", {**saved, "backup_restore_verified": False}),
+            ("backup missing", {k: v for k, v in saved.items() if k != "backup_restore_verified"}),
+            ("live", {**saved, "live": True}),
+        ]
+        for label, report in cases:
+            with self.subTest(label=label):
+                stage.write_text(json.dumps(report))
+                self.actions.clear()
+                with self.assertRaisesRegex(
+                    MaintenanceBlocked, "Ранее сохранённый отчёт не соответствует релизу."
                 ):
                     self.server.update(self.value, self.smoke)
                 self.assertEqual(self.actions, [])

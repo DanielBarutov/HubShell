@@ -208,6 +208,8 @@ class ComposeServer:
             report = None
         if isinstance(report, dict) and (
             report.get("ready") is True
+            and report.get("backup_restore_verified") is True
+            and report.get("live") is not True
             and report.get("images") == self.images
             and report.get("deployment_id") == deployment["id"]
             and report.get("round_id") == deployment["round_id"]
@@ -215,7 +217,7 @@ class ComposeServer:
             smoke()
             return
         if stage.exists():
-            raise MaintenanceBlocked("Предыдущая миграция требует ручной проверки перед повтором.")
+            raise MaintenanceBlocked("Ранее сохранённый отчёт не соответствует релизу.")
         self._update(smoke, {"deployment_id": deployment["id"], "round_id": deployment["round_id"]})
 
     def update_idle(self, smoke) -> None:

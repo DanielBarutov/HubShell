@@ -255,6 +255,8 @@ def deploy_independent(args, root: Path) -> None:
 
 
 def _live_report_matches(state: dict, saved: dict, version: str, images: dict) -> bool:
+    if not isinstance(saved, dict) or not isinstance(state, dict):
+        return False
     return (
         state.get("release_id") == version
         and state.get("slot") in {"a", "b"}

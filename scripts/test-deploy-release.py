@@ -106,6 +106,7 @@ class FakeDockhand:
 
     def request(self, method, path, body=None):
         if method == "PUT":
+            self.puts = getattr(self, "puts", 0) + 1
             if self.fail_once:
                 self.fail_once = False
                 raise RuntimeError("dockhand failed")
@@ -203,7 +204,7 @@ class DeployReleaseTests(unittest.TestCase):
         self.assertEqual(self.backend.value["id"], saved_id)
         self.assertEqual(len(self.backend.creations), 1)
 
-    def test_barrier_resumes_after_dockhand_failure_without_repeating_server_stage(self):
+    def use_real_compose(self):
         images = self.bundle["server"]["images"]
         compose = ComposeServer(self.job, self.job / "stack.env", self.job, images)
         actions = []
@@ -232,7 +233,12 @@ class DeployReleaseTests(unittest.TestCase):
             actions.append(("backup", *args))
 
         compose.run, compose.backup = run, backup
-        self.server, self.dockhand = compose, FakeDockhand(fail_once=True)
+        self.server = compose
+        return actions
+
+    def test_barrier_resumes_after_dockhand_failure_without_repeating_server_stage(self):
+        actions = self.use_real_compose()
+        self.dockhand = FakeDockhand(fail_once=True)
 
         with self.assertRaisesRegex(RuntimeError, "dockhand failed"):
             self.run_job()
@@ -240,7 +246,7 @@ class DeployReleaseTests(unittest.TestCase):
         self.assertTrue(stage["ready"] and stage["backup_restore_verified"])
         self.assertEqual(stage["deployment_id"], self.backend.value["id"])
         self.assertEqual(stage["round_id"], self.backend.value["round_id"])
-        self.assertEqual(stage["images"], images)
+        self.assertEqual(stage["images"], self.bundle["server"]["images"])
         self.assertEqual(
             [action[0] for action in actions],
             ["config", "pull", "stop", "backup", "backup", "run", "up", "exec", "exec"],
@@ -260,6 +266,34 @@ class DeployReleaseTests(unittest.TestCase):
         self.assertEqual(self.backend.ready_checks, 2)
         self.assertEqual(len(self.dockhand.variables), 3)
         self.assertTrue(json.loads((self.job / "report.json").read_bytes())["success"])
+
+    def test_barrier_rejects_unverified_or_live_stage_report_before_publication(self):
+        for label, change in (
+            ("backup false", {"backup_restore_verified": False}),
+            ("live", {"live": True}),
+        ):
+            with self.subTest(label=label):
+                self.tearDown()
+                self.setUp()
+                actions = self.use_real_compose()
+                self.dockhand = FakeDockhand(fail_once=True)
+                with self.assertRaisesRegex(RuntimeError, "dockhand failed"):
+                    self.run_job()
+                stage = self.job / "server-stage.json"
+                report = json.loads(stage.read_bytes())
+                stage.write_text(json.dumps({**report, **change}))
+                self.assertTrue((self.job / "migration-started.json").exists())
+                before, puts, backend_actions = len(actions), self.dockhand.puts, self.backend.actions
+                with self.assertRaisesRegex(
+                    MaintenanceBlocked, "Ранее сохранённый отчёт не соответствует релизу."
+                ):
+                    self.run_job()
+                self.assertEqual(len(actions), before)
+                self.assertEqual(self.dockhand.puts, puts)
+                self.assertEqual(self.dockhand.variables, [])
+                self.assertEqual(self.backend.actions, backend_actions)
+                self.assertNotIn("server-ready", self.backend.actions)
+                self.assertNotIn("authorize", self.backend.actions)
 
     def test_timeout_reports_incomplete_without_clearing_backend_state(self):
         with self.assertRaises(TimeoutError):
@@ -494,6 +528,50 @@ class DeployReleaseCliTests(unittest.TestCase):
             self.assertFalse((Path(temp) / "token.json").exists())
             self.assertFalse((root / "active-release.json").exists())
             self.assertFalse((root / "v-test").exists())
+
+    def test_non_object_live_stage_blocks_cli_prepare_before_delivery(self):
+        """Не-объект в live-stage.json при подготовленном слоте блокирует CLI с кодом 3."""
+        from server_deployment import LIVE_FLAG
+
+        script = Path(__file__).with_name("deploy-release.py")
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "jobs"
+            root.mkdir(mode=0o700)
+            root.chmod(0o700)
+            job = root / "v-new"
+            job.mkdir(mode=0o700)
+            other = root / "v-other"
+            other.mkdir(mode=0o700)
+            (other / "live-migration-started.json").write_text("{}")
+            write_json(
+                root / "live-state.json",
+                {"schemaVersion": 1, "slot": "a", "release_id": "v-new", "images": {}},
+            )
+            env_file = Path(temp) / "stack.env"
+            env_file.write_text("")
+            env_file.chmod(0o600)
+            required = [
+                "--prepare-live", "--release-id", "v-new",
+                "--public-key", str(Path(temp) / "key.pem"),
+                "--job-root", str(root),
+                "--env-file", str(env_file),
+                "--backend", "http://127.0.0.1:8100",
+                "--token-file", str(Path(temp) / "token.json"),
+                "--dockhand", "http://127.0.0.1:9000",
+                "--dockhand-token-file", str(Path(temp) / "dockhand.json"),
+            ]
+            for label, content in (("list", "[]"), ("null", "null")):
+                with self.subTest(label=label):
+                    (other / LIVE_STAGE).write_text(content)
+                    (job / LIVE_STAGE).write_text(content)
+                    result = subprocess.run(
+                        [sys.executable, str(script), *required],
+                        capture_output=True, text=True, check=False, timeout=15,
+                        env={**os.environ, LIVE_FLAG: "1"},
+                    )
+                    self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+                    self.assertIn("Незавершённая миграция требует ручной проверки.", result.stdout)
+                    self.assertFalse((job / "report.json").exists())
 
     def test_valid_migration_stage_allows_independent_deployment(self):
         """Полный server-stage.json снимает блокировку и пускает деплой к загрузке релиза."""
@@ -1089,6 +1167,8 @@ class DeployLiveTests(unittest.TestCase):
             ("not ready", state, {**stage, "ready": False}),
             ("wrong images", state, {**stage, "images": {}}),
             ("plain stage", state, {"ready": True, "images": self.new["server"]["images"]}),
+            ("list stage", state, []),
+            ("null stage", state, None),
         ]
         for label, saved_state, saved_stage in cases:
             with self.subTest(label=label):
@@ -1459,30 +1539,38 @@ class DeployLiveTests(unittest.TestCase):
                 self.assertFalse((job / "report.json").exists())
 
     def test_live_stage_with_other_release_id_is_rejected_before_publishing(self):
-        stage = {
-            "release_id": "v-old", "slot": "b", "ready": True, "live": True,
-            "images": self.new["server"]["images"],
-        }
-        for prepare in (False, True):
-            with self.subTest(prepare=prepare):
-                job = self.root / "v-new"
-                job.mkdir(exist_ok=True)
-                write_json(job / LIVE_STAGE, stage)
-                self.write_state("v-new", "b")
-                self.checkout.reset_mock()
-                self.persist.reset_mock()
-                self.sync.reset_mock()
-                self.servers.clear()
-                with self.patches():
-                    error = MaintenanceBlocked if prepare else ValueError
-                    message = "подготовлен" if prepare else "не соответствует активному слоту"
-                    with self.assertRaisesRegex(error, message):
-                        deploy_live(self.args, self.root, prepare=prepare)
-                self.checkout.assert_not_called()
-                self.assertEqual(self.servers, [])
-                self.persist.assert_not_called()
-                self.sync.assert_not_called()
-                self.assertFalse((job / "report.json").exists())
+        cases = [
+            (
+                "other release",
+                {
+                    "release_id": "v-old", "slot": "b", "ready": True, "live": True,
+                    "images": self.new["server"]["images"],
+                },
+            ),
+            ("list stage", []),
+            ("null stage", None),
+        ]
+        for label, stage in cases:
+            for prepare in (False, True):
+                with self.subTest(label=label, prepare=prepare):
+                    job = self.root / "v-new"
+                    job.mkdir(exist_ok=True)
+                    write_json(job / LIVE_STAGE, stage)
+                    self.write_state("v-new", "b")
+                    self.checkout.reset_mock()
+                    self.persist.reset_mock()
+                    self.sync.reset_mock()
+                    self.servers.clear()
+                    with self.patches():
+                        error = MaintenanceBlocked if prepare else ValueError
+                        message = "подготовлен" if prepare else "не соответствует активному слоту"
+                        with self.assertRaisesRegex(error, message):
+                            deploy_live(self.args, self.root, prepare=prepare)
+                    self.checkout.assert_not_called()
+                    self.assertEqual(self.servers, [])
+                    self.persist.assert_not_called()
+                    self.sync.assert_not_called()
+                    self.assertFalse((job / "report.json").exists())
 
     def assert_retry_loads_original_release(self, phase):
         old, new = copy.deepcopy(self.old), copy.deepcopy(self.new)
