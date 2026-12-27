@@ -3,6 +3,7 @@
 import copy
 import datetime
 import json
+import os
 import runpy
 import subprocess
 import tempfile
@@ -10,13 +11,16 @@ import types
 import unittest
 import uuid
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
+from server_deployment import MaintenanceBlocked
 
 runner = runpy.run_path(str(Path(__file__).with_name("deploy-release.py")))
 run_delivery = runner["run_delivery"]
 select_release = runner["select_release"]
 checkout_release = runner["checkout_release"]
 mirror_directory = runner["mirror_directory"]
+deploy_live = runner["deploy_live"]
 
 
 class FakeBackend:
@@ -28,6 +32,7 @@ class FakeBackend:
 
     def request(self, method, path, body=None):
         if path == "/health/ready":
+            self.ready_checks = getattr(self, "ready_checks", 0) + 1
             return {"status": "ready"}
         if method == "POST" and path == "/api/v1/client-updates":
             self.creations.append(copy.deepcopy(body))
@@ -264,6 +269,246 @@ class DeployReleaseTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 checkout_release(self.job, "a" * 40)
         self.assertEqual(git.call_count, 1)
+
+
+def live_bundle(release: str, commit: str, digest: str) -> dict:
+    from client_release import COMPONENTS, IMAGE_ROOT
+
+    return {
+        "client": {
+            "releaseId": release,
+            "schemaVersion": 2,
+            "commit": commit,
+            "runtime": "win-x64",
+            "archiveSha256": digest * 64,
+            "archiveBytes": 100,
+            "minBackendProtocol": 1,
+            "maxBackendProtocol": 1,
+            "minUpdaterProtocol": 1,
+            "maxUpdaterProtocol": 1,
+            "components": [
+                {
+                    "name": "gui",
+                    "fileName": "HubShell.exe",
+                    "sha256": digest * 64,
+                    "bytes": 100,
+                    "protocol": 1,
+                    "minPeerProtocol": 1,
+                    "maxPeerProtocol": 1,
+                }
+            ],
+        },
+        "server": {
+            "schemaVersion": 2,
+            "releaseId": release,
+            "commit": commit,
+            "images": {
+                f"HUBSHELL_{component}_IMAGE": f"{IMAGE_ROOT}/{name}@sha256:{digest * 64}"
+                for component, name in COMPONENTS.items()
+            },
+            "compatibility": {
+                "backendProtocol": 1,
+                "databaseRevision": "rev1",
+                "v2Topics": ["v2.client-events"],
+            },
+        },
+    }
+
+
+class FakeLiveServer:
+    def __init__(self, repository, env_file, job, images, *, live=False, state_root=None):
+        self.repository, self.env_file, self.job, self.images = repository, env_file, job, images
+        self.live, self.state_root = live, state_root
+        self.calls = []
+        self.fail = False
+
+    def _stage(self, name, version, smoke):
+        self.calls.append((name, version))
+        if self.fail:
+            raise RuntimeError("live stage failed")
+        smoke()
+        return {"slot": "b", "release_id": version}
+
+    def prepare_live(self, version, smoke):
+        return self._stage("prepare_live", version, smoke)
+
+    def update_live(self, version, smoke):
+        return self._stage("update_live", version, smoke)
+
+    def update_idle(self, smoke):
+        self.calls.append(("update_idle",))
+
+
+class DeployLiveTests(unittest.TestCase):
+    def setUp(self):
+        from server_deployment import LIVE_FLAG
+
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name)
+        self.mirror = self.root / "mirror"
+        self.mirror.mkdir()
+        self.old = live_bundle("v-old", "a" * 40, "a")
+        self.new = live_bundle("v-new", "b" * 40, "b")
+        self.backend = FakeBackend()
+        self.servers = []
+        self.mirror_calls = 0
+        self.downloads = []
+        self.fail_next = False
+        self.checkout = Mock()
+        self.persist = Mock()
+        self.sync = Mock()
+        self.args = types.SimpleNamespace(
+            release_id="v-new",
+            public_key=self.root / "key.pem",
+            backend="http://127.0.0.1:8100",
+            token_file=self.root / "token.json",
+            env_file=self.root / "stack.env",
+            dockhand="http://127.0.0.1:9000",
+            dockhand_token_file=self.root / "dockhand.json",
+        )
+        env = patch.dict(os.environ, {LIVE_FLAG: "1"})
+        env.start()
+        self.addCleanup(env.stop)
+        self.addCleanup(self.temporary.cleanup)
+
+    def write_state(self):
+        (self.root / "live-state.json").write_text(
+            json.dumps({"schemaVersion": 1, "slot": "a", "release_id": "v-old"})
+        )
+
+    def patches(self, bundles=None):
+        bundles = bundles or {"v-old": self.old, "v-new": self.new}
+
+        def download(version, mirror, public_key):
+            self.downloads.append((version, mirror))
+            return copy.deepcopy(bundles[version])
+
+        def mirror():
+            self.mirror_calls += 1
+            return self.mirror
+
+        def compose(*positionals, **keywords):
+            server = FakeLiveServer(*positionals, **keywords)
+            server.fail = self.fail_next
+            self.servers.append(server)
+            return server
+
+        return patch.dict(
+            deploy_live.__globals__,
+            {
+                "download_release": download,
+                "mirror_directory": mirror,
+                "checkout_release": self.checkout,
+                "ComposeServer": compose,
+                "JsonApi": lambda *unused, **kwargs: self.backend,
+                "persist_images": self.persist,
+                "subprocess": types.SimpleNamespace(run=self.sync),
+            },
+        )
+
+    def assert_published(self, version):
+        self.assertEqual(
+            self.persist.call_args.args[1],
+            self.new["server"]["images"] if version == "v-new" else self.old["server"]["images"],
+        )
+        command = self.sync.call_args.args[0]
+        self.assertTrue(command[1].endswith("scripts/sync-client-release.py"))
+        self.assertEqual(command[command.index("--expected-release-id") + 1], version)
+        self.assertTrue(self.sync.call_args.kwargs["check"])
+        self.assertEqual(
+            json.loads((self.root / version / "report.json").read_bytes()),
+            {"phase": "completed", "success": True, "live": True, "release_id": version},
+        )
+
+    def test_live_update_preserves_active_games_and_skips_client_updates(self):
+        self.write_state()
+        with self.patches():
+            deploy_live(self.args, self.root)
+        self.assertEqual(
+            self.downloads, [("v-old", self.mirror), ("v-new", self.mirror)]
+        )
+        self.assertEqual(self.servers[0].calls, [("update_live", "v-new")])
+        self.assertTrue(self.servers[0].live)
+        self.assertEqual(self.servers[0].state_root, self.root)
+        self.assertEqual(self.backend.ready_checks, 1)
+        self.assertEqual(self.backend.creations, [])
+        self.assertEqual(self.backend.actions, [])
+        self.checkout.assert_called_once()
+        self.assert_published("v-new")
+
+    def test_unconfirmed_pair_is_rejected_before_checkout_or_compose(self):
+        self.write_state()
+        self.old["server"]["compatibility"]["databaseRevision"] = "rev0"
+        with self.patches():
+            with self.assertRaises(ValueError):
+                deploy_live(self.args, self.root)
+        self.assertEqual(self.downloads, [("v-old", self.mirror), ("v-new", self.mirror)])
+        self.checkout.assert_not_called()
+        self.assertEqual(self.servers, [])
+        self.persist.assert_not_called()
+        self.sync.assert_not_called()
+
+    def test_live_flag_disabled_blocks_before_download(self):
+        with patch.dict(os.environ, {}, clear=True), self.patches():
+            with self.assertRaisesRegex(MaintenanceBlocked, "выключен"):
+                deploy_live(self.args, self.root)
+        self.assertEqual(self.mirror_calls, 0)
+        self.assertEqual(self.downloads, [])
+
+    def test_missing_live_state_blocks_before_download(self):
+        with self.patches():
+            with self.assertRaisesRegex(MaintenanceBlocked, "не подготовлен"):
+                deploy_live(self.args, self.root)
+        self.assertEqual(self.mirror_calls, 0)
+        self.assertEqual(self.downloads, [])
+
+    def test_failed_live_stage_writes_failure_and_resumes_same_job(self):
+        self.write_state()
+        self.fail_next = True
+        with self.patches():
+            with self.assertRaises(RuntimeError):
+                deploy_live(self.args, self.root)
+            self.assertEqual(
+                json.loads((self.root / "v-new" / "report.json").read_bytes()),
+                {"phase": "failed", "success": False, "live": True, "release_id": "v-new"},
+            )
+            self.persist.assert_not_called()
+            self.sync.assert_not_called()
+            self.fail_next = False
+            deploy_live(self.args, self.root)
+        self.assertEqual(len(self.servers), 2)
+        self.assertEqual(self.servers[0].job, self.servers[1].job)
+        self.assertEqual(self.servers[0].calls, self.servers[1].calls)
+        self.assertEqual(self.persist.call_count, 1)
+        self.assertEqual(self.sync.call_count, 1)
+        self.assert_published("v-new")
+
+    def test_completed_server_stage_is_not_repeated(self):
+        self.write_state()
+        job = self.root / "v-new"
+        job.mkdir()
+        (job / "server-stage.json").write_text(
+            json.dumps({"ready": True, "images": self.new["server"]["images"], "live": True})
+        )
+        with self.patches():
+            deploy_live(self.args, self.root)
+        self.assertEqual(self.servers[0].calls, [])
+        self.assertEqual(self.backend.ready_checks, 1)
+        self.assert_published("v-new")
+
+    def test_prepare_live_requires_no_state_and_refuses_when_prepared(self):
+        with self.patches():
+            deploy_live(self.args, self.root, prepare=True)
+        self.assertEqual(self.downloads, [("v-new", self.mirror)])
+        self.assertEqual(self.servers[0].calls, [("prepare_live", "v-new")])
+        self.assertTrue(self.servers[0].live)
+        self.assertEqual(self.servers[0].state_root, self.root)
+        self.assert_published("v-new")
+        self.write_state()
+        with self.patches():
+            with self.assertRaisesRegex(MaintenanceBlocked, "подготовлен"):
+                deploy_live(self.args, self.root, prepare=True)
+        self.assertEqual(self.downloads, [("v-new", self.mirror)])
 
 
 if __name__ == "__main__":
