@@ -6,6 +6,7 @@ import json
 import os
 import runpy
 import subprocess
+import sys
 import tempfile
 import types
 import unittest
@@ -271,6 +272,42 @@ class DeployReleaseTests(unittest.TestCase):
         self.assertEqual(git.call_count, 1)
 
 
+class DeployReleaseCliTests(unittest.TestCase):
+    def test_cli_mode_flags_are_exclusive_and_require_release_id(self):
+        """
+        Проверяет, что взаимоисключающие режимы деплоя и обязательный
+        --release-id отклоняются парсером до создания каталогов или запросов.
+        """
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            required = [
+                "--public-key", str(root / "key.pem"),
+                "--job-root", str(root / "jobs"),
+                "--env-file", str(root / "stack.env"),
+                "--token-file", str(root / "token.json"),
+                "--dockhand", "http://127.0.0.1:9000",
+                "--dockhand-token-file", str(root / "dockhand.json"),
+            ]
+            script = Path(__file__).with_name("deploy-release.py")
+            cases = [
+                (["--live", "--prepare-live", "--release-id", "v-new"], "mutually exclusive"),
+                (["--live", "--independent", "--release-id", "v-new"], "mutually exclusive"),
+                (["--prepare-live", "--independent", "--release-id", "v-new"], "mutually exclusive"),
+                (["--live"], "--live requires an explicit --release-id"),
+                (["--prepare-live"], "--prepare-live requires an explicit --release-id"),
+                (["--independent"], "--independent requires an explicit --release-id"),
+            ]
+            for flags, message in cases:
+                with self.subTest(flags=flags):
+                    result = subprocess.run(
+                        [sys.executable, str(script), *flags, *required],
+                        capture_output=True, text=True, check=False, timeout=30,
+                    )
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn(message, result.stderr)
+                    self.assertFalse((root / "jobs").exists())
+
+
 def live_bundle(release: str, commit: str, digest: str) -> dict:
     from client_release import COMPONENTS, IMAGE_ROOT
 
@@ -448,6 +485,34 @@ class DeployLiveTests(unittest.TestCase):
         self.persist.assert_not_called()
         self.sync.assert_not_called()
 
+    def test_incompatible_backend_protocol_rejects_pair_before_checkout_or_compose(self):
+        """
+        Проверяет, что несовместимость backendProtocol в паре бандлов
+        блокирует деплой до checkout и создания ComposeServer.
+        """
+        self.write_state()
+        cases = [
+            ("server_protocol", lambda new: new["server"]["compatibility"].update(backendProtocol=2)),
+            ("client_range", lambda new: new["client"].update(minBackendProtocol=2)),
+        ]
+        for label, change in cases:
+            with self.subTest(label=label):
+                old, new = copy.deepcopy(self.old), copy.deepcopy(self.new)
+                change(new)
+                self.checkout.reset_mock()
+                self.persist.reset_mock()
+                self.sync.reset_mock()
+                self.servers.clear()
+                self.downloads.clear()
+                with self.patches({"v-old": old, "v-new": new}):
+                    with self.assertRaisesRegex(ValueError, "compatible backend protocol"):
+                        deploy_live(self.args, self.root)
+                self.checkout.assert_not_called()
+                self.assertEqual(self.servers, [])
+                self.persist.assert_not_called()
+                self.sync.assert_not_called()
+                self.assertFalse((self.root / "v-new").exists())
+
     def test_live_flag_disabled_blocks_before_download(self):
         with patch.dict(os.environ, {}, clear=True), self.patches():
             with self.assertRaisesRegex(MaintenanceBlocked, "выключен"):
@@ -496,6 +561,28 @@ class DeployLiveTests(unittest.TestCase):
         self.assertEqual(self.backend.ready_checks, 1)
         self.assert_published("v-new")
 
+    def test_failed_live_smoke_preserves_successful_report(self):
+        """
+        Проверяет, что повторный запуск уже развёрнутого выпуска с упавшей
+        smoke-проверкой не перезаписывает сохранённый успешный отчёт.
+        """
+        self.write_state()
+        job = self.root / "v-new"
+        job.mkdir()
+        report = {"phase": "completed", "success": True, "live": True, "release_id": "v-new"}
+        (job / "report.json").write_text(json.dumps(report))
+        (job / "server-stage.json").write_text(
+            json.dumps({"ready": True, "images": self.new["server"]["images"], "live": True})
+        )
+        not_ready = lambda method, path, body=None: {"status": "not_ready"}
+        with self.patches(), patch.object(self.backend, "request", side_effect=not_ready):
+            with self.assertRaisesRegex(ValueError, "не готов после live-этапа"):
+                deploy_live(self.args, self.root)
+        self.assertEqual(json.loads((job / "report.json").read_bytes()), report)
+        self.assertEqual(self.servers[0].calls, [])
+        self.persist.assert_not_called()
+        self.sync.assert_not_called()
+
     def test_prepare_live_requires_no_state_and_refuses_when_prepared(self):
         with self.patches():
             deploy_live(self.args, self.root, prepare=True)
@@ -509,6 +596,55 @@ class DeployLiveTests(unittest.TestCase):
             with self.assertRaisesRegex(MaintenanceBlocked, "подготовлен"):
                 deploy_live(self.args, self.root, prepare=True)
         self.assertEqual(self.downloads, [("v-new", self.mirror)])
+
+
+class RequestedDeploymentModeTests(unittest.TestCase):
+    def test_requested_deployment_passes_live_mode_flags_to_release_cli(self):
+        """
+        Проверяет, что polling-скрипт передаёт выбранный режим live/подготовки
+        или независимый режим в deploy-release.py и запрещает обе live-опции сразу.
+        """
+        module = runpy.run_path(str(Path(__file__).with_name("run-requested-deployment.py")))
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "github-token.json").write_text(json.dumps({"access_token": "token"}))
+            version = "commit-" + "a" * 40
+
+            def collect(request, deploy_fn):
+                deploy_fn(version)
+                return True
+
+            common = [
+                "--config-dir", str(root), "--backend", "http://127.0.0.1:8100",
+                "--dockhand", "http://127.0.0.1:9000",
+            ]
+            for extra, mode in (([], "--independent"), (["--live"], "--live"),
+                                (["--prepare-live"], "--prepare-live")):
+                with self.subTest(mode=mode):
+                    run = Mock(return_value=subprocess.CompletedProcess([], 0))
+                    with (
+                        patch.dict(module["main"].__globals__, {
+                            "private_json": lambda path: {"access_token": "token"},
+                            "run_latest": collect,
+                            "subprocess": types.SimpleNamespace(run=run),
+                        }),
+                        patch("os.umask"),
+                        patch("sys.argv", ["run-requested-deployment.py", *common, *extra]),
+                    ):
+                        self.assertEqual(module["main"](), 0)
+                    command = run.call_args.args[0]
+                    self.assertEqual(command[2], mode)
+                    self.assertEqual(command[command.index("--release-id") + 1], version)
+            with (
+                patch.dict(module["main"].__globals__, {
+                    "private_json": lambda path: {"access_token": "token"}
+                }),
+                patch("os.umask"),
+                patch("sys.argv", ["run-requested-deployment.py", *common, "--live", "--prepare-live"]),
+            ):
+                with self.assertRaises(SystemExit) as error:
+                    module["main"]()
+                self.assertEqual(error.exception.code, 2)
 
 
 if __name__ == "__main__":
