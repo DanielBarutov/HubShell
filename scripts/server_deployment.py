@@ -259,6 +259,19 @@ class ComposeServer:
     def _env_sha256(self) -> str:
         return hashlib.sha256(self.env_file.read_bytes()).hexdigest()
 
+    def _config_sha256(self, config: dict) -> str:
+        keys = (
+            "command", "entrypoint", "environment", "healthcheck",
+            "volumes", "networks", "ports", "depends_on",
+        )
+        effective = {
+            name: {key: item.get(key) for key in keys}
+            for name, item in sorted(config["services"].items())
+        }
+        return hashlib.sha256(
+            json.dumps(effective, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+
     def _slot_services(self, slot: str, roles=None) -> tuple[str, ...]:
         roles = SLOT_WEB + SLOT_BACKGROUND if roles is None else roles
         return tuple(f"{role}-{slot}" for role in roles)
@@ -342,6 +355,8 @@ class ComposeServer:
         if not lines or not lines[0].startswith("#"):
             raise MaintenanceBlocked(message)
         header = [item.strip() for item in lines[0].lstrip("#").split(",")]
+        if "status" not in header:
+            raise MaintenanceBlocked(message)
         rows = [
             [item.strip() for item in line.split(",")]
             for line in lines[1:] if not line.startswith("#")
@@ -362,7 +377,7 @@ class ComposeServer:
                 if fields[pxname] in PROXY_BACKENDS and fields[svname] == f"slot-{slot}":
                     if fields[pxname] in found:
                         raise ValueError("duplicate row")
-                    active = int(fields[scur] or "0")
+                    active = int(fields[scur])
                     if active < 0:
                         raise ValueError("negative scur")
                     found[fields[pxname]] = active
@@ -383,7 +398,9 @@ class ComposeServer:
         message = "Маршруты live-прокси не подтверждены."
         try:
             header, rows = self._proxy_stat_rows(self.proxy_control("show stat"), message)
-            pxname, svname = header.index("pxname"), header.index("svname")
+            pxname, svname, status_column = (
+                header.index("pxname"), header.index("svname"), header.index("status")
+            )
             weight_column = "weight" if "weight" in header else "uweight"
             column = header.index(weight_column)
             found = {}
@@ -392,7 +409,7 @@ class ComposeServer:
                 if name in PROXY_BACKENDS and server in {f"slot-{slot}", f"slot-{other}"}:
                     if (name, server) in found:
                         raise ValueError("duplicate row")
-                    found[(name, server)] = int(fields[column])
+                    found[(name, server)] = (int(fields[column]), fields[status_column])
             expected = {
                 (name, f"slot-{target}")
                 for name in PROXY_BACKENDS for target in (slot, other)
@@ -400,8 +417,9 @@ class ComposeServer:
             if set(found) != expected:
                 raise ValueError("missing row")
             for name in PROXY_BACKENDS:
-                if found[(name, f"slot-{slot}")] <= 0 or found[(name, f"slot-{other}")] != 0:
-                    raise ValueError("unexpected weight")
+                weight, status = found[(name, f"slot-{slot}")]
+                if weight <= 0 or not status.startswith("UP") or found[(name, f"slot-{other}")][0] != 0:
+                    raise ValueError("unexpected weight or status")
         except (ValueError, IndexError):
             raise MaintenanceBlocked(message) from None
         self.run(
@@ -413,6 +431,60 @@ class ComposeServer:
             f"printf '%s' '{slot}' > /etc/haproxy/live/active",
         )
 
+    def docker_inspect_image(self, container_id: str) -> str:
+        try:
+            return subprocess.run(
+                ["docker", "inspect", "--format", "{{.Config.Image}}", container_id],
+                check=True, capture_output=True, text=True, timeout=30,
+            ).stdout.strip()
+        except (subprocess.SubprocessError, OSError):
+            raise MaintenanceBlocked("Не удалось проверить образы работающего слота.") from None
+
+    def _verify_slot_images(self, slot: str, images: dict[str, str], roles=SLOT_WEB) -> None:
+        keys = {
+            "backend-http": "HUBSHELL_BACKEND_IMAGE",
+            "backend-grpc": "HUBSHELL_BACKEND_IMAGE",
+            "frontend": "HUBSHELL_FRONTEND_IMAGE",
+            "steam-guest-server": "HUBSHELL_STEAM_GUEST_IMAGE",
+        }
+        for role in roles:
+            try:
+                result = self.run("ps", "-q", f"{role}-{slot}")
+                container_id = result.stdout.decode().strip()
+                if not container_id:
+                    raise ValueError("missing container")
+                actual = self.docker_inspect_image(container_id)
+            except MaintenanceBlocked:
+                raise
+            except Exception:
+                raise MaintenanceBlocked("Не удалось проверить образы работающего слота.") from None
+            if actual != images[keys[role]]:
+                raise MaintenanceBlocked(
+                    "Образы работающего слота не совпадают с подписанным релизом."
+                )
+
+    def _background_ready(self) -> None:
+        message = "Фоновые обработчики нового слота не готовы."
+        for group in ("client_session_facts", "confirmed_analytics"):
+            try:
+                result = self.run(
+                    "exec", "-T", "kafka", "/opt/kafka/bin/kafka-consumer-groups.sh",
+                    "--bootstrap-server", "kafka:9092", "--describe", "--group", group,
+                )
+                stdout = (
+                    result.stdout.decode(errors="replace")
+                    if isinstance(result.stdout, bytes) else (result.stdout or "")
+                )
+                stderr = (
+                    result.stderr.decode(errors="replace")
+                    if isinstance(result.stderr, bytes) else (result.stderr or "")
+                )
+            except Exception:
+                raise MaintenanceBlocked(message) from None
+            output = stdout + stderr
+            if not output.strip() or "has no active members" in output or group not in stdout:
+                raise MaintenanceBlocked(message)
+
     def _slot_ready(self, slot: str, release_id: str) -> None:
         try:
             release = self.run(
@@ -420,6 +492,7 @@ class ComposeServer:
             )
             if release.stdout.decode().strip() != release_id:
                 raise ValueError("release mismatch")
+            self._verify_slot_images(slot, self.images, SLOT_WEB)
             checks = (
                 (f"backend-http-{slot}", "python", "-c",
                  "import json,urllib.request; "
@@ -501,6 +574,7 @@ class ComposeServer:
             "release_id": release_id,
             "images": self.images,
             "env_sha256": self._env_sha256(),
+            "config_sha256": self._config_sha256(config),
             "infra_images": self._infra_images(config),
             "topics": compatibility["v2Topics"],
             "db_revision": revision,
@@ -577,7 +651,10 @@ class ComposeServer:
         state["draining"] = None
         write_json(self._live_state_path, state)
 
-    def _rollback_live(self, state: dict, operation: dict, error: Exception) -> None:
+    def _rollback_live(self, state: dict, operation: dict, error: Exception | None = None) -> None:
+        # Persist the phase before any action so an interrupted rollback can be resumed.
+        operation["phase"] = "rolling_back"
+        write_json(self._operation_path, operation)
         # Web slot keeps serving open connections; only routes and background handlers move back.
         self.proxy_switch(operation["from_slot"])
         to_slot = operation["to_slot"]
@@ -668,7 +745,7 @@ class ComposeServer:
             }
         elif operation.get("release_id") != release_id or operation.get("phase") not in {
             "prepare", "web_started", "failed_ready", "switched",
-            "old_background_stopped", "background_started", "committing",
+            "old_background_stopped", "background_started", "committing", "rolling_back",
         }:
             raise MaintenanceBlocked("Незавершённая live-операция другого выпуска.")
         elif operation.get("from_slot") != state["slot"] or operation.get("to_slot") != other:
@@ -684,6 +761,10 @@ class ComposeServer:
             raise MaintenanceBlocked("V2-топики изменились; требуется окно обслуживания.")
         if self._env_sha256() != state["env_sha256"]:
             raise MaintenanceBlocked("Файл секретов изменился; требуется окно обслуживания.")
+        if state.get("config_sha256") != self._config_sha256(config):
+            raise MaintenanceBlocked(
+                "Эффективная конфигурация Compose изменилась; требуется окно обслуживания."
+            )
         if self._infra_images(config) != state["infra_images"]:
             raise MaintenanceBlocked("Инфраструктура Compose изменилась; требуется окно обслуживания.")
         if self._db_revision() != state["db_revision"]:
@@ -699,6 +780,7 @@ class ComposeServer:
             ) from None
         if actual != state["release_id"]:
             raise MaintenanceBlocked("Фактическая версия работающего слота не совпадает с live-state.")
+        self._verify_slot_images(state["slot"], state["images"], SLOT_WEB)
         running = set(self.run("ps", "--status", "running", "--services").stdout.decode().split())
         if running - config["services"].keys():
             raise MaintenanceBlocked("У рабочего стека есть сервисы вне выбранного Compose.")
@@ -707,11 +789,13 @@ class ComposeServer:
         if (
             set(self._slot_services(other, SLOT_BACKGROUND)) & running
             and operation["phase"] not in {
-                "old_background_stopped", "background_started", "committing",
+                "old_background_stopped", "background_started", "committing", "rolling_back",
             }
         ):
             raise MaintenanceBlocked("Параллельный live-деплой уже запущен.")
 
+        if operation["phase"] == "rolling_back":
+            self._rollback_live(state, operation)
         self._release_drained_slot(state)
         self.state_root.mkdir(parents=True, exist_ok=True, mode=0o700)
         write_json(self._operation_path, operation)
@@ -773,6 +857,7 @@ class ComposeServer:
                 )
                 if not set(self._slot_services(other, SLOT_BACKGROUND)).issubset(background_running):
                     raise MaintenanceBlocked("Фоновые обработчики нового слота не запущены.")
+                self._background_ready()
                 operation["phase"] = "background_started"
                 write_json(self._operation_path, operation)
             self._verify_sessions(operation.get("sessions") or [])
