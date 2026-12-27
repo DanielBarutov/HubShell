@@ -807,6 +807,15 @@ class ComposeServer:
         to_slot = operation["to_slot"]
         self.run("stop", "--timeout", "30", *self._slot_services(to_slot, SLOT_BACKGROUND))
         self.run("start", *self._slot_services(operation["from_slot"], SLOT_BACKGROUND))
+        try:
+            running = set(self.run("ps", "--status", "running", "--services").stdout.decode().split())
+            if not set(self._slot_services(operation["from_slot"], SLOT_BACKGROUND)).issubset(running):
+                raise MaintenanceBlocked("Обработчики предыдущего слота не запущены.")
+            self._background_ready()
+        except Exception:
+            raise MaintenanceBlocked(
+                "Обработчики предыдущего слота не готовы; повтор отката безопасен."
+            ) from None
         # Declare the old slot active only after routes and handlers have actually moved back.
         write_json(self._live_state_path, {
             **state,
@@ -921,8 +930,6 @@ class ComposeServer:
         config = self._load_config()
         self._validate_live_config(config)
         self._ensure_no_unfinished_migration()
-        if not committing_retry:
-            self._require_resources()
         if state["release_id"] == release_id:
             if (
                 operation
@@ -959,6 +966,8 @@ class ComposeServer:
             raise MaintenanceBlocked("Незавершённая live-операция другого выпуска.")
         elif operation["phase"] == "failed_ready":
             operation["phase"] = "prepare"
+        if operation["phase"] in {"prepare", "web_started"}:
+            self._require_resources()
         # Old web may already be stopped while committing routes to the new slot.
         committing_from_old = bool(
             operation.get("phase") == "committing"

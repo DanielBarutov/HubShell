@@ -1411,6 +1411,24 @@ class LiveSwitchTests(LiveFixture):
         self.assertEqual((stage["slot"], stage["release_id"], stage["live"], stage["ready"]),
                          ("b", "release-2", True, True))
 
+    def test_background_started_resume_with_low_disk_completes_without_mutations(self):
+        self.write_operation("background_started", from_images=self.images)
+        self.running = sorted([*self.running, *self.server._slot_services("b", SLOT_BACKGROUND)])
+        for backend in self.BACKENDS:
+            self.proxy_weights[backend, "slot-b"] = 100
+            self.proxy_weights[backend, "slot-a"] = 0
+        state = self.switch(free=MIN_LIVE_FREE_BYTES - 1)
+        self.assertEqual(state, {
+            **self.state, "slot": "b", "release_id": "release-2", "images": self.new_images,
+            "draining": {"slot": "a", "release_id": "release-1", "images": self.images},
+        })
+        self.assertEqual(json.loads(self.server._live_state_path.read_bytes()), state)
+        self.assertEqual(self.operation()["phase"], "completed")
+        self.assertEqual(self.mutations(), [])
+        stage = json.loads((self.root / "live-stage.json").read_bytes())
+        self.assertEqual((stage["slot"], stage["release_id"], stage["live"], stage["ready"]),
+                         ("b", "release-2", True, True))
+
     def test_committing_reentry_with_unlink_failure_restores_traffic_and_retries(self):
         self.activate_b()
         self.proxy_down_backend = "grpc_slots"
@@ -1563,9 +1581,12 @@ class LiveSwitchTests(LiveFixture):
                 self.activate_b()
                 if failure == "missing_background":
                     self.missing_background = "scheduler-b"
+                    background_ready = [None]
                 else:
                     self.kafka_ready = False
+                    background_ready = [MaintenanceBlocked("Фоновые обработчики нового слота не готовы."), None]
                 with (
+                    patch.object(self.server, "_background_ready", side_effect=background_ready),
                     patch("server_deployment.BACKGROUND_READY_TIMEOUT_SECONDS", 0),
                     patch("server_deployment.time.sleep"),
                 ):
@@ -1856,17 +1877,48 @@ class LiveSwitchTests(LiveFixture):
         self.assertNotIn("smoke", [a[0] for a in self.actions])
         self.assertFalse((self.root / "live-stage.json").exists())
 
-    def test_unready_consumer_group_rolls_back(self):
-        original_run = self.server.run
+    def test_rollback_waits_for_old_background_handlers_before_state_restore(self):
+        self.missing_background = "v2-client-facts-a"
+        with self.assertRaisesRegex(MaintenanceBlocked, "Обработчики предыдущего слота не готовы"):
+            self.switch(smoke=self.fail_smoke)
+        self.assertEqual(self.operation()["phase"], "rolling_back")
+        self.assertEqual(json.loads(self.server._live_state_path.read_bytes()), self.state)
+        self.assertEqual(self.proxy_weights["http_slots", "slot-a"], 100)
+        self.assertEqual([a for a in self.actions if a[0] == "start"],
+                         [("start", *self.server._slot_services("a", SLOT_BACKGROUND))])
+        self.missing_background = None
+        with self.assertRaisesRegex(MaintenanceBlocked, "После переключения произошёл сбой"):
+            self.switch()
+        self.assertEqual(self.operation()["phase"], "rolled_back")
+        state = json.loads(self.server._live_state_path.read_bytes())
+        self.assertEqual((state["slot"], state["release_id"]), ("a", "release-1"))
+        self.assertEqual(state["draining"],
+                         {"slot": "b", "release_id": "release-2", "images": self.new_images})
 
-        def one_group_unready(*args, **kwargs):
-            response = original_run(*args, **kwargs)
-            if args[:3] == ("exec", "-T", "kafka") and args[-1] == "confirmed_analytics":
-                response.stdout = b"GROUP           TOPIC\nconfirmed_analytics has no active members\n"
-            return response
-
+    def test_rollback_waits_for_old_kafka_groups_before_state_restore(self):
+        self.kafka_ready = False
         with (
-            patch.object(self.server, "run", side_effect=one_group_unready),
+            patch("server_deployment.BACKGROUND_READY_TIMEOUT_SECONDS", 0),
+            patch("server_deployment.time.sleep"),
+        ):
+            with self.assertRaisesRegex(MaintenanceBlocked, "Обработчики предыдущего слота не готовы"):
+                self.switch(smoke=self.fail_smoke)
+        self.assertEqual(self.operation()["phase"], "rolling_back")
+        self.assertEqual(json.loads(self.server._live_state_path.read_bytes()), self.state)
+        self.assertEqual(self.proxy_weights["http_slots", "slot-a"], 100)
+        self.kafka_ready = True
+        with self.assertRaisesRegex(MaintenanceBlocked, "После переключения произошёл сбой"):
+            self.switch()
+        self.assertEqual(self.operation()["phase"], "rolled_back")
+        state = json.loads(self.server._live_state_path.read_bytes())
+        self.assertEqual((state["slot"], state["release_id"]), ("a", "release-1"))
+        self.assertEqual(state["draining"],
+                         {"slot": "b", "release_id": "release-2", "images": self.new_images})
+
+    def test_unready_consumer_group_rolls_back(self):
+        unready = MaintenanceBlocked("Фоновые обработчики нового слота не готовы.")
+        with (
+            patch.object(self.server, "_background_ready", side_effect=[unready, None]),
             patch("server_deployment.BACKGROUND_READY_TIMEOUT_SECONDS", 0),
             patch("server_deployment.time.sleep") as sleep,
         ):
