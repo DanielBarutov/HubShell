@@ -19,6 +19,7 @@ from server_compatibility import compute_compatibility
 
 
 LIVE_FLAG = "HUBSHELL_LIVE_DEPLOY"
+LIVE_STAGE = "live-stage.json"
 MIN_LIVE_FREE_BYTES = 5 * 1024**3
 BACKGROUND_READY_TIMEOUT_SECONDS = 30
 SLOT_WEB = ("backend-http", "backend-grpc", "frontend", "steam-guest-server")
@@ -39,6 +40,34 @@ GRPC_HEALTH = (
 
 class MaintenanceBlocked(ValueError):
     """An actionable refusal with a fixed, safe-to-log message."""
+
+
+def _live_stage_complete(stage: Path) -> bool:
+    try:
+        report = json.loads(stage.read_bytes())
+    except (ValueError, OSError):
+        return False
+    return (
+        isinstance(report, dict)
+        and report.get("live") is True
+        and report.get("ready") is True
+        and report.get("slot") in {"a", "b"}
+    )
+
+
+def ensure_no_unfinished_migrations(root: Path) -> None:
+    normal = (*root.glob("*/migration-started.json"), root / "migration-started.json")
+    if any(
+        marker.exists() and not marker.with_name("server-stage.json").exists()
+        for marker in normal
+    ):
+        raise MaintenanceBlocked("Незавершённая миграция требует ручной проверки.")
+    live = (*root.glob("*/live-migration-started.json"), root / "live-migration-started.json")
+    if any(
+        marker.exists() and not _live_stage_complete(marker.with_name(LIVE_STAGE))
+        for marker in live
+    ):
+        raise MaintenanceBlocked("Незавершённая миграция требует ручной проверки.")
 
 
 class ComposeServer:
@@ -332,36 +361,8 @@ class ComposeServer:
         return revision
 
     def _ensure_no_unfinished_migration(self) -> None:
-        markers = [
-            *self.state_root.glob("*/migration-started.json"),
-            self.state_root / "migration-started.json",
-            self.job / "migration-started.json",
-            self.job / "live-migration-started.json",
-        ]
-        normal = markers[:-1]
-        if any(
-            marker.exists() and not marker.with_name("server-stage.json").exists()
-            for marker in normal
-        ):
-            raise MaintenanceBlocked("Незавершённая миграция требует ручной проверки.")
-        live_marker = markers[-1]
-        if live_marker.exists() and not self._live_stage_complete(
-            live_marker.with_name("server-stage.json")
-        ):
-            raise MaintenanceBlocked("Незавершённая миграция требует ручной проверки.")
-
-    @staticmethod
-    def _live_stage_complete(stage: Path) -> bool:
-        try:
-            report = json.loads(stage.read_bytes())
-        except (ValueError, OSError):
-            return False
-        return (
-            isinstance(report, dict)
-            and report.get("live") is True
-            and report.get("ready") is True
-            and report.get("slot") in {"a", "b"}
-        )
+        ensure_no_unfinished_migrations(self.state_root)
+        ensure_no_unfinished_migrations(self.job)
 
     def _require_resources(self) -> None:
         if shutil.disk_usage(self.repository).free < MIN_LIVE_FREE_BYTES:
@@ -588,13 +589,21 @@ class ComposeServer:
         except Exception:
             raise MaintenanceBlocked("Новый слот не прошёл проверку готовности.") from None
 
+    def _verify_live_alive(self, slot: str, release_id: str) -> None:
+        self._slot_ready(slot, release_id)
+        running = set(self.run("ps", "--status", "running", "--services").stdout.decode().split())
+        if not set(self._slot_services(slot, SLOT_BACKGROUND)).issubset(running):
+            raise MaintenanceBlocked("Фоновые обработчики нового слота не запущены.")
+        self._background_ready()
+        self._proxy_verify_active(slot)
+
     def prepare_live(self, release_id: str, smoke) -> dict:
         self._require_live_enabled()
         config = self._load_config()
         self._validate_live_config(config)
+        self._ensure_no_unfinished_migration()
         if self._live_state_path.exists():
             raise MaintenanceBlocked("Live-слот уже подготовлен.")
-        self._ensure_no_unfinished_migration()
 
         slot_services = set(self._slot_services("a")) | set(self._slot_services("b"))
         running = set(self.run("ps", "--status", "running", "--services").stdout.decode().split())
@@ -622,6 +631,13 @@ class ComposeServer:
             self.backup("steam-guest-postgres", "steam_guest", "steam_guest", directory=self._live_backups)
             write_json(self.job / "live-migration-started.json", {"images": self.images, "live": True})
         except Exception:
+            if self._live_backups.exists():
+                try:
+                    self._live_backups.rename(
+                        self.job / ("live-backups-aborted-" + uuid.uuid4().hex)
+                    )
+                except OSError:
+                    pass
             self.run("start", *(name for name in legacy if name in running))
             raise
 
@@ -663,7 +679,7 @@ class ComposeServer:
         self.state_root.mkdir(parents=True, exist_ok=True)
         write_json(self._live_state_path, state)
         write_json(
-            self.job / "server-stage.json",
+            self.job / LIVE_STAGE,
             {
                 "release_id": release_id, "images": self.images, "backup_restore_verified": True,
                 "ready": True, "live": True, "slot": "a",
@@ -673,6 +689,7 @@ class ComposeServer:
 
     def finalize_prepared_live(self, release_id: str, smoke) -> dict:
         self._require_live_enabled()
+        self._ensure_no_unfinished_migration()
         try:
             state = json.loads(self._live_state_path.read_bytes())
         except (ValueError, OSError):
@@ -692,7 +709,7 @@ class ComposeServer:
         self._proxy_verify_active(slot)
         smoke()
         write_json(
-            self.job / "server-stage.json",
+            self.job / LIVE_STAGE,
             {
                 "release_id": release_id,
                 "images": state["images"],
@@ -765,18 +782,27 @@ class ComposeServer:
         write_json(self._live_state_path, state)
 
     def _rollback_live(self, state: dict, operation: dict, error: Exception | None = None) -> None:
-        # Persist the phase before any action so an interrupted rollback can be resumed.
+        # Persist the phase and restored state before any action so an interrupted rollback resumes.
         operation["phase"] = "rolling_back"
         write_json(self._operation_path, operation)
+        write_json(self._live_state_path, {
+            **state,
+            "slot": operation["from_slot"],
+            "release_id": operation["from_release_id"],
+            "images": operation.get("from_images")
+            or (state.get("draining") or {}).get("images")
+            or state["images"],
+            "draining": {
+                "slot": operation["to_slot"],
+                "release_id": operation["release_id"],
+                "images": operation.get("to_images", self.images),
+            },
+        })
         # Web slot keeps serving open connections; only routes and background handlers move back.
         self.proxy_switch(operation["from_slot"])
         to_slot = operation["to_slot"]
         self.run("stop", "--timeout", "30", *self._slot_services(to_slot, SLOT_BACKGROUND))
         self.run("start", *self._slot_services(operation["from_slot"], SLOT_BACKGROUND))
-        state["draining"] = {
-            "slot": to_slot, "release_id": operation["release_id"], "images": self.images,
-        }
-        write_json(self._live_state_path, state)
         operation["phase"] = "rolled_back"
         write_json(self._operation_path, operation)
         raise MaintenanceBlocked(
@@ -801,7 +827,7 @@ class ComposeServer:
             }
             write_json(self._live_state_path, state)
         write_json(
-            self.job / "server-stage.json",
+            self.job / LIVE_STAGE,
             {
                 "release_id": operation["release_id"],
                 "images": self.images,
@@ -842,6 +868,11 @@ class ComposeServer:
                 and operation.get("phase") == "committing"
                 and state["slot"] == operation.get("to_slot")
             ):
+                try:
+                    self._verify_live_alive(state["slot"], release_id)
+                    self._verify_sessions(operation.get("sessions") or [])
+                except Exception as error:
+                    self._rollback_live(state, operation, error)
                 return self._finish_live_switch(state, operation)
             raise MaintenanceBlocked("Этот выпуск уже активен в live-слоте.")
 
@@ -853,6 +884,7 @@ class ComposeServer:
                 "from_release_id": state["release_id"],
                 "from_images": state["images"],
                 "to_slot": other,
+                "to_images": self.images,
                 "phase": "prepare",
                 "sessions": None,
             }
@@ -968,7 +1000,7 @@ class ComposeServer:
                 operation["phase"] = "background_started"
                 write_json(self._operation_path, operation)
             self._verify_sessions(operation.get("sessions") or [])
-            self._proxy_verify_active(other)
+            self._verify_live_alive(other, release_id)
             smoke()
         except Exception as error:
             self._rollback_live(state, operation, error)

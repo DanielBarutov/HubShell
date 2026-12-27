@@ -374,9 +374,10 @@ class LiveDeploymentTests(LiveFixture):
             },
         )
         self.assertEqual(json.loads((self.root / "live-state" / "live-state.json").read_bytes()), state)
-        stage = json.loads((self.root / "server-stage.json").read_bytes())
+        stage = json.loads((self.root / "live-stage.json").read_bytes())
         self.assertTrue(stage["live"] and stage["ready"])
         self.assertEqual(stage["slot"], "a")
+        self.assertFalse((self.root / "server-stage.json").exists())
         self.assertEqual(
             json.loads((self.root / "live-migration-started.json").read_bytes()),
             {"images": self.images, "live": True},
@@ -436,7 +437,7 @@ class LiveDeploymentTests(LiveFixture):
                 with self.assertRaisesRegex(MaintenanceBlocked, message):
                     self.prepare(counts=[b"0\n"])
                 self.assertEqual([action[0] for action in self.actions], commands)
-                self.assertFalse((self.root / "server-stage.json").exists())
+                self.assertFalse((self.root / "live-stage.json").exists())
 
     def test_prepare_live_uses_isolated_backups_and_marker(self):
         old = self.root / "backups"
@@ -471,7 +472,47 @@ class LiveDeploymentTests(LiveFixture):
             json.loads((self.root / "live-migration-started.json").read_bytes()),
             {"images": self.images, "live": True},
         )
+        self.assertEqual(json.loads((self.root / "server-stage.json").read_bytes()), {"ready": True})
+        self.assertEqual(json.loads((self.root / "live-stage.json").read_bytes()), {
+            "release_id": "release-1", "images": self.images, "backup_restore_verified": True,
+            "ready": True, "live": True, "slot": "a",
+        })
         self.assertFalse((self.root / "migration-started.json").exists())
+
+    def test_second_live_backup_failure_aborts_live_backups_and_retries_both(self):
+        fail_second = [True]
+
+        def backup(*args, **kwargs):
+            if fail_second[0] and args[0] == "steam-guest-postgres":
+                raise RuntimeError("second backup failed")
+            ComposeServer.backup(self.server, *args, **kwargs)
+            self.backup(*args, **kwargs)
+
+        self.server.backup = backup
+        with self.assertRaisesRegex(RuntimeError, "second backup failed"):
+            self.prepare(counts=[b"0\n", b"0\n"])
+        self.assertEqual(self.backup_kwargs, [{"directory": self.root / "live-backups"}])
+        self.assertEqual(
+            self.actions[-1],
+            ("start", "backend-grpc", "backend-http", "frontend", "steam-guest-server"),
+        )
+        aborted = list(self.root.glob("live-backups-aborted-*"))
+        self.assertEqual(len(aborted), 1)
+        self.assertTrue((aborted[0] / "gameclub.json").exists())
+        self.assertFalse((aborted[0] / "steam_guest.json").exists())
+        self.assertFalse((self.root / "live-backups").exists())
+        self.assertFalse((self.root / "live-migration-started.json").exists())
+        self.assertFalse((self.root / "live-stage.json").exists())
+        fail_second[0] = False
+        self.actions.clear()
+        self.backup_kwargs.clear()
+        self.prepare(counts=[b"0\n", b"0\n"])
+        self.assertEqual([a[1:] for a in self.actions if a[0] == "backup"], [
+            ("postgres", "gameclub", "gameclub"),
+            ("steam-guest-postgres", "steam_guest", "steam_guest"),
+        ])
+        self.assertEqual(self.backup_kwargs, [{"directory": self.root / "live-backups"}] * 2)
+        self.assertTrue((self.root / "live-migration-started.json").exists())
 
     def test_live_migration_marker_requires_live_stage_report(self):
         for label, report in (
@@ -484,7 +525,7 @@ class LiveDeploymentTests(LiveFixture):
                 self.tearDown()
                 self.setUp()
                 marker = self.root / "live-migration-started.json"
-                stage = self.root / "server-stage.json"
+                stage = self.root / "live-stage.json"
                 marker.write_text("{}")
                 stage.write_text(json.dumps(report) if isinstance(report, dict) else report)
                 with self.assertRaisesRegex(MaintenanceBlocked, "Незавершённая миграция"):
@@ -493,7 +534,7 @@ class LiveDeploymentTests(LiveFixture):
         self.tearDown()
         self.setUp()
         marker = self.root / "live-migration-started.json"
-        stage = self.root / "server-stage.json"
+        stage = self.root / "live-stage.json"
         marker.write_text("{}")
         write_json(stage, {
             "release_id": "release-1", "images": self.images,
@@ -524,7 +565,7 @@ class LiveDeploymentTests(LiveFixture):
                 self.assertEqual(self.actions[-1], ("stop", "--timeout", "30", "edge-proxy", *slot_a))
                 self.assertFalse(any(action[0] == "start" for action in self.actions))
                 self.assertFalse((self.root / "live-state" / "live-state.json").exists())
-                self.assertFalse((self.root / "server-stage.json").exists())
+                self.assertFalse((self.root / "live-stage.json").exists())
 
     def proxy_stat_csv(self, rows):
         return "# pxname,svname,scur,status,weight\n" + "\n".join(rows) + "\n"
@@ -759,6 +800,12 @@ class LiveSwitchTests(LiveFixture):
             self.running = sorted((set(self.running) - names) if args[0] == "stop" else (set(self.running) | names))
         return response
 
+    def activate_b(self):
+        self.running = sorted([*self.running, *self.server._slot_services("b", SLOT_BACKGROUND)])
+        for backend in self.BACKENDS:
+            self.proxy_weights[backend, "slot-b"] = 100
+            self.proxy_weights[backend, "slot-a"] = 0
+
     def smoke(self):
         self.actions.append(("smoke",))
 
@@ -812,7 +859,8 @@ class LiveSwitchTests(LiveFixture):
                                  "draining": {"slot": "a", "release_id": "release-1", "images": self.images}})
         self.assertEqual(json.loads(self.server._live_state_path.read_bytes()), state)
         self.assertEqual(self.operation()["from_images"], self.images)
-        stage = json.loads((self.root / "server-stage.json").read_bytes())
+        self.assertEqual(self.operation()["to_images"], self.new_images)
+        stage = json.loads((self.root / "live-stage.json").read_bytes())
         self.assertTrue(stage["live"] and stage["ready"] and stage["backup_restore_verified"])
         self.assertEqual((stage["slot"], self.operation()["phase"]), ("b", "completed"))
 
@@ -1016,7 +1064,7 @@ class LiveSwitchTests(LiveFixture):
         self.write_operation("unknown")
         with self.assertRaisesRegex(MaintenanceBlocked, "Незавершённая live-операция другого выпуска"):
             self.switch()
-        self.running = sorted([*self.running, *self.server._slot_services("b", SLOT_BACKGROUND)])
+        self.activate_b()
         self.write_operation("prepare")
         with self.assertRaisesRegex(MaintenanceBlocked, "Параллельный live-деплой уже запущен"):
             self.switch()
@@ -1025,6 +1073,7 @@ class LiveSwitchTests(LiveFixture):
         self.write_state({**self.state, "slot": "b", "release_id": "release-2", "images": self.new_images,
                           "draining": {"slot": "a", "release_id": "release-1", "images": self.images}})
         self.write_operation("committing", sessions=[self.S1])
+        self.active_ids = [self.S1]
         self.assertEqual((self.switch()["slot"], self.operation()["phase"]), ("b", "completed"))
         self.assertEqual(self.mutations(), [])
 
@@ -1098,6 +1147,7 @@ class LiveSwitchTests(LiveFixture):
                 return "No such server"
             response = original(command)
             if command == "show stat" and restoring["active"]:
+                restoring["active"] = False
                 return response.replace("slot-a,0,UP,100", "slot-a,0,DOWN,100")
             if command.startswith("set server") and "slot-a weight 100" in command:
                 restoring["active"] = True
@@ -1108,7 +1158,10 @@ class LiveSwitchTests(LiveFixture):
                 self.switch()
         self.assertEqual(self.operation()["phase"], "rolling_back")
         self.assertFalse(any(a[0] == "stop" for a in self.actions))
-        self.assertEqual(json.loads(self.server._live_state_path.read_bytes()), self.state)
+        self.assertEqual(json.loads(self.server._live_state_path.read_bytes()), {
+            **self.state,
+            "draining": {"slot": "b", "release_id": "release-2", "images": self.new_images},
+        })
         self.actions.clear()
         self.proxy_commands.clear()
         with self.assertRaisesRegex(MaintenanceBlocked, "После переключения произошёл сбой"):
@@ -1176,6 +1229,52 @@ class LiveSwitchTests(LiveFixture):
                          {"slot": "b", "release_id": "release-2", "images": self.new_images})
         self.assertEqual(self.operation()["phase"], "rolled_back")
 
+    def test_committing_reentry_with_down_target_rolls_back_live(self):
+        self.activate_b()
+        self.proxy_down_backend = "grpc_slots"
+        self.write_state({**self.state, "slot": "b", "release_id": "release-2",
+                          "images": self.new_images,
+                          "draining": {"slot": "a", "release_id": "release-1", "images": self.images}})
+        self.write_operation("committing", sessions=[self.S1])
+        self.active_ids = [self.S1]
+        with self.assertRaisesRegex(MaintenanceBlocked, "После переключения произошёл сбой"):
+            self.switch()
+        for backend in self.BACKENDS:
+            self.assertEqual(self.proxy_weights[backend, "slot-a"], 100)
+            self.assertEqual(self.proxy_weights[backend, "slot-b"], 0)
+        self.assertEqual(json.loads(self.server._live_state_path.read_bytes()), {
+            **self.state,
+            "slot": "a", "release_id": "release-1", "images": self.images,
+            "draining": {"slot": "b", "release_id": "release-2", "images": self.new_images},
+        })
+        self.assertEqual(self.operation()["phase"], "rolled_back")
+        self.assertFalse((self.root / "live-stage.json").exists())
+
+    def test_background_started_reentry_with_missing_worker_or_kafka_rolls_back(self):
+        for failure in ("missing_background", "kafka"):
+            with self.subTest(failure=failure):
+                self.tearDown()
+                self.setUp()
+                self.write_operation("background_started", from_images=self.images)
+                self.activate_b()
+                if failure == "missing_background":
+                    self.missing_background = "scheduler-b"
+                else:
+                    self.kafka_ready = False
+                with (
+                    patch("server_deployment.BACKGROUND_READY_TIMEOUT_SECONDS", 0),
+                    patch("server_deployment.time.sleep"),
+                ):
+                    with self.assertRaisesRegex(MaintenanceBlocked, "После переключения произошёл сбой"):
+                        self.switch()
+                self.assertEqual(self.operation()["phase"], "rolled_back")
+                state = json.loads(self.server._live_state_path.read_bytes())
+                self.assertEqual((state["slot"], state["release_id"]), ("a", "release-1"))
+                self.assertEqual(state["draining"],
+                                 {"slot": "b", "release_id": "release-2", "images": self.new_images})
+                self.assertFalse((self.root / "live-stage.json").exists())
+                self.assertNotIn("smoke", [a[0] for a in self.actions])
+
     def test_up_wait_failure_stops_target_web_without_switching_routes(self):
         original_run = self.server.run
 
@@ -1192,17 +1291,54 @@ class LiveSwitchTests(LiveFixture):
         self.assertEqual(self.proxy_commands, [])
         self.assertEqual(self.operation()["phase"], "failed_ready")
         self.assertEqual(json.loads(self.server._live_state_path.read_bytes()), self.state)
-        self.assertFalse((self.root / "server-stage.json").exists())
+        self.assertFalse((self.root / "live-stage.json").exists())
         self.assertNotIn("smoke", [a[0] for a in self.actions])
 
     def test_live_migration_marker_allows_switch_with_live_stage_report(self):
         (self.root / "live-migration-started.json").write_text("{}")
-        write_json(self.root / "server-stage.json", {
+        write_json(self.root / "live-stage.json", {
             "release_id": "release-1", "images": self.images,
             "ready": True, "live": True, "slot": "a",
         })
         state = self.switch()
         self.assertEqual((state["slot"], self.operation()["phase"]), ("b", "completed"))
+
+    def test_earlier_job_live_migration_marker_blocks_and_live_stage_unblocks(self):
+        for label, stage in (
+            ("no stage", None),
+            ("normal stage", ("server-stage.json", {"ready": True, "live": True, "slot": "a"})),
+        ):
+            with self.subTest(label=label):
+                self.tearDown()
+                self.setUp()
+                earlier = self.server.state_root / "earlier-job"
+                earlier.mkdir(parents=True)
+                (earlier / "live-migration-started.json").write_text("{}")
+                if stage:
+                    write_json(earlier / stage[0], stage[1])
+                calls = (
+                    lambda: self.server.prepare_live("release-1", self.smoke),
+                    self.switch,
+                    lambda: self.server.finalize_prepared_live("release-1", self.smoke),
+                )
+                with patch.dict(os.environ, {LIVE_FLAG: "1"}):
+                    for call in calls:
+                        with self.assertRaisesRegex(MaintenanceBlocked, "Незавершённая миграция"):
+                            call()
+                self.assertEqual(self.mutations(), [])
+        self.tearDown()
+        self.setUp()
+        earlier = self.server.state_root / "earlier-job"
+        earlier.mkdir(parents=True)
+        (earlier / "live-migration-started.json").write_text("{}")
+        write_json(earlier / "live-stage.json", {"live": True, "ready": True, "slot": "a"})
+        with patch.dict(os.environ, {LIVE_FLAG: "1"}):
+            with self.assertRaisesRegex(MaintenanceBlocked, "Live-слот уже подготовлен"):
+                self.server.prepare_live("release-1", self.smoke)
+            with self.assertRaisesRegex(MaintenanceBlocked, "Этот выпуск уже активен"):
+                self.switch("release-1")
+            self.server.images, self.server.environment = self.images, dict(os.environ, **self.images)
+            self.assertEqual(self.server.finalize_prepared_live("release-1", self.smoke), self.state)
 
     def test_finalize_prepared_live_writes_stage_without_mutations(self):
         self.server.images, self.server.environment = self.images, dict(os.environ, **self.images)
@@ -1212,7 +1348,7 @@ class LiveSwitchTests(LiveFixture):
         self.assertEqual(self.mutations(), [])
         self.assertEqual(self.proxy_commands, ["show stat"])
         self.assertIn(("smoke",), self.actions)
-        self.assertEqual(json.loads((self.root / "server-stage.json").read_bytes()), {
+        self.assertEqual(json.loads((self.root / "live-stage.json").read_bytes()), {
             "release_id": "release-1", "images": self.images,
             "backup_restore_verified": True, "ready": True, "live": True, "slot": "a",
         })
@@ -1237,18 +1373,19 @@ class LiveSwitchTests(LiveFixture):
                         with self.assertRaisesRegex(RuntimeError, "smoke failed"):
                             self.server.finalize_prepared_live("release-1", self.fail_smoke)
                 self.assertEqual(self.mutations(), [])
-                self.assertFalse((self.root / "server-stage.json").exists())
+                self.assertFalse((self.root / "live-stage.json").exists())
 
     def test_resume_after_state_commit_does_not_overwrite_draining(self):
         draining = {"slot": "a", "release_id": "release-1", "images": self.images}
         self.write_state({**self.state, "slot": "b", "release_id": "release-2",
                           "images": self.new_images, "draining": draining})
         self.write_operation("committing", from_images=self.images)
+        self.activate_b()
         state = self.switch("release-2")
         self.assertEqual((state["slot"], state["release_id"], state["draining"]),
                          ("b", "release-2", draining))
         self.assertEqual(self.operation()["phase"], "completed")
-        self.assertEqual(json.loads((self.root / "server-stage.json").read_bytes())["slot"], "b")
+        self.assertEqual(json.loads((self.root / "live-stage.json").read_bytes())["slot"], "b")
         self.assertEqual(self.mutations(), [])
 
     def test_interrupted_rollback_resumes_without_forward_branch(self):
@@ -1279,7 +1416,7 @@ class LiveSwitchTests(LiveFixture):
         self.assertEqual(self.operation()["phase"], "rolled_back")
         self.assertNotIn("smoke", [a[0] for a in self.actions])
         self.assertFalse(any(a[0] in {"pull", "backup", "up"} for a in self.actions))
-        self.assertFalse((self.root / "server-stage.json").exists())
+        self.assertFalse((self.root / "live-stage.json").exists())
         state = json.loads(self.server._live_state_path.read_bytes())
         self.assertEqual((state["slot"], state["release_id"]), ("a", "release-1"))
         self.assertEqual(state["draining"],
@@ -1320,7 +1457,7 @@ class LiveSwitchTests(LiveFixture):
         self.assertFalse(any("backend-http-b" in a for a in self.actions if a[0] == "stop"))
         self.assertIn(("start", *self.server._slot_services("a", SLOT_BACKGROUND)), self.actions)
         self.assertNotIn("smoke", [a[0] for a in self.actions])
-        self.assertFalse((self.root / "server-stage.json").exists())
+        self.assertFalse((self.root / "live-stage.json").exists())
         state = json.loads(self.server._live_state_path.read_bytes())
         self.assertEqual((state["slot"], state["release_id"]), ("a", "release-1"))
         self.assertEqual(state["draining"],
@@ -1337,7 +1474,7 @@ class LiveSwitchTests(LiveFixture):
         self.assertEqual(self.operation()["phase"], "failed_ready")
         self.assertEqual(json.loads(self.server._live_state_path.read_bytes()), self.state)
         self.assertNotIn("smoke", [a[0] for a in self.actions])
-        self.assertFalse((self.root / "server-stage.json").exists())
+        self.assertFalse((self.root / "live-stage.json").exists())
 
     def test_unready_consumer_group_rolls_back(self):
         original_run = self.server.run
