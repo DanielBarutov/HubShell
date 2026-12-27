@@ -204,8 +204,10 @@ class LiveFixture(unittest.TestCase):
                 key = {
                     "frontend": "HUBSHELL_FRONTEND_IMAGE",
                     "steam-guest-server": "HUBSHELL_STEAM_GUEST_IMAGE",
+                    "steam-guest-worker": "HUBSHELL_STEAM_GUEST_IMAGE",
                 }.get(role, "HUBSHELL_BACKEND_IMAGE")
                 services[f"{role}-{slot}"] = {"image": self.images[key]}
+        services["steam-guest-init"] = {"image": self.images["HUBSHELL_STEAM_GUEST_IMAGE"]}
         services["edge-proxy"] = {"image": "haproxy:3"}
         services["postgres"] = {"image": "postgres:16"}
         services["redis"] = {"image": "redis:7"}
@@ -213,7 +215,8 @@ class LiveFixture(unittest.TestCase):
         self.running = sorted(
             name
             for name in services
-            if name not in {"backend-migrate", "edge-proxy"} and "-a" not in name and "-b" not in name
+            if name not in {"backend-migrate", "edge-proxy", "steam-guest-init"}
+            and "-a" not in name and "-b" not in name
         )
         self.server.run = self.compose_run
         self.server.backup = self.backup
@@ -284,7 +287,7 @@ class LiveDeploymentTests(LiveFixture):
             [action[0] for action in self.actions],
             [
                 "config", "ps", "pull", "exec", "stop", "exec", "backup", "backup",
-                "run", "exec", "run", "up", "exec", "exec", "exec", "exec", "exec", "smoke",
+                "run", "exec", "run", "run", "up", "exec", "exec", "exec", "exec", "exec", "smoke",
             ],
         )
         pull = self.actions[2]
@@ -296,23 +299,26 @@ class LiveDeploymentTests(LiveFixture):
         self.assertNotIn("backend-http-a", stop)
         self.assertEqual(self.actions[8], ("run", "--rm", "--no-deps", "backend-migrate"))
         self.assertIn("SELECT version_num FROM alembic_version", self.actions[9])
+        self.assertEqual(self.actions[10], ("run", "--rm", "--no-deps", "steam-guest-init"))
         self.assertEqual(
-            self.actions[10],
+            self.actions[11],
             (
                 "run", "--rm", "--no-deps", "--entrypoint", "sh", "edge-proxy",
                 "-c", "printf '%s' 'a' > /etc/haproxy/live/active",
             ),
         )
-        up = self.actions[11]
+        up = self.actions[12]
         self.assertEqual(up[0], "up")
         self.assertIn("--no-deps", up)
         self.assertEqual(
             list(up[up.index("edge-proxy") + 1 :]),
             [f"{role}-a" for role in SLOT_WEB + SLOT_BACKGROUND],
         )
+        runs = [action for action in self.actions if action[0] == "run"]
+        self.assertEqual(runs.count(("run", "--rm", "--no-deps", "steam-guest-init")), 1)
         self.assertNotIn("down", [action[0] for action in self.actions])
         self.assertFalse(any(str(arg).endswith("-b") for action in self.actions for arg in action))
-        checks = self.actions[12:17]
+        checks = self.actions[13:18]
         self.assertEqual(
             [check[2] for check in checks],
             ["backend-http-a", "backend-http-a", "backend-grpc-a", "frontend-a", "steam-guest-server-a"],
@@ -341,6 +347,21 @@ class LiveDeploymentTests(LiveFixture):
         self.assertTrue(stage["live"] and stage["ready"])
         self.assertEqual(stage["slot"], "a")
         self.assertTrue((self.root / "migration-started.json").exists())
+
+    def test_live_config_requires_steam_guest_init_and_worker_images(self):
+        for name in ("steam-guest-init", "steam-guest-worker-a"):
+            with self.subTest(name=name):
+                self.tearDown()
+                self.setUp()
+                del self.config["services"][name]
+                with self.assertRaisesRegex(ValueError, "Resolved Compose images"):
+                    self.prepare(counts=[b"0\n"])
+                self.assertEqual([action[0] for action in self.actions], ["config"])
+                self.config["services"][name] = {"image": "other:image"}
+                self.actions.clear()
+                with self.assertRaisesRegex(ValueError, "Resolved Compose images"):
+                    self.prepare(counts=[b"0\n"])
+                self.assertEqual([action[0] for action in self.actions], ["config"])
 
     def test_low_disk_space_refuses_before_any_mutation(self):
         with self.assertRaisesRegex(MaintenanceBlocked, "Недостаточно свободного места"):
@@ -639,6 +660,7 @@ class LiveSwitchTests(LiveFixture):
         self.assertEqual(ups[1], ("up", "-d", "--no-deps", "--pull", "never",
                                   *self.server._slot_services("b", SLOT_BACKGROUND)))
         self.assertIn("scheduler-b", ups[1])
+        self.assertIn("steam-guest-worker-b", ups[1])
         self.assertEqual(self.proxy_commands[:8], self.weights("b"))
         self.assertIn(("exec", "-T", "edge-proxy", "sh", "-c", "printf '%s' 'b' > /etc/haproxy/live/active"), actions)
         stops = [a for a in actions if a[0] == "stop"]
