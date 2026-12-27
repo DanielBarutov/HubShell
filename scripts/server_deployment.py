@@ -618,8 +618,8 @@ class ComposeServer:
         try:
             self.run("stop", "--timeout", "30", *legacy)
             self._require_idle()
-            self.backup("postgres", "gameclub", "gameclub", self._live_backups)
-            self.backup("steam-guest-postgres", "steam_guest", "steam_guest", self._live_backups)
+            self.backup("postgres", "gameclub", "gameclub", directory=self._live_backups)
+            self.backup("steam-guest-postgres", "steam_guest", "steam_guest", directory=self._live_backups)
             write_json(self.job / "live-migration-started.json", {"images": self.images, "live": True})
         except Exception:
             self.run("start", *(name for name in legacy if name in running))
@@ -918,8 +918,8 @@ class ComposeServer:
         if operation["phase"] in {"prepare", "web_started"}:
             if operation["phase"] == "prepare":
                 self.run("pull", *self._slot_services(other))
-                self.backup("postgres", "gameclub", "gameclub", self._live_backups)
-                self.backup("steam-guest-postgres", "steam_guest", "steam_guest", self._live_backups)
+                self.backup("postgres", "gameclub", "gameclub", directory=self._live_backups)
+                self.backup("steam-guest-postgres", "steam_guest", "steam_guest", directory=self._live_backups)
             try:
                 if operation["phase"] == "prepare":
                     self.run(
