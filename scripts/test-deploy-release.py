@@ -15,7 +15,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from client_update_cd import write_json
-from server_deployment import MaintenanceBlocked
+from server_deployment import LIVE_STAGE, MaintenanceBlocked
 
 runner = runpy.run_path(str(Path(__file__).with_name("deploy-release.py")))
 run_delivery = runner["run_delivery"]
@@ -345,6 +345,42 @@ class DeployReleaseCliTests(unittest.TestCase):
                         self.assertEqual(result.returncode, expected)
                         self.assertIn("already running", result.stdout)
 
+    def test_unfinished_live_migration_marker_blocks_cli_before_delivery(self):
+        """Маркер live-миграции в другом job блокирует все режимы до выборки релиза."""
+        script = Path(__file__).with_name("deploy-release.py")
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "jobs"
+            root.mkdir(mode=0o700)
+            root.chmod(0o700)
+            earlier = root / "earlier-job"
+            earlier.mkdir(mode=0o700)
+            write_json(earlier / "live-migration-started.json", {"release_id": "v-old"})
+            env_file = Path(temp) / "stack.env"
+            env_file.write_text("")
+            env_file.chmod(0o600)
+            required = [
+                "--public-key", str(Path(temp) / "key.pem"),
+                "--job-root", str(root),
+                "--env-file", str(env_file),
+                "--token-file", str(Path(temp) / "token.json"),
+                "--dockhand", "http://127.0.0.1:9000",
+                "--dockhand-token-file", str(Path(temp) / "dockhand.json"),
+            ]
+            for mode in (None, "--independent", "--live", "--prepare-live"):
+                with self.subTest(mode=mode):
+                    result = subprocess.run(
+                        [
+                            sys.executable, str(script),
+                            *([mode, "--release-id", "v-new"] if mode else []),
+                            *required,
+                        ],
+                        capture_output=True, text=True, check=False, timeout=30,
+                    )
+                    self.assertEqual(result.returncode, 3)
+                    self.assertIn("Незавершённая миграция", result.stdout)
+            self.assertFalse((root / "active-release.json").exists())
+            self.assertFalse((root / "v-new").exists())
+
 
 def live_bundle(release: str, commit: str, digest: str) -> dict:
     from client_release import COMPONENTS, IMAGE_ROOT
@@ -413,7 +449,7 @@ class FakeLiveServer:
             {"schemaVersion": 1, "slot": "a", "release_id": version, "images": self.images},
         )
         write_json(
-            self.job / "server-stage.json",
+            self.job / LIVE_STAGE,
             {"release_id": version, "images": self.images, "ready": True, "live": True, "slot": "a"},
         )
         return result
@@ -422,7 +458,7 @@ class FakeLiveServer:
         result = self._stage("finalize_prepared_live", version, smoke)
         state = json.loads((self.state_root / "live-state.json").read_bytes())
         write_json(
-            self.job / "server-stage.json",
+            self.job / LIVE_STAGE,
             {"release_id": version, "images": self.images, "ready": True, "live": True, "slot": state["slot"]},
         )
         return result
@@ -440,7 +476,7 @@ class FakeLiveServer:
         write_json(state_path, {**state, "slot": slot, "release_id": version, "images": self.images})
         write_json(operation_path, {**operation, "release_id": version, "to_slot": slot, "phase": "completed"})
         write_json(
-            self.job / "server-stage.json",
+            self.job / LIVE_STAGE,
             {"release_id": version, "images": self.images, "ready": True, "live": True, "slot": slot},
         )
         return result
@@ -628,7 +664,7 @@ class DeployLiveTests(unittest.TestCase):
         self.write_state("v-new", "b")
         job = self.root / "v-new"
         job.mkdir()
-        (job / "server-stage.json").write_text(
+        (job / LIVE_STAGE).write_text(
             json.dumps({
                 "release_id": "v-new", "slot": "b",
                 "ready": True, "images": self.new["server"]["images"], "live": True,
@@ -645,7 +681,7 @@ class DeployLiveTests(unittest.TestCase):
         job = self.root / "v-new"
         job.mkdir()
         write_json(
-            job / "server-stage.json",
+            job / LIVE_STAGE,
             {
                 "release_id": "v-new", "slot": "b", "ready": True, "live": True,
                 "images": self.new["server"]["images"],
@@ -671,7 +707,7 @@ class DeployLiveTests(unittest.TestCase):
         job = self.root / "v-new"
         job.mkdir()
         write_json(
-            job / "server-stage.json",
+            job / LIVE_STAGE,
             {
                 "release_id": "v-new", "slot": "a", "ready": True, "live": True,
                 "images": self.new["server"]["images"],
@@ -689,7 +725,7 @@ class DeployLiveTests(unittest.TestCase):
         job = self.root / "v-new"
         job.mkdir()
         write_json(
-            job / "server-stage.json",
+            job / LIVE_STAGE,
             {
                 "release_id": "v-new", "slot": "b", "ready": True, "live": True,
                 "images": self.new["server"]["images"],
@@ -753,7 +789,7 @@ class DeployLiveTests(unittest.TestCase):
         job.mkdir()
         report = {"phase": "completed", "success": True, "live": True, "release_id": "v-new"}
         (job / "report.json").write_text(json.dumps(report))
-        (job / "server-stage.json").write_text(
+        (job / LIVE_STAGE).write_text(
             json.dumps({
                 "release_id": "v-new", "slot": "b",
                 "ready": True, "images": self.new["server"]["images"], "live": True,
@@ -813,7 +849,7 @@ class DeployLiveTests(unittest.TestCase):
         self.assertEqual(self.servers[0].state_root, self.root)
         self.assert_published("v-new")
         state_path = self.root / "live-state.json"
-        stage_path = self.root / "v-new" / "server-stage.json"
+        stage_path = self.root / "v-new" / LIVE_STAGE
         state = json.loads(state_path.read_bytes())
         stage = json.loads(stage_path.read_bytes())
         cases = [
@@ -849,7 +885,7 @@ class DeployLiveTests(unittest.TestCase):
         self.assertEqual(self.servers[0].calls, [("finalize_prepared_live", "v-new")])
         self.assertEqual(self.backend.ready_checks, 1)
         self.assertEqual(self.checkout.call_count, 1)
-        stage = json.loads((self.root / "v-new" / "server-stage.json").read_bytes())
+        stage = json.loads((self.root / "v-new" / LIVE_STAGE).read_bytes())
         self.assertEqual(
             stage,
             {
@@ -860,6 +896,48 @@ class DeployLiveTests(unittest.TestCase):
                 "slot": "a",
             },
         )
+        self.assert_published("v-new")
+
+    def test_prepare_live_finalizes_with_ordinary_server_stage_and_no_live_stage(self):
+        self.write_state("v-new", "a")
+        job = self.root / "v-new"
+        job.mkdir()
+        write_json(
+            job / "server-stage.json",
+            {"release_id": "v-new", "ready": True, "images": self.new["server"]["images"]},
+        )
+        with patch.object(FakeLiveServer, "prepare_live", side_effect=AssertionError("unexpected prepare_live")):
+            with self.patches():
+                deploy_live(self.args, self.root, prepare=True)
+        self.assertEqual(self.servers[0].calls, [("finalize_prepared_live", "v-new")])
+        self.assertTrue(json.loads((job / LIVE_STAGE).read_bytes())["live"])
+        self.assert_published("v-new")
+
+    def test_unfinished_live_migration_in_other_job_blocks_direct_modes(self):
+        earlier = self.root / "earlier-job"
+        earlier.mkdir()
+        write_json(earlier / "live-migration-started.json", {"release_id": "v-old"})
+        with self.patches():
+            for prepare in (False, True):
+                with self.subTest(prepare=prepare):
+                    with self.assertRaisesRegex(MaintenanceBlocked, "Незавершённая миграция"):
+                        deploy_live(self.args, self.root, prepare=prepare)
+        with patch.dict(
+            deploy_live.__globals__,
+            download_release=lambda *unused: self.fail("download_release must not be called"),
+        ):
+            with self.assertRaisesRegex(MaintenanceBlocked, "Незавершённая миграция"):
+                runner["deploy_independent"](self.args, self.root)
+        self.assertEqual(self.downloads, [])
+        self.assertEqual(self.mirror_calls, 0)
+        self.checkout.assert_not_called()
+        self.assertEqual(self.servers, [])
+        self.persist.assert_not_called()
+        self.sync.assert_not_called()
+        write_json(earlier / LIVE_STAGE, {"live": True, "ready": True, "slot": "a"})
+        with self.patches():
+            deploy_live(self.args, self.root, prepare=True)
+        self.assertEqual(self.servers[0].calls, [("prepare_live", "v-new")])
         self.assert_published("v-new")
 
 
