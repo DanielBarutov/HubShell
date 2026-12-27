@@ -56,10 +56,28 @@ def _live_stage_complete(stage: Path) -> bool:
     )
 
 
+def _normal_stage_complete(marker: Path, stage: Path) -> bool:
+    try:
+        started = json.loads(marker.read_bytes())
+        report = json.loads(stage.read_bytes())
+    except (ValueError, OSError):
+        return False
+    return (
+        isinstance(started, dict)
+        and isinstance(started.get("images"), dict)
+        and isinstance(report, dict)
+        and report.get("ready") is True
+        and report.get("backup_restore_verified") is True
+        and isinstance(report.get("images"), dict)
+        and report["images"] == started["images"]
+    )
+
+
 def ensure_no_unfinished_migrations(root: Path, *, allow_live_job: Path | None = None) -> None:
     normal = (*root.glob("*/migration-started.json"), root / "migration-started.json")
     if any(
-        marker.exists() and not marker.with_name("server-stage.json").exists()
+        marker.exists()
+        and not _normal_stage_complete(marker, marker.with_name("server-stage.json"))
         for marker in normal
     ):
         raise MaintenanceBlocked("Незавершённая миграция требует ручной проверки.")

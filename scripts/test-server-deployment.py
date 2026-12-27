@@ -216,6 +216,24 @@ class ServerDeploymentTests(unittest.TestCase):
                     self.server.update(self.value, self.smoke)
                 self.assertEqual(self.actions, [])
 
+    def test_valid_normal_stage_report_closes_marker_in_root_and_child_job(self):
+        images = self.server.images
+        report = {"ready": True, "backup_restore_verified": True, "images": images}
+        for label, directory in (("root", self.root), ("child", self.root / "earlier-job")):
+            with self.subTest(label=label):
+                self.tearDown()
+                self.setUp()
+                directory.mkdir(exist_ok=True)
+                write_json(directory / "migration-started.json", {"images": self.server.images})
+                write_json(directory / "server-stage.json", report)
+                ensure_no_unfinished_migrations(self.root)
+                self.server._ensure_no_unfinished_migration()
+                self.assertEqual(self.actions, [])
+                if label == "child":
+                    self.configure_idle_checks([b"0\n", b"0\n"])
+                    self.server.update_idle(self.smoke)
+                    self.assertTrue((self.root / "server-stage.json").exists())
+
     def test_unhashable_live_stage_slot_blocks_without_type_error(self):
         marker = self.root / "live-migration-started.json"
         stage = self.root / "live-stage.json"
@@ -1755,6 +1773,43 @@ class LiveSwitchTests(LiveFixture):
         })
         state = self.switch()
         self.assertEqual((state["slot"], self.operation()["phase"]), ("b", "completed"))
+
+    def test_incomplete_normal_stage_report_in_other_job_blocks_all_modes(self):
+        good = {
+            "ready": True,
+            "backup_restore_verified": True,
+            "images": self.images,
+        }
+        cases = [
+            ("corrupt", b"not json"),
+            ("not ready", {**good, "ready": False}),
+            ("backup not verified", {**good, "backup_restore_verified": False}),
+            ("other images", {**good, "images": self.new_images}),
+            ("no images", {"ready": True, "backup_restore_verified": True}),
+        ]
+        for label, report in cases:
+            with self.subTest(label=label):
+                self.tearDown()
+                self.setUp()
+                other = self.server.state_root / "earlier-job"
+                other.mkdir(parents=True)
+                write_json(other / "migration-started.json", {"images": self.images})
+                (other / "server-stage.json").write_bytes(
+                    report if isinstance(report, bytes) else json.dumps(report).encode()
+                )
+                checks = (
+                    lambda: ensure_no_unfinished_migrations(self.server.state_root),
+                    lambda: self.server._ensure_no_unfinished_migration(),
+                    lambda: self.server.prepare_live("release-1", self.smoke),
+                    self.switch,
+                )
+                with patch.dict(os.environ, {LIVE_FLAG: "1"}):
+                    for check in checks:
+                        with self.assertRaisesRegex(
+                            MaintenanceBlocked, "Незавершённая миграция требует ручной проверки."
+                        ):
+                            check()
+                self.assertEqual(self.mutations(), [])
 
     def test_earlier_job_live_migration_marker_blocks_and_live_stage_unblocks(self):
         for label, stage in (
