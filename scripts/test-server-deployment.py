@@ -1315,6 +1315,47 @@ class LiveSwitchTests(LiveFixture):
         self.assertEqual(self.operation()["phase"], "rolled_back")
         self.assertFalse((self.root / "live-stage.json").exists())
 
+    def test_committing_resume_with_stopped_old_web_completes(self):
+        self.write_operation(
+            "committing", from_images=self.images, to_images=self.new_images, sessions=[self.S1],
+        )
+        self.active_ids = [self.S1]
+        self.activate_b()
+        self.running = sorted(["edge-proxy", "postgres", "redis", *self.server._slot_services("b")])
+        state = self.switch()
+        self.assertEqual(state, {
+            **self.state, "slot": "b", "release_id": "release-2", "images": self.new_images,
+            "draining": {"slot": "a", "release_id": "release-1", "images": self.images},
+        })
+        self.assertEqual(json.loads(self.server._live_state_path.read_bytes()), state)
+        self.assertEqual(self.operation()["phase"], "completed")
+        stage = json.loads((self.root / "live-stage.json").read_bytes())
+        self.assertEqual((stage["slot"], stage["release_id"], stage["live"], stage["ready"]),
+                         ("b", "release-2", True, True))
+        self.assertEqual(self.mutations(), [])
+        self.assertEqual([a for a in self.actions if a[0] == "smoke"], [("smoke",)])
+        self.assertFalse(any(a[:4] == ("exec", "-T", "backend-http-a", "printenv") for a in self.actions))
+        self.assertFalse(any(a[:2] == ("ps", "-q") and a[2].endswith("-a") for a in self.actions))
+
+    def test_committing_resume_with_down_target_rolls_back(self):
+        self.write_operation(
+            "committing", from_images=self.images, to_images=self.new_images, sessions=[self.S1],
+        )
+        self.active_ids = [self.S1]
+        self.activate_b()
+        self.proxy_down_backend = "grpc_slots"
+        with self.assertRaisesRegex(MaintenanceBlocked, "После переключения произошёл сбой"):
+            self.switch()
+        self.assertEqual([c for c in self.proxy_commands if c.startswith("set server")],
+                         self.weights("a"))
+        self.assertEqual(json.loads(self.server._live_state_path.read_bytes()), {
+            **self.state, "slot": "a", "release_id": "release-1", "images": self.images,
+            "draining": {"slot": "b", "release_id": "release-2", "images": self.new_images},
+        })
+        self.assertEqual(self.operation()["phase"], "rolled_back")
+        self.assertFalse((self.root / "live-stage.json").exists())
+        self.assertEqual([a[0] for a in self.actions if a[0] in {"pull", "up", "backup"}], [])
+
     def test_committing_reentry_with_unlink_failure_restores_traffic_and_retries(self):
         self.activate_b()
         self.proxy_down_backend = "grpc_slots"

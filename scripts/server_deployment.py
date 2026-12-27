@@ -946,6 +946,14 @@ class ComposeServer:
             raise MaintenanceBlocked("Незавершённая live-операция другого выпуска.")
         elif operation["phase"] == "failed_ready":
             operation["phase"] = "prepare"
+        # Old web may already be stopped while committing routes to the new slot.
+        committing_from_old = bool(
+            operation.get("phase") == "committing"
+            and operation.get("release_id") == release_id
+            and operation.get("from_slot") == state["slot"]
+            and operation.get("from_release_id") == state["release_id"]
+            and operation.get("to_slot") == other
+        )
 
         # Admission checks must not mutate Compose or stop the draining slot.
         compatibility = compute_compatibility(self.repository)
@@ -963,22 +971,28 @@ class ComposeServer:
             raise MaintenanceBlocked("Инфраструктура Compose изменилась; требуется окно обслуживания.")
         if self._db_revision() != state["db_revision"]:
             raise MaintenanceBlocked("Ревизия БД изменилась; live-деплой запрещён.")
-        try:
-            actual = self.run(
-                "exec", "-T", f"backend-http-{state['slot']}", "printenv",
-                "GAMECLUB_SERVER_RELEASE_ID",
-            ).stdout.decode().strip()
-        except Exception:
-            raise MaintenanceBlocked(
-                "Фактическая версия работающего слота не совпадает с live-state."
-            ) from None
-        if actual != state["release_id"]:
-            raise MaintenanceBlocked("Фактическая версия работающего слота не совпадает с live-state.")
-        self._verify_slot_images(state["slot"], state["images"], SLOT_WEB)
+        if not committing_from_old:
+            try:
+                actual = self.run(
+                    "exec", "-T", f"backend-http-{state['slot']}", "printenv",
+                    "GAMECLUB_SERVER_RELEASE_ID",
+                ).stdout.decode().strip()
+            except Exception:
+                raise MaintenanceBlocked(
+                    "Фактическая версия работающего слота не совпадает с live-state."
+                ) from None
+            if actual != state["release_id"]:
+                raise MaintenanceBlocked("Фактическая версия работающего слота не совпадает с live-state.")
+            self._verify_slot_images(state["slot"], state["images"], SLOT_WEB)
         running = set(self.run("ps", "--status", "running", "--services").stdout.decode().split())
         if running - config["services"].keys():
             raise MaintenanceBlocked("У рабочего стека есть сервисы вне выбранного Compose.")
-        if not {"edge-proxy", *self._slot_services(state["slot"], SLOT_WEB)}.issubset(running):
+        required = (
+            {"edge-proxy"}
+            if committing_from_old
+            else {"edge-proxy", *self._slot_services(state["slot"], SLOT_WEB)}
+        )
+        if not required.issubset(running):
             raise MaintenanceBlocked("Live-прокси или веб-слот активного релиза не работает.")
         if (
             set(self._slot_services(other, SLOT_BACKGROUND)) & running
