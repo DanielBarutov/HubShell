@@ -15,7 +15,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from client_update_cd import write_json
-from server_deployment import LIVE_STAGE, MaintenanceBlocked
+from server_deployment import LIVE_STAGE, ComposeServer, MaintenanceBlocked
 
 runner = runpy.run_path(str(Path(__file__).with_name("deploy-release.py")))
 run_delivery = runner["run_delivery"]
@@ -100,11 +100,15 @@ class FakeServer:
 
 
 class FakeDockhand:
-    def __init__(self):
+    def __init__(self, fail_once=False):
         self.variables = []
+        self.fail_once = fail_once
 
     def request(self, method, path, body=None):
         if method == "PUT":
+            if self.fail_once:
+                self.fail_once = False
+                raise RuntimeError("dockhand failed")
             self.variables = body["variables"]
         return {"variables": self.variables}
 
@@ -198,6 +202,64 @@ class DeployReleaseTests(unittest.TestCase):
         self.assertTrue(self.run_job()["success"])
         self.assertEqual(self.backend.value["id"], saved_id)
         self.assertEqual(len(self.backend.creations), 1)
+
+    def test_barrier_resumes_after_dockhand_failure_without_repeating_server_stage(self):
+        images = self.bundle["server"]["images"]
+        compose = ComposeServer(self.job, self.job / "stack.env", self.job, images)
+        actions = []
+        config = {
+            "name": "hubshell",
+            "services": {
+                name: {"image": images[key]}
+                for name, key in {
+                    "backend-http": "HUBSHELL_BACKEND_IMAGE",
+                    "backend-grpc": "HUBSHELL_BACKEND_IMAGE",
+                    "backend-migrate": "HUBSHELL_BACKEND_IMAGE",
+                    "worker": "HUBSHELL_BACKEND_IMAGE",
+                    "frontend": "HUBSHELL_FRONTEND_IMAGE",
+                    "steam-guest-server": "HUBSHELL_STEAM_GUEST_IMAGE",
+                }.items()
+            },
+        }
+        config["services"]["postgres"] = {"image": "postgres:16"}
+        config["services"]["redis"] = {"image": "redis:7"}
+
+        def run(*args, **kwargs):
+            actions.append(args)
+            return subprocess.CompletedProcess(args, 0, stdout=json.dumps(config).encode())
+
+        def backup(*args):
+            actions.append(("backup", *args))
+
+        compose.run, compose.backup = run, backup
+        self.server, self.dockhand = compose, FakeDockhand(fail_once=True)
+
+        with self.assertRaisesRegex(RuntimeError, "dockhand failed"):
+            self.run_job()
+        stage = json.loads((self.job / "server-stage.json").read_bytes())
+        self.assertTrue(stage["ready"] and stage["backup_restore_verified"])
+        self.assertEqual(stage["deployment_id"], self.backend.value["id"])
+        self.assertEqual(stage["round_id"], self.backend.value["round_id"])
+        self.assertEqual(stage["images"], images)
+        self.assertEqual(
+            [action[0] for action in actions],
+            ["config", "pull", "stop", "backup", "backup", "run", "up", "exec", "exec"],
+        )
+        self.assertEqual(self.backend.actions, ["prepare"])
+        self.assertEqual(self.backend.ready_checks, 1)
+        self.assertEqual(self.dockhand.variables, [])
+
+        self.assertTrue(self.run_job()["success"])
+        self.assertEqual(
+            self.backend.actions, ["prepare", "server-ready", "authorize", "finish"]
+        )
+        self.assertEqual(actions[-1][0], "exec")
+        self.assertEqual([action[0] for action in actions].count("stop"), 1)
+        self.assertEqual([action[0] for action in actions].count("run"), 1)
+        self.assertEqual([action[0] for action in actions].count("up"), 1)
+        self.assertEqual(self.backend.ready_checks, 2)
+        self.assertEqual(len(self.dockhand.variables), 3)
+        self.assertTrue(json.loads((self.job / "report.json").read_bytes())["success"])
 
     def test_timeout_reports_incomplete_without_clearing_backend_state(self):
         with self.assertRaises(TimeoutError):
