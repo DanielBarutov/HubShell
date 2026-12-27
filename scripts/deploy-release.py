@@ -20,7 +20,13 @@ from cd_http import JsonApi, persist_images
 from client_release import download_release, gui_component, release_id
 from client_update_cd import advance, save_report, write_json
 from server_compatibility import validate_live_pair
-from server_deployment import LIVE_FLAG, ComposeServer, MaintenanceBlocked
+from server_deployment import (
+    LIVE_FLAG,
+    LIVE_STAGE,
+    ComposeServer,
+    MaintenanceBlocked,
+    ensure_no_unfinished_migrations,
+)
 
 PREFIX = "/api/v1/client-updates"
 
@@ -179,12 +185,8 @@ def checkout_release(repository: Path, commit: str) -> None:
 
 
 def deploy_independent(args, root: Path) -> None:
+    ensure_no_unfinished_migrations(root)
     version = release_id(args.release_id)
-    if any(
-        not (marker.parent / "server-stage.json").exists()
-        for marker in root.glob("*/migration-started.json")
-    ):
-        raise MaintenanceBlocked("Незавершённая миграция требует ручной проверки.")
     bundle = download_release(version, mirror_directory(), args.public_key)
     if version != f"commit-{bundle['server']['commit']}":
         raise ValueError("Signed release does not match the requested commit.")
@@ -258,6 +260,7 @@ def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
     if os.environ.get(LIVE_FLAG) != "1":
         raise MaintenanceBlocked("Live-деплой выключен.")
     version = release_id(args.release_id)
+    ensure_no_unfinished_migrations(root)
     state_path = root / "live-state.json"
     operation_path = root / "live-operation.json"
     resume_prepared = False
@@ -434,6 +437,7 @@ def main() -> int:
             return 1 if (args.independent or args.live or args.prepare_live) else 0
         if args.env_file.is_symlink() or args.env_file.stat().st_mode & 0o077:
             raise ValueError("The stack env file must be private (chmod 600)")
+        ensure_no_unfinished_migrations(root)
         if args.live:
             deploy_live(args, root)
             return 0
