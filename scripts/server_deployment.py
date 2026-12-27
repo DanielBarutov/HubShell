@@ -807,15 +807,18 @@ class ComposeServer:
         to_slot = operation["to_slot"]
         self.run("stop", "--timeout", "30", *self._slot_services(to_slot, SLOT_BACKGROUND))
         self.run("start", *self._slot_services(operation["from_slot"], SLOT_BACKGROUND))
+        message = "Обработчики предыдущего слота не готовы; повтор отката безопасен."
         try:
             running = set(self.run("ps", "--status", "running", "--services").stdout.decode().split())
             if not set(self._slot_services(operation["from_slot"], SLOT_BACKGROUND)).issubset(running):
                 raise MaintenanceBlocked("Обработчики предыдущего слота не запущены.")
             self._background_ready()
+            # Handlers may disappear while Kafka readiness is being polled; recheck before declaring rollback complete.
+            running = set(self.run("ps", "--status", "running", "--services").stdout.decode().split())
+            if not set(self._slot_services(operation["from_slot"], SLOT_BACKGROUND)).issubset(running):
+                raise MaintenanceBlocked(message)
         except Exception:
-            raise MaintenanceBlocked(
-                "Обработчики предыдущего слота не готовы; повтор отката безопасен."
-            ) from None
+            raise MaintenanceBlocked(message) from None
         # Declare the old slot active only after routes and handlers have actually moved back.
         write_json(self._live_state_path, {
             **state,
@@ -968,9 +971,12 @@ class ComposeServer:
             operation["phase"] = "prepare"
         if operation["phase"] in {"prepare", "web_started"}:
             self._require_resources()
-        # Old web may already be stopped while committing routes to the new slot.
-        committing_from_old = bool(
-            operation.get("phase") == "committing"
+        # After the switch, old web may already be stopped while the new slot is being finished.
+        post_switch_retry = bool(
+            operation
+            and operation.get("phase") in {
+                "switched", "old_background_stopped", "background_started", "committing",
+            }
             and operation.get("release_id") == release_id
             and operation.get("from_slot") == state["slot"]
             and operation.get("from_release_id") == state["release_id"]
@@ -993,7 +999,7 @@ class ComposeServer:
             raise MaintenanceBlocked("Инфраструктура Compose изменилась; требуется окно обслуживания.")
         if self._db_revision() != state["db_revision"]:
             raise MaintenanceBlocked("Ревизия БД изменилась; live-деплой запрещён.")
-        if not committing_from_old:
+        if not post_switch_retry:
             try:
                 actual = self.run(
                     "exec", "-T", f"backend-http-{state['slot']}", "printenv",
@@ -1011,7 +1017,7 @@ class ComposeServer:
             raise MaintenanceBlocked("У рабочего стека есть сервисы вне выбранного Compose.")
         required = (
             {"edge-proxy"}
-            if committing_from_old
+            if post_switch_retry
             else {"edge-proxy", *self._slot_services(state["slot"], SLOT_WEB)}
         )
         if not required.issubset(running):

@@ -1271,6 +1271,50 @@ class LiveSwitchTests(LiveFixture):
         self.assertEqual(state["draining"],
                          {"slot": "a", "release_id": "release-1", "images": self.images})
 
+    def test_old_background_stopped_resume_without_old_web_or_images(self):
+        self.write_operation("old_background_stopped", from_images=self.images, to_images=self.new_images)
+        self.activate_b()
+        self.running = sorted(set(self.running) - set(self.server._slot_services("a", SLOT_WEB)))
+        state = self.switch("release-2", free=MIN_LIVE_FREE_BYTES - 1)
+        self.assertEqual(state, {
+            **self.state, "slot": "b", "release_id": "release-2", "images": self.new_images,
+            "draining": {"slot": "a", "release_id": "release-1", "images": self.images},
+        })
+        self.assertEqual(json.loads(self.server._live_state_path.read_bytes()), state)
+        self.assertEqual(self.operation()["phase"], "completed")
+        stage = json.loads((self.root / "live-stage.json").read_bytes())
+        self.assertEqual((stage["slot"], stage["release_id"], stage["live"], stage["ready"]),
+                         ("b", "release-2", True, True))
+        self.assertEqual([a for a in self.actions if a[0] == "up"], [
+            ("up", "-d", "--no-deps", "--pull", "never",
+             *self.server._slot_services("b", SLOT_BACKGROUND)),
+        ])
+        self.assertEqual([c for c in self.proxy_commands if c.startswith("set server")], [])
+        self.assertEqual([a[0] for a in self.actions if a[0] in {"pull", "backup", "stop", "down"}], [])
+        self.assertFalse(any(a[:4] == ("exec", "-T", "backend-http-a", "printenv") for a in self.actions))
+        self.assertFalse(any(a[:2] == ("ps", "-q") and a[2].endswith("-a") for a in self.actions))
+        self.assertEqual([a for a in self.actions if a[0] == "smoke"], [("smoke",)])
+
+    def test_old_background_stopped_resume_rolls_back_when_target_not_ready(self):
+        self.write_operation("old_background_stopped", from_images=self.images, to_images=self.new_images)
+        self.activate_b()
+        self.proxy_down_backend = "grpc_slots"
+        with self.assertRaisesRegex(MaintenanceBlocked, "После переключения произошёл сбой"):
+            self.switch("release-2")
+        self.assertEqual([c for c in self.proxy_commands if c.startswith("set server")],
+                         self.weights("a"))
+        state = json.loads(self.server._live_state_path.read_bytes())
+        self.assertEqual((state["slot"], state["release_id"]), ("a", "release-1"))
+        self.assertEqual(state["draining"],
+                         {"slot": "b", "release_id": "release-2", "images": self.new_images})
+        self.assertEqual(self.operation()["phase"], "rolled_back")
+        self.assertFalse((self.root / "live-stage.json").exists())
+        self.assertEqual([a for a in self.actions if a[0] == "up"], [
+            ("up", "-d", "--no-deps", "--pull", "never",
+             *self.server._slot_services("b", SLOT_BACKGROUND)),
+        ])
+        self.assertEqual([a[0] for a in self.actions if a[0] in {"pull", "backup"}], [])
+
     def test_background_started_reentry_with_down_target_rolls_back(self):
         self.write_operation("background_started", from_images=self.images)
         self.running = sorted([*self.running, *self.server._slot_services("b", SLOT_BACKGROUND)])
@@ -1914,6 +1958,53 @@ class LiveSwitchTests(LiveFixture):
         self.assertEqual((state["slot"], state["release_id"]), ("a", "release-1"))
         self.assertEqual(state["draining"],
                          {"slot": "b", "release_id": "release-2", "images": self.new_images})
+
+    def test_rollback_rechecks_old_handlers_after_kafka_before_state_restore(self):
+        self.write_state({**self.state, "slot": "b", "release_id": "release-2",
+                          "images": self.new_images,
+                          "draining": {"slot": "a", "release_id": "release-1", "images": self.images}})
+        self.write_operation("rolling_back", from_images=self.images, to_images=self.new_images)
+        self.activate_b()
+        stage_report = {"release_id": "release-2", "images": self.new_images,
+                        "ready": True, "live": True, "slot": "b"}
+        write_json(self.root / "live-stage.json", stage_report)
+        original_run = self.server.run
+        started = [False]
+        polls = [0]
+
+        def drop_scheduler_after_start(*args, **kwargs):
+            response = original_run(*args, **kwargs)
+            if args[0] == "start":
+                started[0] = True
+            if started[0] and args[0] == "ps" and "--status" in args:
+                polls[0] += 1
+                if polls[0] == 2:
+                    names = set(response.stdout.decode().split()) - {"scheduler-a"}
+                    response.stdout = " ".join(sorted(names)).encode()
+            return response
+
+        with patch.object(self.server, "run", side_effect=drop_scheduler_after_start):
+            with self.assertRaisesRegex(
+                MaintenanceBlocked, "Обработчики предыдущего слота не готовы; повтор отката безопасен"
+            ):
+                self.switch("release-2")
+        self.assertEqual(polls, [2])
+        self.assertEqual(self.operation()["phase"], "rolling_back")
+        self.assertEqual(json.loads(self.server._live_state_path.read_bytes()), {
+            **self.state, "slot": "b", "release_id": "release-2", "images": self.new_images,
+            "draining": {"slot": "a", "release_id": "release-1", "images": self.images},
+        })
+        self.assertEqual(json.loads((self.root / "live-stage.json").read_bytes()), stage_report)
+        self.assertEqual([c for c in self.proxy_commands if c.startswith("set server")],
+                         self.weights("a"))
+        with self.assertRaisesRegex(MaintenanceBlocked, "После переключения произошёл сбой"):
+            self.switch("release-2")
+        self.assertEqual(self.operation()["phase"], "rolled_back")
+        self.assertEqual(json.loads(self.server._live_state_path.read_bytes()), {
+            **self.state, "slot": "a", "release_id": "release-1", "images": self.images,
+            "draining": {"slot": "b", "release_id": "release-2", "images": self.new_images},
+        })
+        self.assertFalse((self.root / "live-stage.json").exists())
 
     def test_unready_consumer_group_rolls_back(self):
         unready = MaintenanceBlocked("Фоновые обработчики нового слота не готовы.")
