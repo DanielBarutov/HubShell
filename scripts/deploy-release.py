@@ -243,15 +243,31 @@ def deploy_independent(args, root: Path) -> None:
     print(f"Развёрнут и назначен выпуск {version}")
 
 
+def _live_report_matches(state: dict, saved: dict, version: str, images: dict) -> bool:
+    return (
+        state.get("release_id") == version
+        and state.get("slot") in {"a", "b"}
+        and state.get("slot") == saved.get("slot")
+        and state.get("images") == images == saved.get("images")
+        and saved.get("live") is True
+        and saved.get("ready") is True
+    )
+
+
 def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
     if os.environ.get(LIVE_FLAG) != "1":
         raise MaintenanceBlocked("Live-деплой выключен.")
     version = release_id(args.release_id)
     state_path = root / "live-state.json"
+    operation_path = root / "live-operation.json"
     resume_prepared = False
+    resume_committing = False
     if prepare:
         if state_path.exists():
-            state = json.loads(state_path.read_bytes())
+            try:
+                state = json.loads(state_path.read_bytes())
+            except (ValueError, OSError):
+                raise MaintenanceBlocked("Live-слот уже подготовлен.") from None
             if state.get("slot") not in {"a", "b"} or state.get("release_id") != version:
                 raise MaintenanceBlocked("Live-слот уже подготовлен.")
             resume_prepared = True
@@ -259,8 +275,15 @@ def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
     else:
         if not state_path.exists():
             raise MaintenanceBlocked("Live-слот не подготовлен.")
-        state = json.loads(state_path.read_bytes())
-        if state.get("slot") not in {"a", "b"}:
+        try:
+            state = json.loads(state_path.read_bytes())
+        except (ValueError, OSError):
+            raise MaintenanceBlocked("Некорректное состояние live-слота.") from None
+        if (
+            state.get("slot") not in {"a", "b"}
+            or not isinstance(state.get("images"), dict)
+            or not isinstance(state.get("release_id"), str)
+        ):
             raise MaintenanceBlocked("Некорректное состояние live-слота.")
         previous = release_id(state["release_id"])
         mirror = mirror_directory()
@@ -277,16 +300,29 @@ def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
     if job.is_symlink():
         raise ValueError("CD job cannot be a symlink")
     report = job / "server-stage.json"
+    saved = json.loads(report.read_bytes()) if report.exists() else {}
     if resume_prepared:
-        saved = json.loads(report.read_bytes()) if report.exists() else {}
         if (
-            saved.get("release_id") != version
-            or saved.get("ready") is not True
-            or saved.get("live") is not True
-            or saved.get("slot") != state["slot"]
-            or saved.get("images") != images
+            not _live_report_matches(state, saved, version, images)
+            or saved.get("release_id") != version
         ):
             raise MaintenanceBlocked("Live-слот уже подготовлен.")
+    elif report.exists() and not _live_report_matches(state, saved, version, images):
+        raise ValueError("Ранее сохранённый отчёт не соответствует активному слоту.")
+    if not prepare and operation_path.exists():
+        try:
+            operation = json.loads(operation_path.read_bytes())
+        except (ValueError, OSError):
+            raise MaintenanceBlocked("Незавершённая live-операция не соответствует активному слоту.") from None
+        phase = operation.get("phase")
+        if (
+            operation.get("release_id") == version
+            and operation.get("to_slot") == state["slot"]
+            and phase == "committing"
+        ):
+            resume_committing = True
+        elif phase != "completed":
+            raise MaintenanceBlocked("Незавершённая live-операция не соответствует активному слоту.")
     checkout_release(repository, bundle["server"]["commit"])
     job.mkdir(exist_ok=True, mode=0o700)
     api = JsonApi(args.backend, args.token_file, refresh=True)
@@ -302,17 +338,25 @@ def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
                 smoke()
             else:
                 server.prepare_live(version, smoke)
-        elif report.exists():
-            saved = json.loads(report.read_bytes())
-            if (
-                saved.get("ready") is not True
-                or saved.get("images") != images
-                or saved.get("live") is not True
-            ):
-                raise ValueError("Ранее сохранённый отчёт не соответствует релизу.")
-            smoke()
-        else:
+        elif resume_committing or not report.exists():
             server.update_live(version, smoke)
+        else:
+            smoke()
+        if not prepare:
+            try:
+                current = json.loads(state_path.read_bytes())
+            except (ValueError, OSError):
+                raise MaintenanceBlocked("Некорректное состояние live-слота.") from None
+            current_report = json.loads(report.read_bytes()) if report.exists() else {}
+            if not _live_report_matches(current, current_report, version, images):
+                raise ValueError("Ранее сохранённый отчёт не соответствует активному слоту.")
+            if resume_committing:
+                try:
+                    finished = json.loads(operation_path.read_bytes())
+                except (ValueError, OSError):
+                    raise MaintenanceBlocked("Незавершённая live-операция не соответствует активному слоту.") from None
+                if finished.get("phase") != "completed":
+                    raise MaintenanceBlocked("Незавершённая live-операция не соответствует активному слоту.")
     except BaseException:
         report_path = job / "report.json"
         if not (report_path.exists() and json.loads(report_path.read_bytes()).get("success") is True):
