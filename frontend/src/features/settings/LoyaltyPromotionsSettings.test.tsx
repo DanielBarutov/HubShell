@@ -27,7 +27,7 @@ const saved: BackendLoyaltyPromotion = {
 
 const existing: BackendLoyaltyPromotion = {
   id: "promo-old",
-  title: "Старая акция",
+  title: "Старое задание",
   starts_at: startsIso,
   ends_at: endsIso,
   condition: "spend",
@@ -50,27 +50,27 @@ function setup() {
 }
 
 async function openNewPromotion() {
-  expect(await screen.findByText("Акции ещё не настроены")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Новая акция" }));
+  expect(await screen.findByText("Задания ещё не настроены")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Новое задание" }));
 }
 
 function fillRequiredFields() {
   fireEvent.change(screen.getByLabelText("Название"), { target: { value: "За CS2" } });
-  fireEvent.change(screen.getByLabelText("Начало акции"), { target: { value: startsInput } });
-  fireEvent.change(screen.getByLabelText("Окончание акции"), { target: { value: endsInput } });
+  fireEvent.change(screen.getByLabelText("Начало задания"), { target: { value: startsInput } });
+  fireEvent.change(screen.getByLabelText("Окончание задания"), { target: { value: endsInput } });
 }
 
-describe("Настройка акций", () => {
-  it("загружает пустой список и игры, создаёт CS2-акцию на 1200 минут с наградой 100 ₽", async () => {
+describe("Настройка заданий", () => {
+  it("загружает пустой список и игры, создаёт CS2-задание на 1200 минут с наградой 100 ₽", async () => {
     const { api, listGames, listPromotions, create } = setup();
     render(<LoyaltyPromotionsSettings api={api} />);
-    expect(screen.getByRole("status")).toHaveTextContent("Загружаем акции");
-    expect(screen.getByRole("button", { name: "Новая акция" })).toBeDisabled();
-    expect(await screen.findByText("Акции ещё не настроены")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("Загружаем задания");
+    expect(screen.getByRole("button", { name: "Новое задание" })).toBeDisabled();
+    expect(await screen.findByText("Задания ещё не настроены")).toBeInTheDocument();
     expect(listPromotions).toHaveBeenCalledTimes(1);
     expect(listGames).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByRole("button", { name: "Новая акция" }));
+    fireEvent.click(screen.getByRole("button", { name: "Новое задание" }));
     expect(screen.getByRole("combobox", { name: "Условие" })).toHaveValue("game_time");
     expect(screen.getByLabelText("Игра")).toHaveValue("cs2");
     expect(screen.getByRole("checkbox", { name: "Активна" })).toBeChecked();
@@ -80,9 +80,9 @@ describe("Настройка акций", () => {
     fireEvent.change(screen.getByLabelText("Порог, минут"), { target: { value: "1200" } });
     fireEvent.change(screen.getByLabelText("Сумма бонусов, ₽"), { target: { value: "100" } });
     fireEvent.click(screen.getByRole("checkbox", { name: "Повторяемо" }));
-    fireEvent.click(screen.getByRole("button", { name: "Сохранить акцию" }));
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить задание" }));
 
-    expect(await screen.findByText("Акция сохранена")).toBeInTheDocument();
+    expect(await screen.findByText("Задание сохранено")).toBeInTheDocument();
     expect(create).toHaveBeenCalledWith({
       title: "За CS2",
       starts_at: startsIso,
@@ -121,9 +121,9 @@ describe("Настройка акций", () => {
     expect(screen.queryByLabelText("Игра")).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Порог, визитов"), { target: { value: "5" } });
     fireEvent.change(screen.getByLabelText("Сумма бонусов, ₽"), { target: { value: "50" } });
-    fireEvent.click(screen.getByRole("button", { name: "Сохранить акцию" }));
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить задание" }));
 
-    expect(await screen.findByText("Акция сохранена")).toBeInTheDocument();
+    expect(await screen.findByText("Задание сохранено")).toBeInTheDocument();
     expect(create).toHaveBeenCalledWith({
       title: "За визиты",
       starts_at: startsIso,
@@ -138,10 +138,10 @@ describe("Настройка акций", () => {
     expect(screen.getByText(/Визиты · порог 5 визитов/)).toBeInTheDocument();
   });
 
-  it("редактирует существующую акцию: префилл, update с её id и блокировка формы при сохранении", async () => {
+  it("редактирует существующее задание: префилл, update с её id и блокировка формы при сохранении", async () => {
     const updated: BackendLoyaltyPromotion = {
       ...existing,
-      title: "Обновлённая акция",
+      title: "Обновлённое задание",
       threshold: 50050,
       reward_cents: 10000,
       active: true,
@@ -152,15 +152,15 @@ describe("Настройка акций", () => {
     update.mockImplementationOnce(() => new Promise<BackendLoyaltyPromotion>((resolve) => { resolveUpdate = resolve; }));
     render(<LoyaltyPromotionsSettings api={api} />);
 
-    expect(await screen.findByText("Старая акция")).toBeInTheDocument();
+    expect(await screen.findByText("Старое задание")).toBeInTheDocument();
     expect(screen.getByText(/Расходы · порог 300,00 ₽/)).toBeInTheDocument();
     expect(screen.getByText(/Бонус: 12,34 ₽ · Разово · Остановлена/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Изменить" }));
 
-    expect(screen.getByRole("heading", { name: "Изменение акции" })).toBeInTheDocument();
-    expect(screen.getByLabelText("Название")).toHaveValue("Старая акция");
-    expect(screen.getByLabelText("Начало акции")).toHaveValue(startsInput);
-    expect(screen.getByLabelText("Окончание акции")).toHaveValue(endsInput);
+    expect(screen.getByRole("heading", { name: "Изменение задания" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Название")).toHaveValue("Старое задание");
+    expect(screen.getByLabelText("Начало задания")).toHaveValue(startsInput);
+    expect(screen.getByLabelText("Окончание задания")).toHaveValue(endsInput);
     expect(screen.getByRole("combobox", { name: "Условие" })).toHaveValue("spend");
     expect(screen.queryByLabelText("Игра")).not.toBeInTheDocument();
     expect(screen.getByLabelText("Порог, ₽")).toHaveValue("300");
@@ -168,11 +168,11 @@ describe("Настройка акций", () => {
     expect(screen.getByRole("checkbox", { name: "Повторяемо" })).not.toBeChecked();
     expect(screen.getByRole("checkbox", { name: "Активна" })).not.toBeChecked();
 
-    fireEvent.change(screen.getByLabelText("Название"), { target: { value: "Обновлённая акция" } });
+    fireEvent.change(screen.getByLabelText("Название"), { target: { value: "Обновлённое задание" } });
     fireEvent.change(screen.getByLabelText("Порог, ₽"), { target: { value: "500.50" } });
     fireEvent.change(screen.getByLabelText("Сумма бонусов, ₽"), { target: { value: "100" } });
     fireEvent.click(screen.getByRole("checkbox", { name: "Активна" }));
-    fireEvent.click(screen.getByRole("button", { name: "Сохранить акцию" }));
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить задание" }));
 
     expect(await screen.findByRole("button", { name: "Сохраняем…" })).toBeDisabled();
     expect(screen.getByLabelText("Название")).toBeDisabled();
@@ -180,7 +180,7 @@ describe("Настройка акций", () => {
     expect(screen.getByRole("button", { name: "Отмена" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Изменить" })).toBeDisabled();
     expect(update).toHaveBeenCalledWith("promo-old", {
-      title: "Обновлённая акция",
+      title: "Обновлённое задание",
       starts_at: startsIso,
       ends_at: endsIso,
       condition: "spend",
@@ -192,17 +192,17 @@ describe("Настройка акций", () => {
     });
 
     await act(async () => { resolveUpdate(updated); });
-    expect(await screen.findByText("Акция сохранена")).toBeInTheDocument();
+    expect(await screen.findByText("Задание сохранено")).toBeInTheDocument();
     expect(screen.queryByLabelText("Название")).not.toBeInTheDocument();
-    expect(screen.getByText("Обновлённая акция")).toBeInTheDocument();
-    expect(screen.queryByText("Старая акция")).not.toBeInTheDocument();
+    expect(screen.getByText("Обновлённое задание")).toBeInTheDocument();
+    expect(screen.queryByText("Старое задание")).not.toBeInTheDocument();
   });
 
   it("не сдвигает неизменённые границы с секундами и пересчитывает только изменённую дату", async () => {
     const precise: BackendLoyaltyPromotion = {
       ...existing,
       id: "promo-precise",
-      title: "Точная акция",
+      title: "Точное задание",
       starts_at: "2026-12-22T10:00:45.123Z",
       ends_at: "2026-12-31T10:00:45.999Z",
       condition: "spend",
@@ -217,12 +217,12 @@ describe("Настройка акций", () => {
     update.mockResolvedValue(precise);
     render(<LoyaltyPromotionsSettings api={api} />);
 
-    expect(await screen.findByText("Точная акция")).toBeInTheDocument();
+    expect(await screen.findByText("Точное задание")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Изменить" }));
     fireEvent.change(screen.getByLabelText("Название"), { target: { value: "Новое название" } });
-    fireEvent.click(screen.getByRole("button", { name: "Сохранить акцию" }));
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить задание" }));
 
-    expect(await screen.findByText("Акция сохранена")).toBeInTheDocument();
+    expect(await screen.findByText("Задание сохранено")).toBeInTheDocument();
     expect(update).toHaveBeenLastCalledWith("promo-precise", {
       title: "Новое название",
       starts_at: precise.starts_at,
@@ -237,8 +237,8 @@ describe("Настройка акций", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Изменить" }));
     const nextStart = "2026-12-23T09:15";
-    fireEvent.change(screen.getByLabelText("Начало акции"), { target: { value: nextStart } });
-    fireEvent.click(screen.getByRole("button", { name: "Сохранить акцию" }));
+    fireEvent.change(screen.getByLabelText("Начало задания"), { target: { value: nextStart } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить задание" }));
 
     await waitFor(() => expect(update).toHaveBeenCalledTimes(2));
     expect(update).toHaveBeenLastCalledWith("promo-precise", expect.objectContaining({
@@ -252,39 +252,39 @@ describe("Настройка акций", () => {
     render(<LoyaltyPromotionsSettings api={api} />);
     await openNewPromotion();
 
-    expect(screen.getByRole("alert")).toHaveTextContent("Укажите название акции.");
-    expect(screen.getByRole("button", { name: "Сохранить акцию" })).toBeDisabled();
-    fireEvent.click(screen.getByRole("button", { name: "Сохранить акцию" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("Укажите название задания.");
+    expect(screen.getByRole("button", { name: "Сохранить задание" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить задание" }));
     expect(create).not.toHaveBeenCalled();
 
     fillRequiredFields();
     expect(screen.getByRole("alert")).toHaveTextContent("Укажите положительный целый порог.");
-    expect(screen.getByRole("button", { name: "Сохранить акцию" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Сохранить задание" })).toBeDisabled();
 
     fireEvent.change(screen.getByLabelText("Порог, минут"), { target: { value: "0" } });
     expect(screen.getByRole("alert")).toHaveTextContent("Укажите положительный целый порог.");
-    expect(screen.getByRole("button", { name: "Сохранить акцию" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Сохранить задание" })).toBeDisabled();
 
     fireEvent.change(screen.getByLabelText("Порог, минут"), { target: { value: "12.5" } });
     expect(screen.getByRole("alert")).toHaveTextContent("Укажите положительный целый порог.");
-    expect(screen.getByRole("button", { name: "Сохранить акцию" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Сохранить задание" })).toBeDisabled();
 
     fireEvent.change(screen.getByLabelText("Порог, минут"), { target: { value: "90" } });
     fireEvent.change(screen.getByLabelText("Сумма бонусов, ₽"), { target: { value: "12,345" } });
     expect(screen.getByRole("alert")).toHaveTextContent("точностью до 0,01");
-    expect(screen.getByRole("button", { name: "Сохранить акцию" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Сохранить задание" })).toBeDisabled();
 
     fireEvent.change(screen.getByLabelText("Сумма бонусов, ₽"), { target: { value: "100" } });
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText("Окончание акции"), { target: { value: "2026-12-21T10:00" } });
-    expect(screen.getByRole("alert")).toHaveTextContent("Начало акции должно быть раньше окончания.");
-    expect(screen.getByRole("button", { name: "Сохранить акцию" })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Окончание задания"), { target: { value: "2026-12-21T10:00" } });
+    expect(screen.getByRole("alert")).toHaveTextContent("Начало задания должно быть раньше окончания.");
+    expect(screen.getByRole("button", { name: "Сохранить задание" })).toBeDisabled();
 
-    fireEvent.change(screen.getByLabelText("Окончание акции"), { target: { value: endsInput } });
+    fireEvent.change(screen.getByLabelText("Окончание задания"), { target: { value: endsInput } });
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Сохранить акцию" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Сохранить задание" })).toBeEnabled();
     expect(create).not.toHaveBeenCalled();
-    expect(screen.queryByText("Акция сохранена")).not.toBeInTheDocument();
+    expect(screen.queryByText("Задание сохранено")).not.toBeInTheDocument();
   });
 
   it("показывает ошибку сервера без ложного успеха и позволяет сохранить после повтора", async () => {
@@ -295,15 +295,15 @@ describe("Настройка акций", () => {
     fillRequiredFields();
     fireEvent.change(screen.getByLabelText("Порог, минут"), { target: { value: "1200" } });
     fireEvent.change(screen.getByLabelText("Сумма бонусов, ₽"), { target: { value: "100" } });
-    fireEvent.click(screen.getByRole("button", { name: "Сохранить акцию" }));
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить задание" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Некорректный порог");
-    expect(screen.queryByText("Акция сохранена")).not.toBeInTheDocument();
+    expect(screen.queryByText("Задание сохранено")).not.toBeInTheDocument();
     expect(screen.getByLabelText("Название")).toHaveValue("За CS2");
     expect(create).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByRole("button", { name: "Сохранить акцию" }));
-    expect(await screen.findByText("Акция сохранена")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить задание" }));
+    expect(await screen.findByText("Задание сохранено")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(create).toHaveBeenCalledTimes(2);
     expect(screen.getByText("За CS2")).toBeInTheDocument();
@@ -314,15 +314,15 @@ describe("Настройка акций", () => {
     listGames.mockRejectedValueOnce(new ApiError(403, "Forbidden"));
     render(<LoyaltyPromotionsSettings api={api} />);
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("Нет доступа к настройке акций");
-    expect(screen.getByRole("heading", { name: "Акции" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Новая акция" })).toBeDisabled();
-    expect(screen.queryByText("Акции ещё не настроены")).not.toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Нет доступа к настройке заданий");
+    expect(screen.getByRole("heading", { name: "Задания" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Новое задание" })).toBeDisabled();
+    expect(screen.queryByText("Задания ещё не настроены")).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Загрузить заново" }));
-    expect(await screen.findByText("Акции ещё не настроены")).toBeInTheDocument();
+    expect(await screen.findByText("Задания ещё не настроены")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Новая акция" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Новое задание" })).toBeEnabled();
     expect(listGames).toHaveBeenCalledTimes(2);
     expect(listPromotions).toHaveBeenCalledTimes(2);
   });

@@ -164,7 +164,7 @@ const settingsTabs = [
   { id: "clients", label: "Группы клиентов" },
   { id: "notifications", label: "Уведомления" },
   { id: "bonus", label: "Бонусы", liveOnly: true },
-  { id: "loyalty", label: "Акции", liveOnly: true },
+  { id: "loyalty", label: "Задания", liveOnly: true },
   { id: "updates", label: "Обновления", liveOnly: true },
 ] as const;
 

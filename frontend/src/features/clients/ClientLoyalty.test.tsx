@@ -108,7 +108,7 @@ function withProgress(progress: number): BackendClientLoyalty {
   };
 }
 
-describe("Задания и акции в карточке клиента", () => {
+describe("Задания в карточке клиента", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
@@ -119,7 +119,7 @@ describe("Задания и акции в карточке клиента", () =
     const api = new GameClubApi("/api/v1");
     const read = vi.spyOn(api, "getClientLoyalty").mockResolvedValue(cs2Loyalty);
     render(<ClientLoyalty api={api} clientId="client-1" />);
-    expect(screen.getByRole("status")).toHaveTextContent("Загружаем задания и акции");
+    expect(screen.getByRole("status")).toHaveTextContent("Загружаем задания");
 
     expect(await screen.findByText("45 ч")).toBeInTheDocument();
     expect(read).toHaveBeenCalledWith("client-1");
@@ -149,17 +149,17 @@ describe("Задания и акции в карточке клиента", () =
     expect(screen.getByText("Завершена")).toBeInTheDocument();
   });
 
-  it("показывает отдельные пустые состояния для игр, акций и наград", async () => {
+  it("показывает отдельные пустые состояния для игр, заданий и наград", async () => {
     const api = new GameClubApi("/api/v1");
     vi.spyOn(api, "getClientLoyalty").mockResolvedValue(empty);
     render(<ClientLoyalty api={api} clientId="client-1" />);
 
     expect(await screen.findByText("Игровая активность ещё не зафиксирована")).toBeInTheDocument();
-    expect(screen.getByText("Акции и задания пока не настроены")).toBeInTheDocument();
+    expect(screen.getByText("Задания пока не настроены")).toBeInTheDocument();
     expect(screen.getByText("Наград пока нет")).toBeInTheDocument();
   });
 
-  it("показывает ошибку сети только в блоке акций и повторяет загрузку", async () => {
+  it("показывает ошибку сети только в блоке заданий и повторяет загрузку", async () => {
     const api = new GameClubApi("/api/v1");
     const read = vi.spyOn(api, "getClientLoyalty")
       .mockRejectedValueOnce(new Error("Сервер недоступен"))
@@ -172,10 +172,10 @@ describe("Задания и акции в карточке клиента", () =
     );
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Сервер недоступен");
-    expect(screen.getByRole("heading", { name: "Задания и акции" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Задания" })).toBeInTheDocument();
     expect(screen.getByText("Остальная карточка клиента")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Повторить" }));
-    expect(await screen.findByText("Акции и задания пока не настроены")).toBeInTheDocument();
+    expect(await screen.findByText("Задания пока не настроены")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(read).toHaveBeenCalledTimes(2);
   });
@@ -187,11 +187,11 @@ describe("Задания и акции в карточке клиента", () =
       .mockResolvedValue(empty);
     render(<ClientLoyalty api={api} clientId="client-1" />);
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("Нет доступа к заданиям и акциям");
-    expect(screen.getByRole("heading", { name: "Задания и акции" })).toBeInTheDocument();
-    expect(screen.queryByText("Не удалось загрузить задания и акции")).not.toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Нет доступа к заданиям");
+    expect(screen.getByRole("heading", { name: "Задания" })).toBeInTheDocument();
+    expect(screen.queryByText("Не удалось загрузить задания")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Повторить" }));
-    expect(await screen.findByText("Акции и задания пока не настроены")).toBeInTheDocument();
+    expect(await screen.findByText("Задания пока не настроены")).toBeInTheDocument();
   });
 
   it("сбрасывает данные прежнего клиента при смене clientId", async () => {
@@ -201,7 +201,7 @@ describe("Задания и акции в карточке клиента", () =
       rewards: [{
         id: "reward-old",
         promotion_id: "old",
-        promotion_title: "Старая акция",
+        promotion_title: "Старое задание",
         achievement_number: 1,
         reward_cents: 5000,
         issued_at: "2026-12-22T10:00:00Z",
@@ -214,7 +214,7 @@ describe("Задания и акции в карточке клиента", () =
       rewards: [{
         id: "reward-new",
         promotion_id: "new",
-        promotion_title: "Новая акция",
+        promotion_title: "Новое задание",
         achievement_number: 1,
         reward_cents: 7000,
         issued_at: "2026-12-22T11:00:00Z",
@@ -227,16 +227,16 @@ describe("Задания и акции в карточке клиента", () =
       .mockResolvedValueOnce(first)
       .mockImplementationOnce(() => new Promise<BackendClientLoyalty>((resolve) => { resolveSecond = resolve; }));
     const { rerender } = render(<ClientLoyalty api={api} clientId="client-1" />);
-    expect(await screen.findByText(/Старая акция/)).toBeInTheDocument();
+    expect(await screen.findByText(/Старое задание/)).toBeInTheDocument();
 
     rerender(<ClientLoyalty api={api} clientId="client-2" />);
-    expect(screen.getByRole("status")).toHaveTextContent("Загружаем задания и акции");
-    expect(screen.queryByText(/Старая акция/)).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("Загружаем задания");
+    expect(screen.queryByText(/Старое задание/)).not.toBeInTheDocument();
     expect(screen.queryByText("CS2")).not.toBeInTheDocument();
 
     await act(async () => { resolveSecond(second); });
-    expect(await screen.findByText(/Новая акция/)).toBeInTheDocument();
-    expect(screen.queryByText(/Старая акция/)).not.toBeInTheDocument();
+    expect(await screen.findByText(/Новое задание/)).toBeInTheDocument();
+    expect(screen.queryByText(/Старое задание/)).not.toBeInTheDocument();
     expect(read).toHaveBeenNthCalledWith(2, "client-2");
   });
 
@@ -327,7 +327,7 @@ describe("Задания и акции в карточке клиента", () =
       rewards: [{
         id: "reward-old",
         promotion_id: "old",
-        promotion_title: "Старая акция",
+        promotion_title: "Старое задание",
         achievement_number: 1,
         reward_cents: 5000,
         issued_at: "2026-12-22T10:00:00Z",
@@ -339,7 +339,7 @@ describe("Задания и акции в карточке клиента", () =
       rewards: [{
         id: "reward-new",
         promotion_id: "new",
-        promotion_title: "Новая акция",
+        promotion_title: "Новое задание",
         achievement_number: 1,
         reward_cents: 7000,
         issued_at: "2026-12-22T11:00:00Z",
@@ -361,8 +361,8 @@ describe("Задания и акции в карточке клиента", () =
     expect(read).toHaveBeenNthCalledWith(2, "client-2");
 
     await act(async () => { resolveNew(newLoyalty); });
-    expect(await screen.findByText(/Новая акция/)).toBeInTheDocument();
-    expect(screen.queryByText(/Старая акция/)).not.toBeInTheDocument();
+    expect(await screen.findByText(/Новое задание/)).toBeInTheDocument();
+    expect(screen.queryByText(/Старое задание/)).not.toBeInTheDocument();
     expect(read).toHaveBeenNthCalledWith(1, "client-1");
   });
 });

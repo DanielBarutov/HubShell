@@ -38,8 +38,8 @@ function thresholdText(condition: LoyaltyCondition, value: number): string {
 }
 
 function loyaltyErrorText(reason: unknown): string {
-  if (reason instanceof ApiError && reason.status === 403) return "Нет доступа к заданиям и акциям";
-  return reason instanceof Error && reason.message ? reason.message : "Не удалось загрузить задания и акции";
+  if (reason instanceof ApiError && reason.status === 403) return "Нет доступа к заданиям";
+  return reason instanceof Error && reason.message ? reason.message : "Не удалось загрузить задания";
 }
 
 export function ClientLoyalty({
@@ -168,11 +168,11 @@ export function ClientLoyalty({
     loyalty?.games.find((game) => game.game_key === key)?.title ?? key;
 
   return (
-    <section className="panel-section rounded-xl border border-primary/15 bg-base-200/40 p-4" aria-label="Задания и акции">
-      <h3 className="mb-2 font-semibold">Задания и акции</h3>
+    <section className="panel-section rounded-xl border border-primary/15 bg-base-200/40 p-4" aria-label="Задания">
+      <h3 className="mb-2 font-semibold">Задания</h3>
       {loading && (
         <p role="status" className="text-sm text-base-content/65">
-          <span className="loading loading-spinner loading-xs mr-2" />Загружаем задания и акции…
+          <span className="loading loading-spinner loading-xs mr-2" />Загружаем задания…
         </p>
       )}
       {!loading && error && (
@@ -201,7 +201,7 @@ export function ClientLoyalty({
             )}
           </div>
           <div>
-            <h4 className="mb-1 text-xs font-semibold uppercase tracking-wide text-base-content/60">Активные акции</h4>
+            <h4 className="mb-1 text-xs font-semibold uppercase tracking-wide text-base-content/60">Активные задания</h4>
             {loyalty.promotions.length ? (
               <ul className="space-y-2">
                 {loyalty.promotions.map((promotion) => (
@@ -225,7 +225,7 @@ export function ClientLoyalty({
                 ))}
               </ul>
             ) : (
-              <p className="text-base-content/65">Акции и задания пока не настроены</p>
+              <p className="text-base-content/65">Задания пока не настроены</p>
             )}
           </div>
           <div>

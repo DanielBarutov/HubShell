@@ -43,7 +43,25 @@ def loyalty_reward_key(
 
 
 def loyalty_reward_reason(promotion_id: uuid.UUID, achievement_number: int) -> str:
-    return f"Награда за акцию {promotion_id} #{achievement_number}"
+    return f"Награда за задание {promotion_id} #{achievement_number}"
+
+
+def is_loyalty_reward_reason(reason: str, promotion_id: uuid.UUID, achievement_number: int) -> bool:
+    # Historical operations keep the pre-rename "акцию" reason; recognize both.
+    return reason in (
+        loyalty_reward_reason(promotion_id, achievement_number),
+        f"Награда за акцию {promotion_id} #{achievement_number}",
+    )
+
+
+def display_reward_promotion_title(
+    title: str, promotion_id: uuid.UUID, *, promotion_exists: bool
+) -> str:
+    # Legacy fallback titles keep the old "Акция {id}" wording; show the new one on read
+    # only when the promotion no longer exists, so a real title is never rewritten.
+    if not promotion_exists and title == f"Акция {promotion_id}":
+        return f"Задание {promotion_id}"
+    return title
 
 
 def parse_loyalty_reward_key(key: str) -> tuple[uuid.UUID, int] | None:
@@ -118,12 +136,12 @@ class LoyaltyPromotion:
 
     def __post_init__(self) -> None:
         if not isinstance(self.id, uuid.UUID):
-            raise ValueError("Promotion id must be a UUID")
+            raise ValueError("Идентификатор задания должен быть UUID")
         if not isinstance(self.title, str):
-            raise ValueError("Promotion title is required")
+            raise ValueError("Укажите название задания")
         title = self.title.strip()
         if not 1 <= len(title) <= 128:
-            raise ValueError("Promotion title must contain from 1 to 128 characters")
+            raise ValueError("Название задания должно содержать от 1 до 128 символов")
         try:
             condition = (
                 self.condition
@@ -131,26 +149,26 @@ class LoyaltyPromotion:
                 else PromotionCondition(self.condition)
             )
         except ValueError as error:
-            raise ValueError("Unknown promotion condition") from error
+            raise ValueError("Условие задания неизвестно") from error
         starts_at = _aware_utc(self.starts_at, "starts_at")
         ends_at = _aware_utc(self.ends_at, "ends_at")
         if ends_at <= starts_at:
-            raise ValueError("Promotion end must be after start")
+            raise ValueError("Окончание задания должно быть позже начала")
         if condition is PromotionCondition.GAME_TIME:
             if not isinstance(self.game_key, str) or self.game_key not in GAME_CATALOG:
-                raise ValueError("Unknown game key")
+                raise ValueError("Игра задания неизвестна")
         elif self.game_key is not None:
-            raise ValueError("game_key is allowed only for game_time")
+            raise ValueError("Игру задания можно указать только для условия «Время в игре»")
         threshold = _strict_int(self.threshold, "threshold")
         if threshold <= 0:
-            raise ValueError("Promotion threshold must be positive")
+            raise ValueError("Порог задания должен быть положительным")
         if threshold > _threshold_limit(condition):
-            raise ValueError("Promotion threshold exceeds the allowed limit")
+            raise ValueError("Порог задания превышает допустимый предел")
         reward_cents = _strict_int(self.reward_cents, "reward_cents")
         if not 1 <= reward_cents <= MAX_REWARD_CENTS:
-            raise ValueError("Promotion reward must be between 1 and 1000000000000")
+            raise ValueError("Награда задания должна быть от 1 до 1000000000000")
         if not isinstance(self.repeatable, bool) or not isinstance(self.active, bool):
-            raise ValueError("Promotion repeatable and active must be booleans")
+            raise ValueError("Поля повторяемости и активности задания должны быть логическими")
         created_at = _aware_utc(self.created_at, "created_at")
         updated_at = _aware_utc(self.updated_at, "updated_at")
         object.__setattr__(self, "title", title)
@@ -210,7 +228,7 @@ class LoyaltyGameInterval:
         if not isinstance(self.client_id, uuid.UUID) or not isinstance(self.session_id, uuid.UUID):
             raise ValueError("Interval client and session ids must be UUIDs")
         if self.game_key not in GAME_CATALOG:
-            raise ValueError("Unknown game key")
+            raise ValueError("Игра задания неизвестна")
         started_at = _aware_utc(self.started_at, "started_at")
         ended_at = _aware_utc(self.ended_at, "ended_at")
         if ended_at <= started_at:

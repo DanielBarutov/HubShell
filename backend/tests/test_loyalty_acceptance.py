@@ -43,6 +43,7 @@ from gameclub_backend.modules.clients.loyalty import (
     ActiveSession,
     ClientSessions,
     CompletedSession,
+    LoyaltyPromotion,
     LoyaltyReward,
     PromotionCondition,
 )
@@ -115,6 +116,33 @@ class FlakyRewardRepository(InMemoryLoyaltyRepository):
         return await super().issue_reward_if_active(
             client_id, promotion_id, achievement_number, now
         )
+
+
+class PausingRewardRepository(InMemoryLoyaltyRepository):
+    def __init__(self, clients: InMemoryClientRepository) -> None:
+        super().__init__(clients)
+        self.pause_on_rewards_read = 0
+        self.rewards_reads = 0
+        self.entered = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def list_rewards(self, client_id):
+        result = await super().list_rewards(client_id)
+        self.rewards_reads += 1
+        if self.rewards_reads == self.pause_on_rewards_read:
+            self.entered.set()
+            await self.release.wait()
+        return result
+
+
+class CountingPromotionLookupRepository(InMemoryLoyaltyRepository):
+    def __init__(self, clients: InMemoryClientRepository) -> None:
+        super().__init__(clients)
+        self.get_promotion_calls: list[uuid.UUID] = []
+
+    async def get_promotion(self, promotion_id):
+        self.get_promotion_calls.append(promotion_id)
+        return await super().get_promotion(promotion_id)
 
 
 class PausableGameIntervals(LoyaltyGameIntervalsAdapter):
@@ -687,6 +715,10 @@ async def test_invalid_promotion_payloads_are_rejected_without_changing_data(api
             headers=api.headers,
         )
         assert result.status_code == expected, overrides
+        if expected == 400:
+            message = result.json()["message"]
+            assert "задани" in message.lower(), overrides
+            assert "Promotion" not in message and "акци" not in message.lower(), overrides
 
     listed = await api.client.get("/api/v1/loyalty/promotions", headers=api.headers)
     assert listed.status_code == 200
@@ -708,6 +740,10 @@ async def test_invalid_promotion_payloads_are_rejected_without_changing_data(api
             headers=api.headers,
         )
         assert result.status_code == expected, overrides
+        if expected == 400:
+            message = result.json()["message"]
+            assert "задани" in message.lower(), overrides
+            assert "Promotion" not in message and "акци" not in message.lower(), overrides
 
     listed_after = await api.client.get("/api/v1/loyalty/promotions", headers=api.headers)
     assert listed_after.status_code == 200
@@ -882,6 +918,7 @@ async def test_unknown_promotion_and_client_return_not_found(api_context):
         headers=api.headers,
     )
     assert unknown_promotion.status_code == 404
+    assert unknown_promotion.json()["message"] == "Задание не найдено"
     unknown_client = await api.client.get(
         f"/api/v1/clients/{uuid.uuid4()}/loyalty", headers=api.headers
     )
@@ -1538,7 +1575,7 @@ async def test_reward_history_recovers_actual_amount_after_promotion_amount_chan
             BonusOperationKind.ADJUST,
             100,
             "loyalty",
-            f"Награда за акцию {promotion.id} #1",
+            f"Награда за задание {promotion.id} #1",
             f"loyalty-reward:{client.id}:{promotion.id}:1",
         )
     )
@@ -1568,6 +1605,335 @@ async def test_reward_history_recovers_actual_amount_after_promotion_amount_chan
     assert len(repeated.rewards) == 1
     assert repeated.rewards[0].reward_cents == 100
     assert (await clients.get_bonus_wallet(client.id)).total_cents == 100
+
+
+async def test_legacy_reward_reason_is_recovered_without_rewriting():
+    """
+    Проверяет восстановление награды из операции с исторической причиной
+    «Награда за акцию …» без CONFLICT, дубля и переписывания причины.
+    """
+    now = datetime.datetime(2026, 12, 22, 12, tzinfo=datetime.UTC)
+    service, clients, _, _, intervals = await _memory_loyalty(now)
+    client = await clients.create("LoyaltyLegacyReasonFox")
+    promotion = await _create_service_promotion(
+        service,
+        now,
+        title="Legacy reason",
+        starts_at=now - datetime.timedelta(hours=1),
+        ends_at=now + datetime.timedelta(hours=1),
+        threshold=60,
+        reward_cents=100,
+        repeatable=False,
+    )
+    start = now - datetime.timedelta(minutes=30)
+    await _seed_interval(
+        intervals, client.id, uuid.uuid4(), "cs2", start, start + datetime.timedelta(minutes=60)
+    )
+    legacy_reason = f"Награда за акцию {promotion.id} #1"
+    legacy_operation = await clients.apply_bonus_operation(
+        BonusCommand(
+            client.id,
+            BonusOperationKind.ADJUST,
+            100,
+            "loyalty",
+            legacy_reason,
+            f"loyalty-reward:{client.id}:{promotion.id}:1",
+        )
+    )
+
+    recovered = await service.get_client_loyalty(client.id, PRINCIPAL)
+    assert len(recovered.rewards) == 1
+    assert recovered.rewards[0].bonus_operation_id == legacy_operation.id
+    assert recovered.rewards[0].reward_cents == 100
+    assert recovered.promotions[0].awarded_count == 1
+    assert recovered.promotions[0].rewarded_cents == 100
+    operations = await clients.list_bonus_operations(client.id)
+    assert len(operations) == 1
+    assert operations[0].id == legacy_operation.id
+    assert operations[0].command.reason == legacy_reason
+    assert (await clients.get_bonus_wallet(client.id)).total_cents == 100
+
+    repeated = await service.get_client_loyalty(client.id, PRINCIPAL)
+    assert len(repeated.rewards) == 1
+    assert (await clients.get_bonus_wallet(client.id)).total_cents == 100
+
+
+async def test_new_reward_operation_uses_task_reason():
+    """Проверяет, что новая выдача пишет причину «Награда за задание …»."""
+    now = datetime.datetime(2026, 12, 22, 12, tzinfo=datetime.UTC)
+    service, clients, _, _, intervals = await _memory_loyalty(now)
+    client = await clients.create("LoyaltyNewReasonFox")
+    promotion = await _create_service_promotion(
+        service,
+        now,
+        title="New reason",
+        starts_at=now - datetime.timedelta(hours=1),
+        ends_at=now + datetime.timedelta(hours=1),
+        threshold=60,
+        reward_cents=100,
+        repeatable=False,
+    )
+    start = now - datetime.timedelta(minutes=30)
+    await _seed_interval(
+        intervals, client.id, uuid.uuid4(), "cs2", start, start + datetime.timedelta(minutes=60)
+    )
+
+    recovered = await service.get_client_loyalty(client.id, PRINCIPAL)
+    assert len(recovered.rewards) == 1
+    operations = await clients.list_bonus_operations(client.id)
+    assert len(operations) == 1
+    assert operations[0].command.reason == f"Награда за задание {promotion.id} #1"
+
+
+async def test_legacy_reward_fallback_title_is_displayed_as_task(api_context):
+    """
+    Награда без связанного задания с легаси-подписью «Акция {id}» показывается
+    как «Задание {id}», а сохранённая строка и причина операции не меняются.
+    """
+    api = api_context
+    clients = api.application.state.clients
+    now = datetime.datetime.now(datetime.UTC)
+    client = await clients.create("LoyaltyLegacyTitleFox")
+    promotion_id = uuid.uuid4()
+    old_title = f"Акция {promotion_id}"
+    legacy_reason = f"Награда за акцию {promotion_id} #1"
+    operation = await clients.apply_bonus_operation(
+        BonusCommand(
+            client.id,
+            BonusOperationKind.ADJUST,
+            100,
+            "loyalty",
+            legacy_reason,
+            f"loyalty-reward:{client.id}:{promotion_id}:1",
+        )
+    )
+    repository = api.application.state.loyalty._repository
+    await repository.save_reward(
+        LoyaltyReward(
+            uuid.uuid4(),
+            client.id,
+            promotion_id,
+            old_title,
+            1,
+            100,
+            now,
+            operation.id,
+        )
+    )
+
+    response = await api.client.get(f"/api/v1/clients/{client.id}/loyalty", headers=api.headers)
+    assert response.status_code == 200
+    rewards = response.json()["rewards"]
+    assert len(rewards) == 1
+    assert rewards[0]["promotion_title"] == f"Задание {promotion_id}"
+    stored = await repository.list_rewards(client.id)
+    assert [reward.promotion_title for reward in stored] == [old_title]
+    operations = await clients.list_bonus_operations(client.id)
+    assert len(operations) == 1
+    assert operations[0].command.reason == legacy_reason
+
+
+async def test_existing_promotion_titled_like_legacy_fallback_is_not_rewritten(api_context):
+    """Существующее задание с названием «Акция {id}» не подменяется при чтении."""
+    api = api_context
+    clients = api.application.state.clients
+    now = datetime.datetime.now(datetime.UTC)
+    client = await clients.create("LoyaltyExistingLegacyTitleFox")
+    created = await api.client.post(
+        "/api/v1/loyalty/promotions",
+        json=_promotion_body(now, active=False),
+        headers=api.headers,
+    )
+    assert created.status_code == 201
+    promotion_id = uuid.UUID(created.json()["id"])
+    title = f"Акция {promotion_id}"
+    updated = await api.client.put(
+        f"/api/v1/loyalty/promotions/{promotion_id}",
+        json={**_promotion_body(now, active=False), "title": title},
+        headers=api.headers,
+    )
+    assert updated.status_code == 200
+    operation = await clients.apply_bonus_operation(
+        BonusCommand(
+            client.id,
+            BonusOperationKind.ADJUST,
+            100,
+            "loyalty",
+            f"Награда за задание {promotion_id} #1",
+            f"loyalty-reward:{client.id}:{promotion_id}:1",
+        )
+    )
+    await api.application.state.loyalty._repository.save_reward(
+        LoyaltyReward(
+            uuid.uuid4(),
+            client.id,
+            promotion_id,
+            title,
+            1,
+            100,
+            now,
+            operation.id,
+        )
+    )
+
+    response = await api.client.get(f"/api/v1/clients/{client.id}/loyalty", headers=api.headers)
+    assert response.status_code == 200
+    rewards = response.json()["rewards"]
+    assert len(rewards) == 1
+    assert rewards[0]["promotion_title"] == title
+
+
+async def test_reward_fallback_title_rechecks_missing_promotion_once():
+    """
+    Несколько исторических наград одного отсутствующего задания получают
+    отображаемое «Задание {id}», а задание запрашивается один раз за чтение.
+    """
+    now = datetime.datetime(2026, 12, 22, 12, tzinfo=datetime.UTC)
+    clock = FixedClock(now)
+    client_repository = InMemoryClientRepository()
+    repository = CountingPromotionLookupRepository(client_repository)
+    clients = ClientService(client_repository, clock=clock)
+    service = LoyaltyService(
+        repository,
+        clients,
+        client_repository,
+        sessions=EmptySessionHistory(),
+        intervals=_intervals(),
+        clock=clock,
+    )
+    client = await clients.create("LoyaltyLookupCacheFox")
+    promotion_id = uuid.uuid4()
+    title = f"Акция {promotion_id}"
+    for number in (1, 2):
+        await repository.save_reward(
+            LoyaltyReward(
+                uuid.uuid4(),
+                client.id,
+                promotion_id,
+                title,
+                number,
+                100,
+                now,
+                uuid.uuid4(),
+            )
+        )
+
+    card = await service.get_client_loyalty(client.id, PRINCIPAL)
+    assert len(card.rewards) == 2
+    assert all(reward.promotion_title == f"Задание {promotion_id}" for reward in card.rewards)
+    assert repository.get_promotion_calls == [promotion_id]
+    stored = await repository.list_rewards(client.id)
+    assert [reward.promotion_title for reward in stored] == [title, title]
+
+
+async def test_reward_fallback_title_rechecks_promotion_created_during_read():
+    """
+    Если задание с названием «Акция {id}» создано после списка заданий первого
+    чтения, перепроверка не даёт подменить его название на «Задание {id}».
+    """
+    now = datetime.datetime(2026, 12, 22, 12, tzinfo=datetime.UTC)
+    clock = FixedClock(now)
+    client_repository = InMemoryClientRepository()
+    repository = PausingRewardRepository(client_repository)
+    clients = ClientService(client_repository, clock=clock)
+    intervals = _intervals()
+    service = LoyaltyService(
+        repository,
+        clients,
+        client_repository,
+        sessions=EmptySessionHistory(),
+        intervals=intervals,
+        clock=clock,
+    )
+    client = await clients.create("LoyaltyRaceTitleFox")
+    promotion_id = uuid.uuid4()
+    title = f"Акция {promotion_id}"
+    reason = f"Награда за акцию {promotion_id} #1"
+    operation = await clients.apply_bonus_operation(
+        BonusCommand(
+            client.id,
+            BonusOperationKind.ADJUST,
+            100,
+            "loyalty",
+            reason,
+            f"loyalty-reward:{client.id}:{promotion_id}:1",
+        )
+    )
+    await repository.save_reward(
+        LoyaltyReward(uuid.uuid4(), client.id, promotion_id, title, 1, 100, now, operation.id)
+    )
+    repository.pause_on_rewards_read = 2
+    first_task = asyncio.create_task(service.get_client_loyalty(client.id, PRINCIPAL))
+    await repository.entered.wait()
+
+    promotion = LoyaltyPromotion(
+        id=promotion_id,
+        title=title,
+        starts_at=now - datetime.timedelta(hours=1),
+        ends_at=now + datetime.timedelta(hours=1),
+        condition=PromotionCondition.GAME_TIME,
+        game_key="cs2",
+        threshold=60,
+        reward_cents=100,
+        repeatable=False,
+        active=True,
+        created_at=now,
+        updated_at=now,
+    )
+    await repository.save_promotion_with_audit(promotion, None, None)
+    second = await service.get_client_loyalty(client.id, PRINCIPAL)
+    repository.release.set()
+    first = await first_task
+
+    assert first.rewards[0].promotion_title == title
+    assert second.rewards[0].promotion_title == title
+    stored = await repository.list_rewards(client.id)
+    assert [reward.promotion_title for reward in stored] == [title]
+    operations = await clients.list_bonus_operations(client.id)
+    assert [item.command.reason for item in operations] == [reason]
+
+
+async def test_custom_reward_title_is_not_rewritten(api_context):
+    """Произвольное название, начинающееся с «Акция », остаётся как есть."""
+    api = api_context
+    clients = api.application.state.clients
+    now = datetime.datetime.now(datetime.UTC)
+    client = await clients.create("LoyaltyCustomTitleFox")
+    created = await api.client.post(
+        "/api/v1/loyalty/promotions",
+        json=_promotion_body(now, active=False),
+        headers=api.headers,
+    )
+    assert created.status_code == 201
+    promotion_id = uuid.UUID(created.json()["id"])
+    operation = await clients.apply_bonus_operation(
+        BonusCommand(
+            client.id,
+            BonusOperationKind.ADJUST,
+            100,
+            "loyalty",
+            f"Награда за задание {promotion_id} #1",
+            f"loyalty-reward:{client.id}:{promotion_id}:1",
+        )
+    )
+    await api.application.state.loyalty._repository.save_reward(
+        LoyaltyReward(
+            uuid.uuid4(),
+            client.id,
+            promotion_id,
+            "Акция выходного дня",
+            1,
+            100,
+            now,
+            operation.id,
+        )
+    )
+
+    response = await api.client.get(f"/api/v1/clients/{client.id}/loyalty", headers=api.headers)
+    assert response.status_code == 200
+    rewards = response.json()["rewards"]
+    assert len(rewards) == 1
+    assert rewards[0]["promotion_title"] == "Акция выходного дня"
 
 
 async def test_recovered_reward_uses_bonus_operation_time_key_and_reason():
@@ -1609,7 +1975,7 @@ async def test_recovered_reward_uses_bonus_operation_time_key_and_reason():
             BonusOperationKind.ADJUST,
             100,
             "loyalty",
-            f"Награда за акцию {promotion.id} #1",
+            f"Награда за задание {promotion.id} #1",
             f"loyalty-reward:{client.id}:{promotion.id}:1",
         )
     )
@@ -1623,7 +1989,7 @@ async def test_recovered_reward_uses_bonus_operation_time_key_and_reason():
     assert len(operations) == 1
     operation = operations[0]
     assert operation.command.idempotency_key == f"loyalty-reward:{client.id}:{promotion.id}:1"
-    assert operation.command.reason == f"Награда за акцию {promotion.id} #1"
+    assert operation.command.reason == f"Награда за задание {promotion.id} #1"
     assert operation.command.actor_id == "loyalty"
     assert operation.command.kind is BonusOperationKind.ADJUST
     assert operation.command.amount_cents == 100
@@ -1674,8 +2040,8 @@ async def test_rewards_are_unique_per_client_and_achievement():
             f"loyalty-reward:{client.id}:{promotion.id}:2",
         }
         assert {operation.command.reason for operation in operations} == {
-            f"Награда за акцию {promotion.id} #1",
-            f"Награда за акцию {promotion.id} #2",
+            f"Награда за задание {promotion.id} #1",
+            f"Награда за задание {promotion.id} #2",
         }
         assert (await clients.get_bonus_wallet(client.id)).total_cents == 200
 
@@ -1830,7 +2196,7 @@ async def test_foreign_loyalty_reward_payload_conflict_is_not_hidden(variant):
         intervals, client.id, uuid.uuid4(), "cs2", start, start + datetime.timedelta(minutes=60)
     )
     key = f"loyalty-reward:{client.id}:{promotion.id}:1"
-    reason = f"Награда за акцию {promotion.id} #1"
+    reason = f"Награда за задание {promotion.id} #1"
     if variant == "non_adjust_kind":
         await clients.apply_bonus_operation(
             BonusCommand(

@@ -47,7 +47,7 @@ function formatCentsInput(cents: number): string {
 }
 
 function errorText(reason: unknown, fallback: string): string {
-  if (reason instanceof ApiError && reason.status === 403) return "Нет доступа к настройке акций";
+  if (reason instanceof ApiError && reason.status === 403) return "Нет доступа к настройке заданий";
   return reason instanceof Error && reason.message ? reason.message : fallback;
 }
 
@@ -103,14 +103,14 @@ function draftFromPromotion(promotion: BackendLoyaltyPromotion): Draft {
 
 function payloadFromDraft(draft: Draft): { payload: LoyaltyPromotionPayload | null; error: string | null } {
   const title = draft.title.trim();
-  if (!title) return { payload: null, error: "Укажите название акции." };
+  if (!title) return { payload: null, error: "Укажите название задания." };
   const start = new Date(draft.startsAtIso ?? draft.startsAt);
   const end = new Date(draft.endsAtIso ?? draft.endsAt);
   if (!draft.startsAt || !draft.endsAt || Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
-    return { payload: null, error: "Укажите даты начала и окончания акции." };
+    return { payload: null, error: "Укажите даты начала и окончания задания." };
   }
   if (start.getTime() >= end.getTime()) {
-    return { payload: null, error: "Начало акции должно быть раньше окончания." };
+    return { payload: null, error: "Начало задания должно быть раньше окончания." };
   }
   if (draft.condition === "game_time" && !draft.gameKey) {
     return { payload: null, error: "Выберите игру для условия «Время в игре»." };
@@ -167,7 +167,7 @@ export function LoyaltyPromotionsSettings({ api }: { api: GameClubApi }) {
         setGames(gameList);
       })
       .catch((reason: unknown) => {
-        if (active) setLoadError(errorText(reason, "Не удалось загрузить акции"));
+        if (active) setLoadError(errorText(reason, "Не удалось загрузить задания"));
       })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
@@ -217,7 +217,7 @@ export function LoyaltyPromotionsSettings({ api }: { api: GameClubApi }) {
       setDraft(null);
       setSaved(true);
     } catch (reason: unknown) {
-      setSaveError(errorText(reason, "Не удалось сохранить акцию"));
+      setSaveError(errorText(reason, "Не удалось сохранить задание"));
     } finally {
       setSaving(false);
     }
@@ -226,16 +226,16 @@ export function LoyaltyPromotionsSettings({ api }: { api: GameClubApi }) {
   const gameTitle = (key: string | null) => games.find((game) => game.key === key)?.title ?? key;
 
   return (
-    <section className="card card-border mb-4 border-primary/15 bg-base-100/70" aria-label="Акции">
+    <section className="card card-border mb-4 border-primary/15 bg-base-100/70" aria-label="Задания">
       <div className="card-body gap-4 p-4 sm:p-5">
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-          <h2 className="card-title text-base"><Gift size={18} />Акции</h2>
+          <h2 className="card-title text-base"><Gift size={18} />Задания</h2>
           <button type="button" className="btn btn-primary btn-sm" onClick={startNew} disabled={loading || saving || loadError !== null}>
-            Новая акция
+            Новое задание
           </button>
         </div>
-        {saved && editor === undefined && <p role="status" className="text-sm text-success">Акция сохранена</p>}
-        {loading && <p role="status" className="text-sm text-base-content/65"><span className="loading loading-spinner loading-xs mr-2" />Загружаем акции…</p>}
+        {saved && editor === undefined && <p role="status" className="text-sm text-success">Задание сохранено</p>}
+        {loading && <p role="status" className="text-sm text-base-content/65"><span className="loading loading-spinner loading-xs mr-2" />Загружаем задания…</p>}
         {!loading && loadError && (
           <div role="alert" className="alert alert-error alert-soft text-sm">
             <span>{loadError}</span>
@@ -244,7 +244,7 @@ export function LoyaltyPromotionsSettings({ api }: { api: GameClubApi }) {
         )}
         {!loading && !loadError && editor !== undefined && draft && (
           <form className="flex flex-col gap-3 rounded-xl border border-primary/15 bg-base-200/50 p-3" onSubmit={(event) => void submit(event)}>
-            <h3 className="font-semibold">{editor ? "Изменение акции" : "Новая акция"}</h3>
+            <h3 className="font-semibold">{editor ? "Изменение задания" : "Новое задание"}</h3>
             <label className="flex flex-col gap-1 text-xs text-base-content/70">
               Название
               <input className="input input-sm w-full" value={draft.title} disabled={saving}
@@ -252,12 +252,12 @@ export function LoyaltyPromotionsSettings({ api }: { api: GameClubApi }) {
             </label>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="flex flex-col gap-1 text-xs text-base-content/70">
-                Начало акции
+                Начало задания
                 <input type="datetime-local" className="input input-sm w-full" value={draft.startsAt} disabled={saving}
                   onChange={(event) => updateDraft({ startsAt: event.target.value, startsAtIso: null })} />
               </label>
               <label className="flex flex-col gap-1 text-xs text-base-content/70">
-                Окончание акции
+                Окончание задания
                 <input type="datetime-local" className="input input-sm w-full" value={draft.endsAt} disabled={saving}
                   onChange={(event) => updateDraft({ endsAt: event.target.value, endsAtIso: null })} />
               </label>
@@ -317,7 +317,7 @@ export function LoyaltyPromotionsSettings({ api }: { api: GameClubApi }) {
             <div className="card-actions justify-end">
               <button type="button" className="btn btn-ghost btn-sm" onClick={closeEditor} disabled={saving}>Отмена</button>
               <button type="submit" className="btn btn-primary btn-sm" disabled={saving || validation.payload === null}>
-                {saving ? "Сохраняем…" : "Сохранить акцию"}
+                {saving ? "Сохраняем…" : "Сохранить задание"}
               </button>
             </div>
           </form>
@@ -349,7 +349,7 @@ export function LoyaltyPromotionsSettings({ api }: { api: GameClubApi }) {
             ))}
           </ul>
         ) : (
-          <p className="p-3 text-sm text-base-content/65">Акции ещё не настроены</p>
+          <p className="p-3 text-sm text-base-content/65">Задания ещё не настроены</p>
         ))}
       </div>
     </section>

@@ -34,7 +34,7 @@ function withProgress(progress: number): BackendClientLoyalty {
   };
 }
 
-describe("Live-обновление панели «Задания и акции»", () => {
+describe("Live-обновление панели «Задания»", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
@@ -274,14 +274,14 @@ describe("Live-обновление панели «Задания и акции�
     expect(read).toHaveBeenCalledTimes(1);
     rerender(<ClientLoyalty api={api} clientId="client-2" onLoaded={onLoaded} />);
     expect(read).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole("status")).toHaveTextContent("Загружаем задания и акции");
+    expect(screen.getByRole("status")).toHaveTextContent("Загружаем задания");
 
     await act(async () => {
       resolveOld(oldClientData);
     });
     expect(read).toHaveBeenCalledTimes(2);
     expect(read).toHaveBeenNthCalledWith(2, "client-2");
-    expect(screen.getByRole("status")).toHaveTextContent("Загружаем задания и акции");
+    expect(screen.getByRole("status")).toHaveTextContent("Загружаем задания");
     expect(screen.queryByText("Прогресс: 5 ч из 20 ч")).not.toBeInTheDocument();
     expect(screen.queryByText("Старая награда")).not.toBeInTheDocument();
     expect(onLoaded).not.toHaveBeenCalled();
@@ -404,12 +404,12 @@ describe("Live-обновление панели «Задания и акции�
       .mockResolvedValueOnce({ games: [], promotions: [], rewards: [] });
     render(<ClientLoyalty api={api} clientId="client-1" />);
 
-    expect(screen.getByRole("status")).toHaveTextContent("Загружаем задания и акции");
-    expect(await screen.findByRole("alert")).toHaveTextContent("Нет доступа к заданиям и акциям");
+    expect(screen.getByRole("status")).toHaveTextContent("Загружаем задания");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Нет доступа к заданиям");
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Повторить" }));
-    expect(await screen.findByText("Акции и задания пока не настроены")).toBeInTheDocument();
+    expect(await screen.findByText("Задания пока не настроены")).toBeInTheDocument();
     expect(screen.getByText("Игровая активность ещё не зафиксирована")).toBeInTheDocument();
     expect(screen.getByText("Наград пока нет")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();

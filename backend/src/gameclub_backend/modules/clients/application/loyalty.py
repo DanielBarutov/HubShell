@@ -1,3 +1,4 @@
+import dataclasses
 import datetime
 import logging
 import typing
@@ -24,10 +25,11 @@ from gameclub_backend.modules.clients.loyalty import (
     LoyaltyPromotionProgress,
     LoyaltyReward,
     PromotionCondition,
+    display_reward_promotion_title,
+    is_loyalty_reward_reason,
     loyalty_games,
     loyalty_reward_key,
     loyalty_reward_prefix,
-    loyalty_reward_reason,
     parse_loyalty_reward_key,
     promotion_condition_summary,
     promotion_data_equal,
@@ -110,7 +112,7 @@ def _is_loyalty_reward_operation(
         == loyalty_reward_key(client_id, promotion_id, achievement_number)
         and command.kind is BonusOperationKind.ADJUST
         and command.actor_id == "loyalty"
-        and command.reason == loyalty_reward_reason(promotion_id, achievement_number)
+        and is_loyalty_reward_reason(command.reason, promotion_id, achievement_number)
         and 1 <= command.amount_cents <= MAX_CENTS
     )
 
@@ -201,7 +203,7 @@ class LoyaltyService:
         self._require_permission(principal, "settings.manage", "Loyalty settings are not permitted")
         existing = await self._repository.get_promotion(promotion_id)
         if existing is None:
-            raise ApplicationError(ErrorCode.NOT_FOUND, "Promotion not found")
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Задание не найдено")
         try:
             candidate = LoyaltyPromotion(
                 id=existing.id,
@@ -299,6 +301,28 @@ class LoyaltyService:
                     error.message,
                 )
         rewards = await self._repository.list_rewards(client_id)
+        promotion_exists: dict[uuid.UUID, bool] = {
+            promotion.id: True for promotion in all_promotions
+        }
+        displayed_rewards: list[LoyaltyReward] = []
+        for reward in rewards:
+            exists = promotion_exists.get(reward.promotion_id)
+            if exists is None and reward.promotion_title == f"Акция {reward.promotion_id}":
+                # The promotion may have been created after list_promotions; recheck
+                # once per promotion per read so a real title is kept.
+                exists = await self._repository.get_promotion(reward.promotion_id) is not None
+                promotion_exists[reward.promotion_id] = exists
+            title = display_reward_promotion_title(
+                reward.promotion_title,
+                reward.promotion_id,
+                promotion_exists=bool(exists),
+            )
+            displayed_rewards.append(
+                reward
+                if title == reward.promotion_title
+                else dataclasses.replace(reward, promotion_title=title)
+            )
+        rewards = displayed_rewards
         counts: dict[uuid.UUID, int] = {}
         totals: dict[uuid.UUID, int] = {}
         for reward in rewards:
@@ -503,7 +527,7 @@ class LoyaltyService:
                 id=uuid.uuid4(),
                 client_id=client_id,
                 promotion_id=promotion_id,
-                promotion_title=titles.get(promotion_id, f"Акция {promotion_id}")[:128],
+                promotion_title=titles.get(promotion_id, f"Задание {promotion_id}")[:128],
                 achievement_number=achievement_number,
                 reward_cents=operation.command.amount_cents,
                 issued_at=operation.created_at,
