@@ -1364,6 +1364,100 @@ class LiveSwitchTests(LiveFixture):
             self.assertEqual(self.proxy_weights[backend, "slot-b"], 0)
         self.assertNotIn("smoke", [a[0] for a in self.actions])
 
+    def test_committing_rollback_annuls_corrupt_live_stage(self):
+        self.activate_b()
+        self.proxy_down_backend = "grpc_slots"
+        self.write_state({**self.state, "slot": "b", "release_id": "release-2",
+                          "images": self.new_images,
+                          "draining": {"slot": "a", "release_id": "release-1", "images": self.images}})
+        self.write_operation("committing", sessions=[self.S1])
+        self.active_ids = [self.S1]
+        stage = self.root / "live-stage.json"
+        stage.write_text("{")
+        with self.assertRaisesRegex(MaintenanceBlocked, "После переключения произошёл сбой"):
+            self.switch()
+        for backend in self.BACKENDS:
+            self.assertEqual(self.proxy_weights[backend, "slot-a"], 100)
+            self.assertEqual(self.proxy_weights[backend, "slot-b"], 0)
+        self.assertEqual([a for a in self.actions if a[0] == "start"],
+                         [("start", *self.server._slot_services("a", SLOT_BACKGROUND))])
+        self.assertEqual([a for a in self.actions if a[0] == "stop"][-1],
+                         ("stop", "--timeout", "30", *self.server._slot_services("b", SLOT_BACKGROUND)))
+        self.assertEqual(json.loads(self.server._live_state_path.read_bytes()), {
+            **self.state,
+            "slot": "a", "release_id": "release-1", "images": self.images,
+            "draining": {"slot": "b", "release_id": "release-2", "images": self.new_images},
+        })
+        self.assertFalse(stage.exists())
+        self.assertEqual(self.operation()["phase"], "rolled_back")
+
+    def test_committing_rollback_keeps_other_release_live_stage(self):
+        self.activate_b()
+        self.proxy_down_backend = "grpc_slots"
+        self.write_state({**self.state, "slot": "b", "release_id": "release-2",
+                          "images": self.new_images,
+                          "draining": {"slot": "a", "release_id": "release-1", "images": self.images}})
+        self.write_operation("committing", sessions=[self.S1])
+        self.active_ids = [self.S1]
+        stage = self.root / "live-stage.json"
+        foreign_stage = {"release_id": "release-1", "images": self.images,
+                         "ready": True, "live": True, "slot": "a"}
+        write_json(stage, foreign_stage)
+        with self.assertRaisesRegex(MaintenanceBlocked, "После переключения произошёл сбой"):
+            self.switch()
+        for backend in self.BACKENDS:
+            self.assertEqual(self.proxy_weights[backend, "slot-a"], 100)
+            self.assertEqual(self.proxy_weights[backend, "slot-b"], 0)
+        self.assertEqual(json.loads(stage.read_bytes()), foreign_stage)
+        self.assertEqual(self.operation()["phase"], "rolled_back")
+
+    def test_committing_rollback_with_corrupt_stage_and_unlink_failure_retries(self):
+        self.activate_b()
+        self.proxy_down_backend = "grpc_slots"
+        self.write_state({**self.state, "slot": "b", "release_id": "release-2",
+                          "images": self.new_images,
+                          "draining": {"slot": "a", "release_id": "release-1", "images": self.images}})
+        self.write_operation("committing", sessions=[self.S1])
+        self.active_ids = [self.S1]
+        stage = self.root / "live-stage.json"
+        stage.write_text("{")
+        original_unlink = Path.unlink
+        blocked = [True]
+
+        def unlink_stage(path, *args, **kwargs):
+            if blocked[0] and path == stage:
+                raise PermissionError(13, "Permission denied", str(path))
+            return original_unlink(path, *args, **kwargs)
+
+        with patch.object(Path, "unlink", unlink_stage):
+            with self.assertRaisesRegex(MaintenanceBlocked, "Не удалось аннулировать live-отчёт"):
+                self.switch()
+        for backend in self.BACKENDS:
+            self.assertEqual(self.proxy_weights[backend, "slot-a"], 100)
+            self.assertEqual(self.proxy_weights[backend, "slot-b"], 0)
+        self.assertEqual([a for a in self.actions if a[0] == "start"],
+                         [("start", *self.server._slot_services("a", SLOT_BACKGROUND))])
+        self.assertEqual([a for a in self.actions if a[0] == "stop"][-1],
+                         ("stop", "--timeout", "30", *self.server._slot_services("b", SLOT_BACKGROUND)))
+        self.assertEqual(json.loads(self.server._live_state_path.read_bytes()), {
+            **self.state,
+            "slot": "a", "release_id": "release-1", "images": self.images,
+            "draining": {"slot": "b", "release_id": "release-2", "images": self.new_images},
+        })
+        self.assertEqual(self.operation()["phase"], "rolling_back")
+        self.assertEqual(stage.read_text(), "{")
+        self.actions.clear()
+        self.proxy_commands.clear()
+        blocked[0] = False
+        with self.assertRaisesRegex(MaintenanceBlocked, "После переключения произошёл сбой"):
+            self.switch("release-2", self.smoke)
+        self.assertEqual(self.operation()["phase"], "rolled_back")
+        self.assertFalse(stage.exists())
+        for backend in self.BACKENDS:
+            self.assertEqual(self.proxy_weights[backend, "slot-a"], 100)
+            self.assertEqual(self.proxy_weights[backend, "slot-b"], 0)
+        self.assertNotIn("smoke", [a[0] for a in self.actions])
+
     def test_background_started_reentry_with_missing_worker_or_kafka_rolls_back(self):
         for failure in ("missing_background", "kafka"):
             with self.subTest(failure=failure):
