@@ -491,12 +491,17 @@ class ComposeServer:
                     "Образы работающего слота не совпадают с подписанным релизом."
                 )
 
-    def _background_ready_once(self) -> bool:
+    def _background_ready_once(self, timeout: float) -> bool:
+        deadline = time.monotonic() + timeout
         for group in ("client_session_facts", "confirmed_analytics"):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
             try:
                 result = self.run(
                     "exec", "-T", "kafka", "/opt/kafka/bin/kafka-consumer-groups.sh",
                     "--bootstrap-server", "kafka:9092", "--describe", "--group", group,
+                    timeout=max(0.01, remaining),
                 )
                 stdout = (
                     result.stdout.decode(errors="replace")
@@ -519,7 +524,12 @@ class ComposeServer:
     def _background_ready(self) -> None:
         message = "Фоновые обработчики нового слота не готовы."
         deadline = time.monotonic() + BACKGROUND_READY_TIMEOUT_SECONDS
-        while not self._background_ready_once():
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise MaintenanceBlocked(message)
+            if self._background_ready_once(remaining):
+                return
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise MaintenanceBlocked(message)
