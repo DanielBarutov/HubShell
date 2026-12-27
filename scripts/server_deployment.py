@@ -334,38 +334,73 @@ class ComposeServer:
         except OSError:
             raise MaintenanceBlocked("Прокси live-деплоя недоступен.") from None
 
-    def proxy_active_sessions(self, slot: str) -> int:
-        text = self.proxy_control("show stat")
+    def _proxy_stat_rows(self, text: str, message: str) -> tuple[list[str], list[list[str]]]:
         lines = [line.strip() for line in text.splitlines() if line.strip()]
         if not lines or not lines[0].startswith("#"):
-            raise MaintenanceBlocked("Не удалось проверить соединения старого слота.")
+            raise MaintenanceBlocked(message)
+        header = [item.strip() for item in lines[0].lstrip("#").split(",")]
+        rows = [
+            [item.strip() for item in line.split(",")]
+            for line in lines[1:] if not line.startswith("#")
+        ]
+        return header, rows
+
+    def proxy_active_sessions(self, slot: str) -> int:
+        message = "Не удалось проверить соединения старого слота."
         try:
-            header = [item.strip() for item in lines[0].lstrip("#").split(",")]
+            header, rows = self._proxy_stat_rows(self.proxy_control("show stat"), message)
             pxname, svname, scur = (
                 header.index("pxname"),
                 header.index("svname"),
                 header.index("scur"),
             )
-            total = 0
-            for line in lines[1:]:
-                if line.startswith("#"):
-                    continue
-                fields = [item.strip() for item in line.split(",")]
+            found = {}
+            for fields in rows:
                 if fields[pxname] in PROXY_BACKENDS and fields[svname] == f"slot-{slot}":
+                    if fields[pxname] in found:
+                        raise ValueError("duplicate row")
                     active = int(fields[scur] or "0")
                     if active < 0:
                         raise ValueError("negative scur")
-                    total += active
-            return total
+                    found[fields[pxname]] = active
+            if set(found) != set(PROXY_BACKENDS):
+                raise ValueError("missing backend")
+            return sum(found.values())
         except (ValueError, IndexError):
-            raise MaintenanceBlocked("Не удалось проверить соединения старого слота.") from None
+            raise MaintenanceBlocked(message) from None
 
     def proxy_switch(self, slot: str) -> None:
         self._require_live_enabled()
         other = "b" if slot == "a" else "a"
         for backend in PROXY_BACKENDS:
-            self.proxy_control(f"set server {backend}/slot-{slot} weight 100")
-            self.proxy_control(f"set server {backend}/slot-{other} weight 0")
+            for target, weight in ((slot, 100), (other, 0)):
+                response = self.proxy_control(f"set server {backend}/slot-{target} weight {weight}")
+                if response.strip():
+                    raise MaintenanceBlocked("Прокси отклонил переключение.")
+        message = "Маршруты live-прокси не подтверждены."
+        try:
+            header, rows = self._proxy_stat_rows(self.proxy_control("show stat"), message)
+            pxname, svname = header.index("pxname"), header.index("svname")
+            weight_column = "weight" if "weight" in header else "uweight"
+            column = header.index(weight_column)
+            found = {}
+            for fields in rows:
+                name, server = fields[pxname], fields[svname]
+                if name in PROXY_BACKENDS and server in {f"slot-{slot}", f"slot-{other}"}:
+                    if (name, server) in found:
+                        raise ValueError("duplicate row")
+                    found[(name, server)] = int(fields[column])
+            expected = {
+                (name, f"slot-{target}")
+                for name in PROXY_BACKENDS for target in (slot, other)
+            }
+            if set(found) != expected:
+                raise ValueError("missing row")
+            for name in PROXY_BACKENDS:
+                if found[(name, f"slot-{slot}")] <= 0 or found[(name, f"slot-{other}")] != 0:
+                    raise ValueError("unexpected weight")
+        except (ValueError, IndexError):
+            raise MaintenanceBlocked(message) from None
         self.run(
             "exec",
             "-T",
@@ -384,18 +419,16 @@ class ComposeServer:
                 raise ValueError("release mismatch")
             checks = (
                 (f"backend-http-{slot}", "python", "-c",
-                 "import urllib.request; "
-                 "r=urllib.request.urlopen('http://127.0.0.1:8100/health/ready', timeout=5); "
-                 "assert r.status == 200"),
+                 "import json,urllib.request; "
+                 "d=json.load(urllib.request.urlopen('http://127.0.0.1:8100/health/ready', timeout=5)); "
+                 "assert d.get('status')=='ready'"),
                 (f"backend-grpc-{slot}", "python", "-c", GRPC_HEALTH),
                 (f"frontend-{slot}", "wget", "--quiet", "--spider", "http://127.0.0.1/"),
                 (f"steam-guest-server-{slot}", "curl", "--fail", "--silent",
                  "http://127.0.0.1:8200/health/live"),
             )
             for service, *command in checks:
-                result = self.run("exec", "-T", service, *command)
-                if result.stdout.strip():
-                    raise ValueError("unexpected output")
+                self.run("exec", "-T", service, *command)
         except Exception:
             raise MaintenanceBlocked("Новый слот не прошёл проверку готовности.") from None
 
@@ -545,10 +578,7 @@ class ComposeServer:
         self.proxy_switch(operation["from_slot"])
         to_slot = operation["to_slot"]
         self.run("stop", "--timeout", "30", *self._slot_services(to_slot, SLOT_BACKGROUND))
-        self.run(
-            "up", "-d", "--no-deps", "--pull", "never",
-            *self._slot_services(operation["from_slot"], SLOT_BACKGROUND),
-        )
+        self.run("start", *self._slot_services(operation["from_slot"], SLOT_BACKGROUND))
         state["draining"] = {
             "slot": to_slot, "release_id": operation["release_id"], "images": self.images,
         }
@@ -563,18 +593,19 @@ class ComposeServer:
         slot = operation["to_slot"]
         operation["phase"] = "committing"
         write_json(self._operation_path, operation)
-        state = {
-            **state,
-            "slot": slot,
-            "release_id": operation["release_id"],
-            "images": self.images,
-            "draining": {
-                "slot": operation["from_slot"],
-                "release_id": state["release_id"],
-                "images": state["images"],
-            },
-        }
-        write_json(self._live_state_path, state)
+        if state["slot"] != slot or state["release_id"] != operation["release_id"]:
+            state = {
+                **state,
+                "slot": slot,
+                "release_id": operation["release_id"],
+                "images": self.images,
+                "draining": {
+                    "slot": operation["from_slot"],
+                    "release_id": operation.get("from_release_id", state["release_id"]),
+                    "images": operation.get("from_images", state["images"]),
+                },
+            }
+            write_json(self._live_state_path, state)
         write_json(
             self.job / "server-stage.json",
             {
@@ -626,6 +657,7 @@ class ComposeServer:
                 "release_id": release_id,
                 "from_slot": state["slot"],
                 "from_release_id": state["release_id"],
+                "from_images": state["images"],
                 "to_slot": other,
                 "phase": "prepare",
                 "sessions": None,
@@ -670,7 +702,9 @@ class ComposeServer:
             raise MaintenanceBlocked("Live-прокси или веб-слот активного релиза не работает.")
         if (
             set(self._slot_services(other, SLOT_BACKGROUND)) & running
-            and operation["phase"] not in {"background_started", "committing"}
+            and operation["phase"] not in {
+                "old_background_stopped", "background_started", "committing",
+            }
         ):
             raise MaintenanceBlocked("Параллельный live-деплой уже запущен.")
 
@@ -698,7 +732,22 @@ class ComposeServer:
                 raise
             operation["sessions"] = sorted(self._active_session_ids())
             write_json(self._operation_path, operation)
-            self.proxy_switch(other)
+            try:
+                self.proxy_switch(other)
+            except Exception:
+                restored = True
+                try:
+                    self.proxy_switch(operation["from_slot"])
+                except Exception:
+                    restored = False
+                self.run("stop", "--timeout", "30", *self._slot_services(other, SLOT_WEB))
+                operation["phase"] = "failed_ready"
+                write_json(self._operation_path, operation)
+                if not restored:
+                    raise MaintenanceBlocked(
+                        "Переключение прокси не удалось; требуется ручная проверка."
+                    ) from None
+                raise MaintenanceBlocked("Прокси отклонил переключение.") from None
             operation["phase"] = "switched"
             write_json(self._operation_path, operation)
 
@@ -715,6 +764,11 @@ class ComposeServer:
                     "up", "-d", "--no-deps", "--pull", "never",
                     *self._slot_services(other, SLOT_BACKGROUND),
                 )
+                background_running = set(
+                    self.run("ps", "--status", "running", "--services").stdout.decode().split()
+                )
+                if not set(self._slot_services(other, SLOT_BACKGROUND)).issubset(background_running):
+                    raise MaintenanceBlocked("Фоновые обработчики нового слота не запущены.")
                 operation["phase"] = "background_started"
                 write_json(self._operation_path, operation)
             self._verify_sessions(operation.get("sessions") or [])
