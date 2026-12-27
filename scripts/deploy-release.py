@@ -307,7 +307,7 @@ def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
     job = root / version
     if job.is_symlink():
         raise ValueError("CD job cannot be a symlink")
-    report = job / "server-stage.json"
+    report = job / LIVE_STAGE
     saved = json.loads(report.read_bytes()) if report.exists() else {}
     if resume_prepared:
         if report.exists() and (
