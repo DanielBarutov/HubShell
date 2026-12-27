@@ -345,7 +345,7 @@ class ClientSyncTests(unittest.TestCase):
             ),
             patch.dict(
                 main.__globals__,
-                running_server=lambda: next(observations),
+                running_server=lambda live_state=None: next(observations),
                 download_release=lambda *args: self.bundle,
                 require_running_bundle=lambda *args: checked.append("checked"),
             ),self.assertRaises(ValueError)
@@ -353,6 +353,158 @@ class ClientSyncTests(unittest.TestCase):
             main()
         self.assertEqual(checked, [])
         self.assertFalse((self.root / "jobs/v-new/assignment.json").exists())
+
+    def slot_containers(self, slot="b"):
+        services = {
+            "backend-http": "BACKEND",
+            "backend-grpc": "BACKEND",
+            "frontend": "FRONTEND",
+            "steam-guest-server": "STEAM_GUEST",
+        }
+        result = []
+        for name, component in services.items():
+            container = {
+                "Config": {
+                    "Image": self.bundle["server"]["images"][f"HUBSHELL_{component}_IMAGE"],
+                    "Labels": {"com.docker.compose.service": f"{name}-{slot}"},
+                },
+                "Image": component,
+                "State": {"Running": True, "Health": {"Status": "healthy"}},
+            }
+            if name == "backend-http":
+                container["Mounts"] = [
+                    {"Destination": "/var/lib/hubshell/client-releases", "Source": str(self.root)}
+                ]
+            result.append(container)
+        return result
+
+    def write_live_state(self, slot="b"):
+        path = self.root / "live-state.json"
+        path.write_text(json.dumps({"schemaVersion": 1, "slot": slot, "release_id": "v-new"}))
+        return path
+
+    def test_live_mode_uses_active_slot_and_ignores_legacy_and_drain(self):
+        """Остановленный legacy и дренажный слот -a не мешают синхронизации активного -b."""
+        import subprocess
+
+        old_image = f"{IMAGE_ROOT}/backend@sha256:{'b' * 64}"
+        containers = [
+            {
+                "Config": {
+                    "Image": "backend:latest",
+                    "Labels": {"com.docker.compose.service": name},
+                },
+                "Image": "legacy",
+                "State": {"Running": False, "Health": {"Status": "unhealthy"}},
+            }
+            for name in ("backend-http", "backend-grpc", "frontend", "steam-guest-server")
+        ]
+        containers.extend(
+            {
+                "Config": {
+                    "Image": old_image,
+                    "Labels": {"com.docker.compose.service": f"{name}-a"},
+                },
+                "Image": "drain",
+                "State": {"Running": True, "Health": {"Status": "healthy"}},
+            }
+            for name in ("backend-http", "backend-grpc", "frontend", "steam-guest-server")
+        )
+        containers.extend(self.slot_containers("b"))
+        state = self.write_live_state("b")
+        calls = []
+
+        def inspect(*args):
+            calls.append(args)
+            return containers if args[0] == "inspect" else self.image(args[-1])
+
+        discover = module["running_server"]
+        with (
+            patch(
+                "subprocess.run",
+                return_value=subprocess.CompletedProcess([], 0, stdout=" ".join("c" * 12 for _ in containers)),
+            ),
+            patch.dict(discover.__globals__, docker_json=inspect),
+        ):
+            version, mirror, values = discover(state)
+        self.assertEqual((version, mirror), ("v-new", self.root))
+        self.assertEqual(values, containers)
+        self.assertEqual(calls[0][0], "inspect")
+        with patch.dict(require_bundle.__globals__, docker_json=self.image):
+            require_bundle(values, self.bundle, "b")
+
+    def test_live_bundle_rejects_wrong_unhealthy_or_missing_active_service(self):
+        """Ошибки сервисов активного слота блокируют публикацию."""
+        for problem in ("wrong_image", "unhealthy", "missing", "unapproved"):
+            with self.subTest(problem=problem):
+                containers = self.slot_containers("b") + self.slot_containers("a")
+                if problem == "wrong_image":
+                    containers[0]["Config"]["Image"] = f"{IMAGE_ROOT}/backend@sha256:{'b' * 64}"
+                elif problem == "unhealthy":
+                    containers[2]["State"]["Health"]["Status"] = "unhealthy"
+                elif problem == "missing":
+                    containers.pop(3)
+                else:
+                    containers[0]["Config"]["Image"] = "backend:latest"
+                with patch.dict(require_bundle.__globals__, docker_json=self.image):
+                    with self.assertRaises(ValueError):
+                        require_bundle(containers, self.bundle, "b")
+
+    def test_live_state_rejects_symlink_bad_json_and_invalid_slot(self):
+        """Симлинк и невалидное состояние не допускаются."""
+        discover = module["running_server"]
+        state = self.write_live_state("b")
+        link = self.root / "live-link.json"
+        link.symlink_to(state)
+        with self.assertRaisesRegex(ValueError, "symlink"):
+            discover(link)
+        for content in ("{broken", "{}", '{"slot": "c"}', "[]"):
+            state.write_text(content)
+            with self.subTest(content=content), self.assertRaises(ValueError):
+                discover(state)
+        state.unlink()
+        with self.assertRaises(ValueError):
+            discover(state)
+
+    def test_main_with_live_state_publishes_active_slot_release(self):
+        """main с --live-state передаёт состояние в discovery и проверку бандла."""
+        state = self.write_live_state("b")
+        main = module["main"]
+        observed = []
+        checked = []
+
+        def discover(live_state):
+            observed.append(live_state)
+            return "v-new", self.root, []
+
+        def check(containers, bundle, slot=None):
+            checked.append(slot)
+
+        with (
+            patch(
+                "sys.argv",
+                [
+                    "sync",
+                    "--public-key", str(self.root / "key.pem"),
+                    "--job-root", str(self.root / "jobs"),
+                    "--token-file", str(self.root / "token.json"),
+                    "--live-state", str(state),
+                ],
+            ),
+            patch.dict(
+                main.__globals__,
+                running_server=discover,
+                download_release=lambda *args: self.bundle,
+                require_running_bundle=check,
+                publish_mirror_key=lambda *args: None,
+                JsonApi=lambda *args, **kwargs: self.backend,
+            ),
+        ):
+            self.assertEqual(main(), 0)
+        self.assertEqual(observed, [state, state])
+        self.assertEqual(checked, ["b"])
+        self.assertEqual(self.backend.policy["release_id"], "v-new")
+        self.assertTrue(json.loads((self.root / "jobs/v-new/assignment.json").read_bytes())["published"])
 
 
 if __name__ == "__main__":

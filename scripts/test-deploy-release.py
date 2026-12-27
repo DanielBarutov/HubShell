@@ -307,6 +307,43 @@ class DeployReleaseCliTests(unittest.TestCase):
                     self.assertIn(message, result.stderr)
                     self.assertFalse((root / "jobs").exists())
 
+    def test_busy_delivery_lock_fails_live_modes_and_skips_cron(self):
+        """Занятый lock не должен выглядеть как успешный live-деплой."""
+        import fcntl
+        from server_deployment import LIVE_FLAG
+
+        script = Path(__file__).with_name("deploy-release.py")
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            jobs = root / "jobs"
+            jobs.mkdir(mode=0o700)
+            lock = os.open(jobs / ".delivery.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(lock, "w") as held:
+                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                required = [
+                    "--release-id", "v-new",
+                    "--public-key", str(root / "key.pem"),
+                    "--job-root", str(jobs),
+                    "--env-file", str(root / "stack.env"),
+                    "--token-file", str(root / "token.json"),
+                    "--dockhand", "http://127.0.0.1:9000",
+                    "--dockhand-token-file", str(root / "dockhand.json"),
+                ]
+                for mode, expected in (
+                    ("--live", 1),
+                    ("--prepare-live", 1),
+                    ("--independent", 1),
+                    (None, 0),
+                ):
+                    with self.subTest(mode=mode):
+                        result = subprocess.run(
+                            [sys.executable, str(script), *([mode] if mode else []), *required],
+                            capture_output=True, text=True, check=False, timeout=30,
+                            env={k: v for k, v in os.environ.items() if k != LIVE_FLAG},
+                        )
+                        self.assertEqual(result.returncode, expected)
+                        self.assertIn("already running", result.stdout)
+
 
 def live_bundle(release: str, commit: str, digest: str) -> dict:
     from client_release import COMPONENTS, IMAGE_ROOT
@@ -456,6 +493,7 @@ class DeployLiveTests(unittest.TestCase):
         command = self.sync.call_args.args[0]
         self.assertTrue(command[1].endswith("scripts/sync-client-release.py"))
         self.assertEqual(command[command.index("--expected-release-id") + 1], version)
+        self.assertEqual(command[command.index("--live-state") + 1], str(self.root / "live-state.json"))
         self.assertTrue(self.sync.call_args.kwargs["check"])
         self.assertEqual(
             json.loads((self.root / version / "report.json").read_bytes()),
