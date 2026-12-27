@@ -33,6 +33,10 @@ class SessionMeterModel(BillingBase):
     tariff_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
     billed_minutes: Mapped[int] = mapped_column(Integer(), default=0)
     billed_cents: Mapped[int] = mapped_column(Integer(), default=0)
+    billed_before_discount_cents: Mapped[int] = mapped_column(Integer(), default=0)
+    billed_discount_cents: Mapped[int] = mapped_column(Integer(), default=0)
+    discount_percent_bps: Mapped[int] = mapped_column(Integer(), default=0)
+    discount_category: Mapped[str | None] = mapped_column(String(64), nullable=True)
     status: Mapped[str] = mapped_column(String(16), index=True)
     last_operation_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True))
@@ -55,6 +59,10 @@ class SessionMeterModel(BillingBase):
             updated_at=self.updated_at,
             package_minutes=self.package_minutes,
             active_entitlement_id=self.active_entitlement_id,
+            billed_before_discount_cents=self.billed_before_discount_cents,
+            billed_discount_cents=self.billed_discount_cents,
+            discount_percent_bps=self.discount_percent_bps,
+            discount_category=self.discount_category,
         )
 
     @classmethod
@@ -65,6 +73,10 @@ class SessionMeterModel(BillingBase):
             tariff_id=meter.tariff_id,
             billed_minutes=meter.billed_minutes,
             billed_cents=meter.billed_cents,
+            billed_before_discount_cents=meter.billed_before_discount_cents,
+            billed_discount_cents=meter.billed_discount_cents,
+            discount_percent_bps=meter.discount_percent_bps,
+            discount_category=meter.discount_category,
             status=meter.status.value,
             last_operation_id=meter.last_operation_id,
             created_at=meter.created_at,
@@ -121,6 +133,8 @@ class PostgresMeterRepository:
                     if (
                         meter.billed_minutes < model.billed_minutes
                         or meter.billed_cents < model.billed_cents
+                        or meter.billed_before_discount_cents < model.billed_before_discount_cents
+                        or meter.billed_discount_cents < model.billed_discount_cents
                         or meter.package_minutes < model.package_minutes
                     ):
                         raise ValueError("Session meter cannot move backwards")
@@ -128,6 +142,10 @@ class PostgresMeterRepository:
                     model.tariff_id = meter.tariff_id
                     model.billed_minutes = meter.billed_minutes
                     model.billed_cents = meter.billed_cents
+                    model.billed_before_discount_cents = meter.billed_before_discount_cents
+                    model.billed_discount_cents = meter.billed_discount_cents
+                    model.discount_percent_bps = meter.discount_percent_bps
+                    model.discount_category = meter.discount_category
                     model.status = meter.status.value
                     model.last_operation_id = meter.last_operation_id
                     model.updated_at = meter.updated_at

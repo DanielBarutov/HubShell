@@ -49,6 +49,10 @@ class SessionMeter:
     updated_at: datetime.datetime
     package_minutes: int = 0
     active_entitlement_id: uuid.UUID | None = None
+    billed_before_discount_cents: int = 0
+    billed_discount_cents: int = 0
+    discount_percent_bps: int = 0
+    discount_category: str | None = None
 
     def advance(
         self,
@@ -60,9 +64,44 @@ class SessionMeter:
         package_minutes: int | None = None,
         active_entitlement_id: uuid.UUID | None = None,
         tariff_id: uuid.UUID | None = None,
+        billed_before_discount_cents: int | None = None,
+        billed_discount_cents: int | None = None,
+        discount_percent_bps: int | None = None,
+        discount_category: str | None = None,
     ) -> "SessionMeter":
         if billed_minutes < self.billed_minutes or billed_cents < self.billed_cents:
             raise ValueError("Session meter cannot move backwards")
+        base_before = self.billed_before_discount_cents
+        base_discount = self.billed_discount_cents
+        if (
+            base_before == 0
+            and base_discount == 0
+            and self.billed_cents > 0
+            and billed_before_discount_cents is None
+            and billed_discount_cents is None
+        ):
+            base_before = self.billed_cents
+        next_before = (
+            base_before if billed_before_discount_cents is None else billed_before_discount_cents
+        )
+        next_discount = base_discount if billed_discount_cents is None else billed_discount_cents
+        if next_before < 0 or next_discount < 0:
+            raise ValueError("Session meter discount amounts cannot be negative")
+        if (
+            next_before < self.billed_before_discount_cents
+            or next_discount < self.billed_discount_cents
+        ):
+            raise ValueError("Session meter discount amounts cannot move backwards")
+        if next_before - next_discount != billed_cents:
+            raise ValueError("Session meter discount amounts do not match billed cents")
+        next_discount_bps = (
+            self.discount_percent_bps if discount_percent_bps is None else discount_percent_bps
+        )
+        if not 0 <= next_discount_bps <= 10_000:
+            raise ValueError("Session meter discount percent is invalid")
+        next_discount_category = (
+            self.discount_category if discount_category is None else discount_category
+        )
         next_package_minutes = self.package_minutes if package_minutes is None else package_minutes
         if next_package_minutes < 0:
             raise ValueError("Session package minutes cannot be negative")
@@ -78,6 +117,10 @@ class SessionMeter:
             updated_at=now,
             package_minutes=next_package_minutes,
             active_entitlement_id=active_entitlement_id,
+            billed_before_discount_cents=next_before,
+            billed_discount_cents=next_discount,
+            discount_percent_bps=next_discount_bps,
+            discount_category=next_discount_category,
         )
 
 

@@ -325,7 +325,9 @@ export function CatalogView({
   const [categoryModalOpen, setCategoryModalOpen] = useState(false);
   const [showArchivedTariffs, setShowArchivedTariffs] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [lifecycleId, setLifecycleId] = useState<string | null>(null);
+  const [pendingLifecycleIds, setPendingLifecycleIds] = useState<Set<string>>(
+    () => new Set(),
+  );
 
   const money = (cents: number) => `${(cents / 100).toLocaleString("ru-RU")} ₽`;
   const groupLabel = (groupId: string | null) =>
@@ -346,11 +348,16 @@ export function CatalogView({
     : tariffs.filter((tariff) => tariff.lifecycle !== "archived");
   const updateLifecycle = async (tariff: (typeof tariffs)[number]) => {
     if (!api) return;
-    setLifecycleId(tariff.id);
+    setPendingLifecycleIds((current) => new Set(current).add(tariff.id));
+    setError(null);
     try {
-      await (tariff.lifecycle === "draft"
-        ? api.publishTariff(tariff.id)
-        : api.archiveTariff(tariff.id));
+      if (tariff.lifecycle === "draft") {
+        await api.publishTariff(tariff.id);
+      } else if (tariff.lifecycle === "archived") {
+        await api.restoreTariff(tariff.id);
+      } else {
+        await api.archiveTariff(tariff.id);
+      }
       onRefresh();
     } catch (requestError) {
       setError(
@@ -359,7 +366,11 @@ export function CatalogView({
           : "Не удалось изменить тариф",
       );
     } finally {
-      setLifecycleId(null);
+      setPendingLifecycleIds((current) => {
+        const next = new Set(current);
+        next.delete(tariff.id);
+        return next;
+      });
     }
   };
 
@@ -385,7 +396,7 @@ export function CatalogView({
       categoryModalOpen={categoryModalOpen}
       setCategoryModalOpen={setCategoryModalOpen}
       error={error}
-      lifecycleId={lifecycleId}
+      pendingLifecycleIds={pendingLifecycleIds}
       money={money}
       groupLabel={groupLabel}
       categoryName={categoryName}
@@ -417,7 +428,7 @@ function LiveCatalog({
   categoryModalOpen,
   setCategoryModalOpen,
   error,
-  lifecycleId,
+  pendingLifecycleIds,
   money,
   groupLabel,
   categoryName,
@@ -447,7 +458,7 @@ function LiveCatalog({
   categoryModalOpen: boolean;
   setCategoryModalOpen: (value: boolean) => void;
   error: string | null;
-  lifecycleId: string | null;
+  pendingLifecycleIds: Set<string>;
   money: (cents: number) => string;
   groupLabel: (groupId: string | null) => string;
   categoryName: (id: string) => string;
@@ -459,6 +470,30 @@ function LiveCatalog({
   onSellProduct?: (product: BackendProduct) => void;
   onNewDiscount?: () => void;
 }) {
+  const [detailTariff, setDetailTariff] = useState<BackendTariff | null>(null);
+  const formatMinute = (minute: number | null | undefined) =>
+    minute === null || minute === undefined
+      ? "—"
+      : `${String(Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}`;
+  const formatDate = (value: string | null | undefined) =>
+    value
+      ? new Date(value).toLocaleString("ru-RU", {
+          dateStyle: "short",
+          timeStyle: "short",
+        })
+      : "—";
+  const billingLabel = (mode: BackendTariff["billing_mode"]) =>
+    mode === "per_minute" ? "Поминутно" : "Блок";
+  const audienceLabel: Record<NonNullable<BackendTariff["audience"]>, string> = {
+    all: "Все",
+    guest: "Гости",
+    registered: "Зарегистрированные",
+  };
+  const lifecycleLabel: Record<BackendTariff["lifecycle"], string> = {
+    draft: "Черновик",
+    published: "Опубликован",
+    archived: "Архив",
+  };
   const summary = [
     [
       "Активные тарифы",
@@ -644,18 +679,26 @@ function LiveCatalog({
                   <strong className="text-sm">
                     {money(tariff.price_cents)}
                   </strong>
-                  {tariff.lifecycle !== "archived" && (
+                  <div className="flex items-center gap-1">
                     <button
                       className="btn btn-ghost btn-xs h-5 min-h-5 px-1 text-[10px]"
-                      disabled={lifecycleId === tariff.id}
+                      onClick={() => setDetailTariff(tariff)}
+                    >
+                      Подробнее
+                    </button>
+                    <button
+                      className="btn btn-ghost btn-xs h-5 min-h-5 px-1 text-[10px]"
+                      disabled={pendingLifecycleIds.has(tariff.id)}
                       onClick={() => void updateLifecycle(tariff)}
                     >
                       {tariff.lifecycle === "draft"
                         ? "Опубликовать"
-                        : "Архивировать"}{" "}
+                        : tariff.lifecycle === "archived"
+                          ? "Восстановить"
+                          : "Архивировать"}{" "}
                       <MoreHorizontal size={12} />
                     </button>
-                  )}
+                  </div>
                 </div>
               </article>
             ))}
@@ -823,6 +866,82 @@ function LiveCatalog({
               categories={categories}
               onCategoriesChange={onRefresh}
             />
+          </div>
+        </div>
+      )}
+      {detailTariff && (
+        <div
+          className="modal-backdrop fixed inset-0 z-50 grid place-items-center bg-black/50 p-4"
+          role="presentation"
+          onClick={() => setDetailTariff(null)}
+        >
+          <div
+            className="modal-card max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-primary/30! bg-base-100/95! p-5 text-base-content! shadow-[0_25px_80px_rgba(0,0,0,0.42)] backdrop-blur-xl"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Параметры тарифа ${detailTariff.name}`}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="mb-4 flex items-start justify-between gap-3">
+              <div>
+                <p className="mb-1 text-sm text-base-content/65!">Тариф</p>
+                <h2>{detailTariff.name}</h2>
+              </div>
+              <button
+                className="btn btn-ghost btn-circle btn-sm"
+                aria-label="Закрыть параметры тарифа"
+                onClick={() => setDetailTariff(null)}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
+              <dt className="text-base-content/60">Зона/группа</dt>
+              <dd>{groupLabel(detailTariff.group_id)}</dd>
+              <dt className="text-base-content/60">Тип оборудования</dt>
+              <dd>
+                {detailTariff.equipment_type === "xbox" ? "Xbox" : "ПК"}
+              </dd>
+              <dt className="text-base-content/60">Длительность</dt>
+              <dd>{detailTariff.duration_minutes} мин</dd>
+              <dt className="text-base-content/60">Цена</dt>
+              <dd>{money(detailTariff.price_cents)}</dd>
+              <dt className="text-base-content/60">Режим оплаты</dt>
+              <dd>
+                {billingLabel(detailTariff.billing_mode)}
+                {detailTariff.billing_mode === "per_minute"
+                  ? ` · ${money(detailTariff.price_per_minute_cents)}/мин` +
+                    (detailTariff.free_minutes
+                      ? ` · ${detailTariff.free_minutes} мин бесплатно`
+                      : "")
+                  : ""}
+              </dd>
+              <dt className="text-base-content/60">
+                Окна продажи и использования
+              </dt>
+              <dd>
+                {detailTariff.time_restricted
+                  ? `${formatMinute(detailTariff.sale_window_start_minute)}–${formatMinute(detailTariff.sale_window_end_minute)} / ${formatMinute(detailTariff.usage_window_start_minute)}–${formatMinute(detailTariff.usage_window_end_minute)}${detailTariff.window_timezone ? ` (${detailTariff.window_timezone})` : ""}`
+                  : "Без ограничений"}
+              </dd>
+              <dt className="text-base-content/60">Аудитория</dt>
+              <dd>
+                {detailTariff.audience
+                  ? audienceLabel[detailTariff.audience]
+                  : "—"}
+              </dd>
+              <dt className="text-base-content/60">Период действия</dt>
+              <dd>
+                {formatDate(detailTariff.valid_from)} —{" "}
+                {detailTariff.valid_to
+                  ? formatDate(detailTariff.valid_to)
+                  : "бессрочно"}
+              </dd>
+              <dt className="text-base-content/60">Версия</dt>
+              <dd>v{detailTariff.version}</dd>
+              <dt className="text-base-content/60">Статус</dt>
+              <dd>{lifecycleLabel[detailTariff.lifecycle]}</dd>
+            </dl>
           </div>
         </div>
       )}

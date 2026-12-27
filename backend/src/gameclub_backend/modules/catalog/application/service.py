@@ -324,6 +324,117 @@ class CatalogService:
         except ValueError as error:
             raise ApplicationError(ErrorCode.CONFLICT, str(error)) from error
 
+    async def restore_tariff(self, tariff_id: uuid.UUID) -> Tariff:
+        tariff = await self._repository.get_tariff(tariff_id)
+        if tariff is None:
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Tariff not found")
+        try:
+            restored = tariff.restore()
+        except ValueError as error:
+            raise ApplicationError(ErrorCode.CONFLICT, str(error)) from error
+        saved = await self._repository.save_tariff_if_lifecycle(
+            restored,
+            TariffLifecycle.ARCHIVED,
+        )
+        if saved is None:
+            raise ApplicationError(ErrorCode.CONFLICT, "Tariff lifecycle changed")
+        return saved
+
+    async def _zone_rate_state(
+        self,
+        group_id: str | None,
+    ) -> tuple[int, datetime.datetime | None] | None:
+        if self._zones is None or group_id is None:
+            return None
+        zone = await self._zones.get(group_id)
+        if zone is None:
+            return None
+        rate_updated_at = getattr(zone, "per_minute_rate_updated_at", None)
+        return (
+            zone.per_minute_price_cents,
+            rate_updated_at if rate_updated_at is not None else getattr(zone, "updated_at", None),
+        )
+
+    async def _current_zone_rate(self, group_id: str | None) -> int | None:
+        state = await self._zone_rate_state(group_id)
+        return state[0] if state is not None else None
+
+    @staticmethod
+    def _zone_rate_disabled_at(
+        zone_rate: int,
+        zone_updated_at: datetime.datetime | None,
+        moment: datetime.datetime,
+    ) -> bool:
+        if zone_rate > 0:
+            return False
+        if zone_updated_at is None:
+            return True
+        return moment >= zone_updated_at
+
+    def _is_stale_zone_tariff(
+        self,
+        tariff: Tariff,
+        group_id: str | None,
+        zone_rate: int | None,
+    ) -> bool:
+        if zone_rate is None or tariff.group_id is None or group_id is None:
+            return False
+        return (
+            tariff.billing_mode is BillingMode.PER_MINUTE
+            and tariff.tariff_key == self._zone_per_minute_tariff_key(tariff.group_id)
+            and tariff.group_id.strip().lower() == group_id.strip().lower()
+            and tariff.price_per_minute_cents != zone_rate
+        )
+
+    def _is_current_zone_snapshot(
+        self,
+        tariff: Tariff,
+        group_id: str | None,
+        zone_rate: int | None,
+    ) -> bool:
+        if zone_rate is None or tariff.group_id is None or group_id is None:
+            return False
+        return (
+            tariff.billing_mode is BillingMode.PER_MINUTE
+            and tariff.tariff_key == self._zone_per_minute_tariff_key(tariff.group_id)
+            and tariff.group_id.strip().lower() == group_id.strip().lower()
+            and tariff.price_per_minute_cents == zone_rate
+        )
+
+    async def _is_stale_zone_tariff_at(
+        self,
+        tariff: Tariff,
+        group_id: str | None,
+        moment: datetime.datetime,
+    ) -> bool:
+        state = await self._zone_rate_state(group_id)
+        zone_rate = state[0] if state is not None else None
+        if not self._is_stale_zone_tariff(tariff, group_id, zone_rate):
+            return False
+        assert tariff.group_id is not None and zone_rate is not None
+        zone_updated_at = state[1] if state is not None else None
+        if zone_rate <= 0:
+            return self._zone_rate_disabled_at(zone_rate, zone_updated_at, moment)
+        key = self._zone_per_minute_tariff_key(tariff.group_id)
+        return any(
+            item.id != tariff.id
+            and item.tariff_key == key
+            and item.billing_mode is BillingMode.PER_MINUTE
+            and item.price_per_minute_cents == zone_rate
+            for item in await self._repository.find_tariffs(tariff.group_id, moment)
+        )
+
+    async def is_tariff_current_for_group(
+        self,
+        tariff: Tariff,
+        group_id: str | None,
+        moment: datetime.datetime | None = None,
+    ) -> bool:
+        if moment is None:
+            zone_rate = await self._current_zone_rate(group_id)
+            return not self._is_stale_zone_tariff(tariff, group_id, zone_rate)
+        return not await self._is_stale_zone_tariff_at(tariff, group_id, moment)
+
     async def sync_per_minute_tariff(
         self,
         group_id: str,
@@ -354,9 +465,17 @@ class CatalogService:
             None,
         )
         if price_per_minute_cents > 0 and current is not None:
+            for tariff in internal:
+                if tariff.id == current.id or tariff.lifecycle is not TariffLifecycle.PUBLISHED:
+                    continue
+                archived = tariff.archive()
+                if archived != tariff:
+                    await self._repository.save_tariff(archived)
             return
 
         for tariff in internal:
+            if tariff.lifecycle is not TariffLifecycle.PUBLISHED:
+                continue
             archived = tariff.archive()
             if archived != tariff:
                 await self._repository.save_tariff(archived)
@@ -425,10 +544,15 @@ class CatalogService:
         """Return the applicable per-minute tariff for a workstation zone."""
         if moment.tzinfo is None:
             raise ApplicationError(ErrorCode.INVALID_ARGUMENT, "Invalid tariff lookup input")
-        if self._zones is not None and group_id is not None:
-            zone = await self._zones.get(group_id)
-            if zone is not None and zone.per_minute_price_cents <= 0:
-                return None
+        state = await self._zone_rate_state(group_id)
+        zone_rate = state[0] if state is not None else None
+        zone_updated_at = state[1] if state is not None else None
+        if (
+            zone_rate is not None
+            and zone_rate <= 0
+            and self._zone_rate_disabled_at(zone_rate, zone_updated_at, moment)
+        ):
+            return None
         matching = [
             tariff
             for tariff in await self._repository.find_tariffs(group_id, moment)
@@ -441,6 +565,14 @@ class CatalogService:
                 if tariff.tariff_key == self._zone_per_minute_tariff_key(group_id)
             ]
             if internal:
+                # A restored old internal snapshot can be published again; the
+                # current zone rate stays authoritative over stale snapshots.
+                if zone_rate is not None:
+                    current_internal = [
+                        tariff for tariff in internal if tariff.price_per_minute_cents == zone_rate
+                    ]
+                    if current_internal:
+                        internal = current_internal
                 matching = internal
         return min(
             matching,
@@ -463,10 +595,23 @@ class CatalogService:
         except ValueError as error:
             raise ApplicationError(ErrorCode.INVALID_ARGUMENT, "Invalid tariff audience") from error
         tariffs = await self._repository.find_tariffs(group_id, moment, buyer_audience)
+        state = await self._zone_rate_state(group_id)
+        zone_rate = state[0] if state is not None else None
+        zone_updated_at = state[1] if state is not None else None
+        current_zone_available = any(
+            self._is_current_zone_snapshot(tariff, group_id, zone_rate) for tariff in tariffs
+        )
+        zone_rate_disabled = zone_rate is not None and self._zone_rate_disabled_at(
+            zone_rate, zone_updated_at, moment
+        )
         matching = [
             tariff
             for tariff in tariffs
             if tariff.is_visible_to(moment, buyer_audience)
+            and not (
+                (current_zone_available or zone_rate_disabled)
+                and self._is_stale_zone_tariff(tariff, group_id, zone_rate)
+            )
             if tariff.billing_mode is BillingMode.PER_MINUTE
             or tariff.duration_minutes >= duration_minutes
         ]
@@ -518,6 +663,8 @@ class CatalogService:
         except ValueError as error:
             raise ApplicationError(ErrorCode.INVALID_ARGUMENT, "Invalid tariff audience") from error
         if tariff is None or not tariff.applies_at(moment, group_id, buyer_audience):
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Selected tariff is not applicable")
+        if await self._is_stale_zone_tariff_at(tariff, group_id, moment):
             raise ApplicationError(ErrorCode.NOT_FOUND, "Selected tariff is not applicable")
         if quantity <= 0 or duration_minutes is not None and duration_minutes <= 0:
             raise ApplicationError(ErrorCode.INVALID_ARGUMENT, "Invalid tariff quote quantity")

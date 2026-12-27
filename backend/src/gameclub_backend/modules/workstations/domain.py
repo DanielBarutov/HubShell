@@ -101,6 +101,7 @@ class WorkstationGroup:
     theme: str = "standard"
     per_minute_price_cents: int = 0
     updated_at: datetime.datetime | None = None
+    per_minute_rate_updated_at: datetime.datetime | None = None
     manager_password_verifier: str | None = None
     lockdown_policy: LockdownPolicy = dataclasses.field(default_factory=LockdownPolicy)
     wallpaper: Wallpaper | None = None

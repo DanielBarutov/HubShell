@@ -9,6 +9,7 @@ from gameclub_backend.modules.catalog.domain import (
     ProductCategory,
     Tariff,
     TariffAudience,
+    TariffLifecycle,
 )
 
 
@@ -82,6 +83,17 @@ class InMemoryCatalogRepository:
         self._categories.pop(category_id, None)
 
     async def save_tariff(self, tariff: Tariff) -> Tariff:
+        self._tariffs[tariff.id] = tariff
+        return tariff
+
+    async def save_tariff_if_lifecycle(
+        self,
+        tariff: Tariff,
+        expected_lifecycle: TariffLifecycle,
+    ) -> Tariff | None:
+        current = self._tariffs.get(tariff.id)
+        if current is None or current.lifecycle is not expected_lifecycle:
+            return None
         self._tariffs[tariff.id] = tariff
         return tariff
 

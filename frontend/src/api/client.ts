@@ -1106,6 +1106,10 @@ export class GameClubApi {
     return this.request<BackendTariff>(`/catalog/tariffs/${tariffId}/archive`, { method: "POST" });
   }
 
+  async restoreTariff(tariffId: string): Promise<BackendTariff> {
+    return this.request<BackendTariff>(`/catalog/tariffs/${tariffId}/restore`, { method: "POST" });
+  }
+
   async listDiscountRules(): Promise<BackendDiscountRule[]> {
     return this.request<BackendDiscountRule[]>("/catalog/discount-rules");
   }

@@ -114,6 +114,9 @@ class WorkstationGroupModel(WorkstationGroupBase):
     accent_color: Mapped[str | None] = mapped_column(String(7))
     per_minute_price_cents: Mapped[int] = mapped_column(BigInteger, default=0)
     updated_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True))
+    per_minute_rate_updated_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     manager_password_verifier: Mapped[str | None] = mapped_column(String(4096), nullable=True)
     lockdown_policy_json: Mapped[str] = mapped_column(Text, default="{}")
     wallpaper_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
@@ -131,6 +134,7 @@ class WorkstationGroupModel(WorkstationGroupBase):
             accent_color=self.accent_color,
             per_minute_price_cents=self.per_minute_price_cents,
             updated_at=self.updated_at,
+            per_minute_rate_updated_at=self.per_minute_rate_updated_at,
             manager_password_verifier=self.manager_password_verifier,
             lockdown_policy=policy_from_json(self.lockdown_policy_json),
             windows_restrictions=WindowsRestrictions(**(self.windows_restrictions or {})),
@@ -151,6 +155,7 @@ class WorkstationGroupModel(WorkstationGroupBase):
             accent_color=group.accent_color,
             per_minute_price_cents=group.per_minute_price_cents,
             updated_at=group.updated_at or datetime.datetime.now(datetime.UTC),
+            per_minute_rate_updated_at=group.per_minute_rate_updated_at,
             manager_password_verifier=group.manager_password_verifier,
             lockdown_policy_json=policy_to_json(group.lockdown_policy),
             maintenance_lift_enabled=group.maintenance_lift_enabled,
@@ -188,6 +193,7 @@ class PostgresWorkstationGroupRepository:
                     model.accent_color = group.accent_color
                 model.per_minute_price_cents = group.per_minute_price_cents
                 model.updated_at = group.updated_at or datetime.datetime.now(datetime.UTC)
+                model.per_minute_rate_updated_at = group.per_minute_rate_updated_at
                 model.manager_password_verifier = group.manager_password_verifier
                 model.lockdown_policy_json = policy_to_json(group.lockdown_policy)
             await session.commit()
@@ -214,9 +220,7 @@ class PostgresWorkstationGroupRepository:
             await session.commit()
             return result
 
-    async def set_maintenance_lift(
-        self, group_id: str, enabled: bool
-    ) -> WorkstationGroup | None:
+    async def set_maintenance_lift(self, group_id: str, enabled: bool) -> WorkstationGroup | None:
         async with open_session(self._engine_provider) as session:
             model = await session.scalar(
                 update(WorkstationGroupModel)

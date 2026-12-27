@@ -25,7 +25,7 @@ from gameclub_backend.modules.billing.domain import (
     SessionCharge,
     SessionMeter,
 )
-from gameclub_backend.modules.catalog.domain import BillingMode, TariffAudience
+from gameclub_backend.modules.catalog.domain import BillingMode, Quote, TariffAudience
 from gameclub_backend.modules.clients.domain import Client
 from gameclub_backend.modules.sessions.domain import SessionStatus
 from gameclub_backend.modules.workstations.domain import effective_workstation_group_id
@@ -142,14 +142,21 @@ class BillingService:
         if (
             selected_tariff is not None
             and selected_tariff.billing_mode is BillingMode.PER_MINUTE
-            and not selected_tariff.applies_at(
-                session.started_at,
-                effective_workstation_group_id(workstation.group_id),
+            and (
+                not selected_tariff.applies_at(
+                    session.started_at,
+                    effective_workstation_group_id(workstation.group_id),
+                )
+                or not await self._catalog.is_tariff_current_for_group(
+                    selected_tariff,
+                    effective_workstation_group_id(workstation.group_id),
+                    session.ended_at or moment,
+                )
             )
         ):
             # Сессия может продолжиться после замены snapshot зоны. Для старой
             # сессии используем текущий snapshot, а не пытаемся бесконечно
-            # рассчитать цену по архивному тарифу.
+            # рассчитать цену по архивному или устаревшему тарифу.
             tariff_id = None
 
         if tariff_id is None:
@@ -162,6 +169,26 @@ class BillingService:
                 quote_moment = moment
         if tariff_id is None:
             elapsed_minutes = self._elapsed_minutes(session.started_at, moment)
+            if session.status is SessionStatus.COMPLETED and self._meter_repository is not None:
+                current_meter = await self._meter_repository.get(session.id)
+                if current_meter is not None and (
+                    current_meter.billed_cents > 0
+                    or current_meter.billed_minutes > 0
+                    or current_meter.billed_before_discount_cents > 0
+                    or current_meter.billed_discount_cents > 0
+                ):
+                    client = await self._clients.get(session.client_id)
+                    return await self._settle_meter_without_tariff(
+                        current_meter,
+                        now=moment,
+                        tariff_id=selected_tariff.id if selected_tariff is not None else None,
+                        group_id=effective_workstation_group_id(workstation.group_id),
+                        started_at=session.started_at,
+                        discount_category=client.discount_category,
+                        free_minutes=(
+                            selected_tariff.free_minutes if selected_tariff is not None else 0
+                        ),
+                    )
             if elapsed_minutes >= session.login_grant_minutes:
                 raise ApplicationError(ErrorCode.CONFLICT, "Session time exhausted")
             return None
@@ -347,18 +374,74 @@ class BillingService:
                 - session.login_grant_minutes
                 - package_minutes,
             )
-        quote = await self._catalog.quote_for_tariff(
+        group_id = effective_workstation_group_id(workstation.group_id)
+        next_billed_minutes = max(billable_minutes, current.billed_minutes)
+        (
+            total_quote_cents,
+            total_before_cents,
+            total_discount_cents,
+            total_discount_bps,
+            total_discount_category,
+        ) = await self._paid_minutes_quote(
             tariff_id=tariff.id,
-            group_id=effective_workstation_group_id(workstation.group_id),
+            group_id=group_id,
             moment=quote_moment,
             discount_category=client.discount_category,
-            audience=TariffAudience.REGISTERED,
-            duration_minutes=max(
-                1,
-                elapsed_minutes - session.login_grant_minutes - package_minutes,
-            ),
+            paid_minutes=next_billed_minutes,
+            free_minutes=tariff.free_minutes,
         )
-        target_cents = quote.price_cents if billable_minutes > 0 else 0
+        (
+            previous_quote_cents,
+            previous_before_cents,
+            previous_discount_cents,
+            previous_discount_bps,
+            previous_discount_category,
+        ) = await self._paid_minutes_quote(
+            tariff_id=tariff.id,
+            group_id=group_id,
+            moment=quote_moment,
+            discount_category=client.discount_category,
+            paid_minutes=current.billed_minutes,
+            free_minutes=tariff.free_minutes,
+        )
+        incremental_cents = max(0, total_quote_cents - previous_quote_cents)
+        incremental_before_cents = max(0, total_before_cents - previous_before_cents)
+        incremental_discount_cents = max(0, total_discount_cents - previous_discount_cents)
+        meter_before_cents = current.billed_before_discount_cents
+        meter_discount_cents = current.billed_discount_cents
+        legacy_amounts_restored = False
+        if (
+            meter_before_cents == 0
+            and meter_discount_cents == 0
+            and (current.billed_cents > 0 or current.billed_minutes > 0)
+        ):
+            if previous_quote_cents == current.billed_cents:
+                meter_before_cents = previous_before_cents
+                meter_discount_cents = previous_discount_cents
+                legacy_amounts_restored = True
+            elif current.billed_cents > 0:
+                meter_before_cents = current.billed_cents
+                meter_discount_cents = 0
+        target_cents = current.billed_cents + incremental_cents
+        target_before_cents = meter_before_cents + incremental_before_cents
+        target_discount_cents = meter_discount_cents + incremental_discount_cents
+        has_billing_progress = (
+            next_billed_minutes > current.billed_minutes
+            or incremental_cents > 0
+            or incremental_before_cents > 0
+            or incremental_discount_cents > 0
+        )
+        if has_billing_progress:
+            applied_discount_bps = total_discount_bps
+            applied_discount_category = total_discount_category
+        else:
+            applied_discount_bps = current.discount_percent_bps
+            applied_discount_category = current.discount_category
+            if legacy_amounts_restored:
+                if applied_discount_bps == 0:
+                    applied_discount_bps = previous_discount_bps
+                if applied_discount_category is None:
+                    applied_discount_category = previous_discount_category
         login_grant_finished_without_package = (
             session.login_grant_minutes > 0
             and elapsed_minutes >= session.login_grant_minutes
@@ -381,7 +464,15 @@ class BillingService:
             # На точной границе нового списания ещё нет, но сервер должен
             # проверить доступность следующей минуты. Нельзя брать для этого
             # всю накопленную стоимость сессии.
-            required_cents = quote.price_cents
+            next_quote_cents, _, _, _, _ = await self._paid_minutes_quote(
+                tariff_id=tariff.id,
+                group_id=group_id,
+                moment=quote_moment,
+                discount_category=client.discount_category,
+                paid_minutes=next_billed_minutes + 1,
+                free_minutes=tariff.free_minutes,
+            )
+            required_cents = max(0, next_quote_cents - total_quote_cents)
         if (
             required_cents > 0
             and (package_finished or login_grant_finished_without_package)
@@ -419,7 +510,7 @@ class BillingService:
                 client_id=client_id,
                 amount_cents=debit_delta_cents,
                 session_id=session.id,
-                billed_minutes=billable_minutes,
+                billed_minutes=next_billed_minutes,
                 charged_by=charged_by,
             )
             del client
@@ -431,7 +522,7 @@ class BillingService:
         )
         return await self._meter_repository.save(
             current.advance(
-                billed_minutes=billable_minutes,
+                billed_minutes=next_billed_minutes,
                 billed_cents=target_cents,
                 operation_id=operation_id,
                 now=moment,
@@ -439,7 +530,99 @@ class BillingService:
                 package_minutes=package_minutes,
                 active_entitlement_id=active_entitlement_id,
                 tariff_id=tariff.id,
+                billed_before_discount_cents=target_before_cents,
+                billed_discount_cents=target_discount_cents,
+                discount_percent_bps=applied_discount_bps,
+                discount_category=applied_discount_category,
             )
+        )
+
+    async def _settle_meter_without_tariff(
+        self,
+        meter: SessionMeter,
+        *,
+        now: datetime.datetime,
+        tariff_id: uuid.UUID | None,
+        group_id: str | None,
+        started_at: datetime.datetime,
+        discount_category: str | None,
+        free_minutes: int,
+    ) -> SessionMeter:
+        if self._meter_repository is None:
+            raise ApplicationError(
+                ErrorCode.DEPENDENCY_UNAVAILABLE,
+                "Meter repository is not configured",
+            )
+        before_cents = meter.billed_before_discount_cents
+        discount_cents = meter.billed_discount_cents
+        discount_bps = meter.discount_percent_bps
+        discount_cat = meter.discount_category
+        if (
+            before_cents == 0
+            and discount_cents == 0
+            and (meter.billed_cents > 0 or meter.billed_minutes > 0)
+        ):
+            before_cents = meter.billed_cents
+            if tariff_id is not None and meter.billed_minutes > 0:
+                try:
+                    quote = await self._catalog.quote_for_tariff(
+                        tariff_id=tariff_id,
+                        group_id=group_id,
+                        moment=started_at,
+                        discount_category=discount_category,
+                        audience=TariffAudience.REGISTERED,
+                        duration_minutes=meter.billed_minutes + max(0, free_minutes),
+                    )
+                except ApplicationError:
+                    pass
+                else:
+                    if quote.price_cents == meter.billed_cents:
+                        before_cents = quote.price_before_discount_cents
+                        discount_cents = quote.discount_amount_cents
+                        discount_bps = quote.discount_percent_bps
+                        discount_cat = quote.discount_category
+        return await self._meter_repository.save(
+            meter.advance(
+                billed_minutes=meter.billed_minutes,
+                billed_cents=meter.billed_cents,
+                operation_id=meter.last_operation_id,
+                now=now,
+                status=MeterStatus.SETTLED,
+                package_minutes=meter.package_minutes,
+                active_entitlement_id=meter.active_entitlement_id,
+                billed_before_discount_cents=before_cents,
+                billed_discount_cents=discount_cents,
+                discount_percent_bps=discount_bps,
+                discount_category=discount_cat,
+            )
+        )
+
+    async def _paid_minutes_quote(
+        self,
+        *,
+        tariff_id: uuid.UUID,
+        group_id: str | None,
+        moment: datetime.datetime,
+        discount_category: str | None,
+        paid_minutes: int,
+        free_minutes: int,
+    ) -> tuple[int, int, int, int, str | None]:
+        if paid_minutes <= 0:
+            return 0, 0, 0, 0, None
+        quote = await self._catalog.quote_for_tariff(
+            tariff_id=tariff_id,
+            group_id=group_id,
+            moment=moment,
+            discount_category=discount_category,
+            audience=TariffAudience.REGISTERED,
+            duration_minutes=paid_minutes + max(0, free_minutes),
+        )
+        return (
+            quote.price_cents,
+            quote.price_before_discount_cents,
+            quote.discount_amount_cents,
+            quote.discount_percent_bps,
+            quote.discount_category,
         )
 
     async def _exhaust_meter(
@@ -702,7 +885,10 @@ class BillingService:
             if self._meter_repository is not None
             else None
         )
+        group_id = effective_workstation_group_id(workstation.group_id)
         if session.tariff_id is not None:
+            quote_tariff_id = session.tariff_id
+            quote_moment = session.started_at
             tariff = await self._catalog.get_tariff(session.tariff_id)
             if tariff is not None and (
                 tariff.billing_mode is BillingMode.PER_MINUTE
@@ -714,19 +900,56 @@ class BillingService:
                     charged_by=charged_by,
                     allow_completed=True,
                 )
-            quote = await self._catalog.quote_for_tariff(
-                tariff_id=session.tariff_id,
-                group_id=effective_workstation_group_id(workstation.group_id),
-                moment=session.started_at,
-                discount_category=client.discount_category,
-                duration_minutes=duration_minutes,
-                quantity=session.tariff_quantity,
-                audience=TariffAudience.REGISTERED,
-            )
+            if (
+                tariff is not None
+                and tariff.billing_mode is BillingMode.PER_MINUTE
+                and not await self._catalog.is_tariff_current_for_group(
+                    tariff,
+                    group_id,
+                    session.ended_at,
+                )
+            ):
+                fallback_tariff = await self._catalog.find_per_minute_tariff(
+                    group_id,
+                    session.ended_at,
+                )
+                if fallback_tariff is not None:
+                    quote_tariff_id = fallback_tariff.id
+                    quote_moment = session.ended_at
+            try:
+                quote = await self._catalog.quote_for_tariff(
+                    tariff_id=quote_tariff_id,
+                    group_id=group_id,
+                    moment=quote_moment,
+                    discount_category=client.discount_category,
+                    duration_minutes=duration_minutes,
+                    quantity=session.tariff_quantity,
+                    audience=TariffAudience.REGISTERED,
+                )
+            except ApplicationError as error:
+                if error.code is not ErrorCode.NOT_FOUND or meter is None:
+                    raise
+                meter_before_cents = meter.billed_before_discount_cents
+                meter_discount_cents = meter.billed_discount_cents
+                if meter_before_cents == 0 and meter_discount_cents == 0 and meter.billed_cents > 0:
+                    meter_before_cents = meter.billed_cents
+                quote = Quote(
+                    tariff_id=quote_tariff_id,
+                    duration_minutes=duration_minutes,
+                    price_cents=meter.billed_cents,
+                    price_before_discount_cents=meter_before_cents,
+                    discount_amount_cents=meter_discount_cents,
+                    discount_percent_bps=meter.discount_percent_bps,
+                    discount_category=(
+                        meter.discount_category
+                        if meter.discount_category is not None
+                        else client.discount_category
+                    ),
+                )
         else:
             quote = await self._catalog.quote(
                 duration_minutes=duration_minutes,
-                group_id=effective_workstation_group_id(workstation.group_id),
+                group_id=group_id,
                 moment=session.started_at,
                 discount_category=client.discount_category,
             )
@@ -753,7 +976,11 @@ class BillingService:
         ledger_key = f"session-charge:{session.id}"
         try:
             package_only = (
-                meter is not None and meter.package_minutes > 0 and meter.billed_cents == 0
+                meter is not None
+                and meter.package_minutes > 0
+                and meter.billed_cents == 0
+                and meter.billed_before_discount_cents == 0
+                and meter.billed_discount_cents == 0
             )
             if meter is None:
                 charged_client, operation = await self._clients.debit(
@@ -781,6 +1008,52 @@ class BillingService:
                         price_before_discount_cents=0,
                         discount_amount_cents=0,
                         discount_percent_bps=0,
+                    )
+                else:
+                    meter_before_cents = meter.billed_before_discount_cents
+                    meter_discount_cents = meter.billed_discount_cents
+                    meter_has_amounts = meter_before_cents != 0 or meter_discount_cents != 0
+                    if (
+                        meter_before_cents == 0
+                        and meter_discount_cents == 0
+                        and (amount_cents > 0 or meter.billed_minutes > 0)
+                    ):
+                        if quote.price_cents == amount_cents:
+                            gross_cents = quote.price_before_discount_cents
+                            discount_cents = quote.discount_amount_cents
+                        else:
+                            gross_cents, discount_cents = self._consistent_charge_amounts(
+                                amount_cents,
+                                quote.discount_percent_bps,
+                            )
+                    else:
+                        gross_cents = meter_before_cents
+                        discount_cents = meter_discount_cents
+                    if (
+                        gross_cents < 0
+                        or discount_cents < 0
+                        or gross_cents - discount_cents != amount_cents
+                    ):
+                        gross_cents, discount_cents = self._consistent_charge_amounts(
+                            amount_cents,
+                            quote.discount_percent_bps,
+                        )
+                        meter_has_amounts = False
+                    discount_bps = (
+                        meter.discount_percent_bps
+                        if meter_has_amounts
+                        else quote.discount_percent_bps
+                    )
+                    discount_category = (
+                        meter.discount_category if meter_has_amounts else quote.discount_category
+                    )
+                    quote = dataclasses.replace(
+                        quote,
+                        price_cents=amount_cents,
+                        price_before_discount_cents=gross_cents,
+                        discount_amount_cents=discount_cents,
+                        discount_percent_bps=discount_bps,
+                        discount_category=discount_category,
                     )
             charge = SessionCharge(
                 id=uuid.uuid4(),
@@ -887,6 +1160,25 @@ class BillingService:
             # Сохраняем исходную ошибку списания. Следующая попытка API или worker
             # восстановит постоянное состояние, если репозиторий снова доступен.
             return
+
+    @staticmethod
+    def _consistent_charge_amounts(
+        net_cents: int,
+        discount_percent_bps: int,
+    ) -> tuple[int, int]:
+        """Rebuild gross and discount amounts that match the already debited net."""
+        if net_cents <= 0 or discount_percent_bps <= 0 or discount_percent_bps >= 10_000:
+            return max(0, net_cents), 0
+        remaining_bps = 10_000 - discount_percent_bps
+        gross_cents = (net_cents * 10_000 + remaining_bps - 1) // remaining_bps
+        while (
+            gross_cents > net_cents
+            and gross_cents - gross_cents * discount_percent_bps // 10_000 > net_cents
+        ):
+            gross_cents -= 1
+        while gross_cents - gross_cents * discount_percent_bps // 10_000 < net_cents:
+            gross_cents += 1
+        return gross_cents, gross_cents - net_cents
 
     @staticmethod
     def _elapsed_minutes(

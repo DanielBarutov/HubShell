@@ -264,6 +264,15 @@ class Tariff:
             lifecycle=TariffLifecycle.ARCHIVED,
         )
 
+    def restore(self) -> "Tariff":
+        if self.lifecycle is not TariffLifecycle.ARCHIVED:
+            raise ValueError("Only archived tariff can be restored")
+        return dataclasses.replace(
+            self,
+            active=False,
+            lifecycle=TariffLifecycle.DRAFT,
+        )
+
 
 @dataclasses.dataclass(frozen=True)
 class DiscountRule:

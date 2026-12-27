@@ -309,6 +309,21 @@ class PostgresCatalogRepository:
             await session.commit()
             return tariff
 
+    async def save_tariff_if_lifecycle(
+        self,
+        tariff: Tariff,
+        expected_lifecycle: TariffLifecycle,
+    ) -> Tariff | None:
+        async with open_session(self._engine_provider) as session:
+            async with begin_session(session):
+                model = await session.scalar(
+                    select(TariffModel).where(TariffModel.id == tariff.id).with_for_update()
+                )
+                if model is None or model.lifecycle != expected_lifecycle.value:
+                    return None
+                self._copy_tariff_values(model, tariff)
+                return tariff
+
     async def create_tariff(self, tariff: Tariff) -> Tariff:
         async with open_session(self._engine_provider) as session:
             async with session.begin():

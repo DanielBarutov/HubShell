@@ -47,6 +47,11 @@ class InMemoryMeterRepository:
                     raise ValueError("Session meter cannot move backwards")
                 if meter.billed_cents < current.billed_cents:
                     raise ValueError("Session meter cannot move backwards")
+                if (
+                    meter.billed_before_discount_cents < current.billed_before_discount_cents
+                    or meter.billed_discount_cents < current.billed_discount_cents
+                ):
+                    raise ValueError("Session meter discount amounts cannot move backwards")
                 if meter.package_minutes < current.package_minutes:
                     raise ValueError("Session package minutes cannot move backwards")
             self._items[meter.session_id] = meter

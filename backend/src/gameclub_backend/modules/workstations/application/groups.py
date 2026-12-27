@@ -78,7 +78,7 @@ class WorkstationGroupService:
                 group.id,
                 group.name,
                 group.per_minute_price_cents,
-                group.updated_at or self._clock.now(),
+                group.per_minute_rate_updated_at or group.updated_at or self._clock.now(),
             )
 
     async def save(
@@ -110,17 +110,26 @@ class WorkstationGroupService:
         existing = await self._repository.get(normalized_id)
         if accent_color is not None:
             accent_color = accent_color.upper()
+        now = self._clock.now()
+        effective_rate = (
+            per_minute_price_cents
+            if per_minute_price_cents is not None
+            else (existing.per_minute_price_cents if existing else 0)
+        )
+        rate_changed = existing is None or effective_rate != existing.per_minute_price_cents
+        per_minute_rate_updated_at = (
+            now
+            if rate_changed
+            else (existing.per_minute_rate_updated_at or existing.updated_at or now)
+        )
         group = WorkstationGroup(
             id=normalized_id,
             name=normalized_name,
             theme=normalized_theme,
             accent_color=accent_color,
-            per_minute_price_cents=(
-                per_minute_price_cents
-                if per_minute_price_cents is not None
-                else (existing.per_minute_price_cents if existing else 0)
-            ),
-            updated_at=self._clock.now(),
+            per_minute_price_cents=effective_rate,
+            updated_at=now,
+            per_minute_rate_updated_at=per_minute_rate_updated_at,
             manager_password_verifier=(existing.manager_password_verifier if existing else None),
             wallpaper=existing.wallpaper if existing else None,
             lockdown_policy=(
@@ -137,7 +146,7 @@ class WorkstationGroupService:
                 saved.id,
                 saved.name,
                 saved.per_minute_price_cents,
-                saved.updated_at or self._clock.now(),
+                saved.per_minute_rate_updated_at or saved.updated_at or self._clock.now(),
             )
         return saved
 

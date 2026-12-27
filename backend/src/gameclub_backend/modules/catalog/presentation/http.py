@@ -302,6 +302,14 @@ def create_router(service: CatalogService) -> APIRouter:
         del principal
         return TariffResponse.from_domain(await service.archive_tariff(tariff_id))
 
+    @router.post("/tariffs/{tariff_id}/restore", response_model=TariffResponse)
+    async def restore_tariff(
+        tariff_id: uuid.UUID,
+        principal: Operator,
+    ) -> TariffResponse:
+        del principal
+        return TariffResponse.from_domain(await service.restore_tariff(tariff_id))
+
     @router.post(
         "/discount-rules",
         response_model=DiscountRuleResponse,

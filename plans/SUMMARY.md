@@ -1,5 +1,30 @@
 # GameClub / HubShell — сводка проекта
 
+### 2026-12-27 — детали тарифа и восстановление архивного тарифа (TASK-77)
+
+В `CatalogScreen` у каждой карточки тарифа добавлено «Подробнее» (зона/группа,
+тип оборудования, длительность, цена, режим оплаты, окна продажи/использования,
+аудитория, период действия, версия, статус) и «Восстановить» у архивного
+тарифа. Восстановление переводит `archived → draft` (`active=false`), затем
+обычный `publish` работает; для не-архивного/отсутствующего — `409`/`404`.
+Backend получил `POST /api/v1/catalog/tariffs/{id}/restore` с правом
+`catalog.manage` и атомарную проверку lifecycle при записи (`save_tariff_if_lifecycle`
+в memory/PostgreSQL). Поминутные внутренние тарифы зоны сверяются с текущей
+ставкой и отдельным временем её изменения (`per_minute_rate_updated_at`), не
+пересчитывают исторические сессии и не начисляют после отключения ставки.
+Meter начисляет инкрементально при смене ставки, хранит точные
+gross/discount/bps/category и создаёт согласованную `SessionCharge` без
+повторного дебета. Миграция `20261227_0102` (одна голова). Обновлены
+`backend/PRODUCT-CONTRACT.md`, `frontend/PRODUCT-CONTRACT.md` и план 03.
+
+Проверено на Linux: `test_catalog_tariff_restore_tester.py` — 29 passed,
+1 skipped (PostgreSQL без `GAMECLUB_TEST_POSTGRES_DSN`), смежные backend-наборы
+— 71 passed (независимый прогон Bughunter — 100 passed, 1 skipped), Ruff
+check/format изменённых файлов и `git diff --check` чистые; Bughunter — 9
+раундов замечаний → `APPROVED`. Не проверены запуском: frontend
+vitest/typecheck/build и production build (в окружении нет Node), применение
+миграции на PostgreSQL, живой браузер.
+
 ### 2026-12-26/27 — Bot API через edge-nginx и webhook MAX (TASK-93/BUN-8)
 
 `backend-http` теперь доверяет `X-Forwarded-Proto` от встроенного frontend-nginx

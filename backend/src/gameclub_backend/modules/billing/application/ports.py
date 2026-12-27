@@ -9,7 +9,7 @@ from gameclub_backend.modules.billing.domain import (
     SessionCharge,
     SessionMeter,
 )
-from gameclub_backend.modules.catalog.domain import Quote, TariffAudience
+from gameclub_backend.modules.catalog.domain import Quote, Tariff, TariffAudience
 from gameclub_backend.modules.clients.domain import BalanceOperation, Client
 from gameclub_backend.modules.entitlements.application.service import EntitlementConsumption
 from gameclub_backend.modules.sessions.domain import Session
@@ -150,6 +150,14 @@ class CatalogQuoter(typing.Protocol):
         moment: datetime.datetime,
     ):
         """Return the applicable zone fallback tariff for legacy sessions."""
+
+    async def is_tariff_current_for_group(
+        self,
+        tariff: Tariff,
+        group_id: str | None,
+        moment: datetime.datetime | None = None,
+    ) -> bool:
+        """Return whether a per-minute tariff matches the current zone rate."""
 
     async def quote(
         self,

@@ -8,6 +8,7 @@ from gameclub_backend.modules.catalog.domain import (
     ProductCategory,
     Tariff,
     TariffAudience,
+    TariffLifecycle,
 )
 
 
@@ -38,6 +39,13 @@ class CatalogRepository(typing.Protocol):
 
     async def save_tariff(self, tariff: Tariff) -> Tariff:
         """Persist a tariff."""
+
+    async def save_tariff_if_lifecycle(
+        self,
+        tariff: Tariff,
+        expected_lifecycle: TariffLifecycle,
+    ) -> Tariff | None:
+        """Persist a tariff only when its stored lifecycle matches the expected one."""
 
     async def create_tariff(self, tariff: Tariff) -> Tariff:
         """Create an immutable tariff version and assign its next version number."""
@@ -74,6 +82,14 @@ class ZoneRate(typing.Protocol):
     @property
     def per_minute_price_cents(self) -> int:
         """Return the configured metered price for a zone."""
+
+    @property
+    def updated_at(self) -> datetime.datetime | None:
+        """Return when the zone configuration was last changed."""
+
+    @property
+    def per_minute_rate_updated_at(self) -> datetime.datetime | None:
+        """Return when the zone metered rate was last changed."""
 
 
 class ZoneRateLookup(typing.Protocol):
