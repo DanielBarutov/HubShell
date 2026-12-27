@@ -387,6 +387,28 @@ class ComposeServer:
         except (ValueError, IndexError):
             raise MaintenanceBlocked(message) from None
 
+    def _proxy_require_ready(self, slot: str) -> None:
+        message = "Маршруты live-прокси не подтверждены."
+        try:
+            header, rows = self._proxy_stat_rows(self.proxy_control("show stat"), message)
+            pxname, svname, status_column = (
+                header.index("pxname"), header.index("svname"), header.index("status")
+            )
+            found = {}
+            for fields in rows:
+                name, server = fields[pxname], fields[svname]
+                if name in PROXY_BACKENDS and server == f"slot-{slot}":
+                    if (name, server) in found:
+                        raise ValueError("duplicate row")
+                    found[(name, server)] = fields[status_column]
+            expected = {(backend, f"slot-{slot}") for backend in PROXY_BACKENDS}
+            if set(found) != expected or any(
+                not status.startswith("UP") for status in found.values()
+            ):
+                raise ValueError("target servers not up")
+        except (ValueError, IndexError):
+            raise MaintenanceBlocked(message) from None
+
     def proxy_switch(self, slot: str) -> None:
         self._require_live_enabled()
         other = "b" if slot == "a" else "a"
@@ -480,10 +502,23 @@ class ComposeServer:
                     if isinstance(result.stderr, bytes) else (result.stderr or "")
                 )
             except Exception:
-                raise MaintenanceBlocked(message) from None
-            output = stdout + stderr
-            if not output.strip() or "has no active members" in output or group not in stdout:
+                return False
+            if (
+                group not in stdout
+                or "has no active members" in stdout
+                or "has no active members" in stderr
+            ):
+                return False
+        return True
+
+    def _background_ready(self) -> None:
+        message = "Фоновые обработчики нового слота не готовы."
+        deadline = time.monotonic() + BACKGROUND_READY_TIMEOUT_SECONDS
+        while not self._background_ready_once():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
                 raise MaintenanceBlocked(message)
+            time.sleep(min(1.0, remaining))
 
     def _slot_ready(self, slot: str, release_id: str) -> None:
         try:
@@ -818,28 +853,21 @@ class ComposeServer:
                 operation["phase"] = "failed_ready"
                 write_json(self._operation_path, operation)
                 raise
-            operation["sessions"] = sorted(self._active_session_ids())
-            write_json(self._operation_path, operation)
             try:
-                self.proxy_switch(other)
-            except Exception:
-                restored = True
-                try:
-                    self.proxy_switch(operation["from_slot"])
-                except Exception:
-                    restored = False
+                self._proxy_require_ready(other)
+            except MaintenanceBlocked:
                 self.run("stop", "--timeout", "30", *self._slot_services(other, SLOT_WEB))
                 operation["phase"] = "failed_ready"
                 write_json(self._operation_path, operation)
-                if not restored:
-                    raise MaintenanceBlocked(
-                        "Переключение прокси не удалось; требуется ручная проверка."
-                    ) from None
-                raise MaintenanceBlocked("Прокси отклонил переключение.") from None
-            operation["phase"] = "switched"
+                raise
+            operation["sessions"] = sorted(self._active_session_ids())
             write_json(self._operation_path, operation)
 
         try:
+            if operation["phase"] in {"prepare", "web_started"}:
+                self.proxy_switch(other)
+                operation["phase"] = "switched"
+                write_json(self._operation_path, operation)
             if operation["phase"] in {"switched", "old_background_stopped"}:
                 if operation["phase"] == "switched":
                     self.run(
