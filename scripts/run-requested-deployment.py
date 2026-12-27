@@ -64,7 +64,12 @@ def main() -> int:
     parser.add_argument("--config-dir", type=Path, required=True)
     parser.add_argument("--backend", required=True)
     parser.add_argument("--dockhand", required=True)
+    parser.add_argument("--live", action="store_true")
+    parser.add_argument("--prepare-live", action="store_true")
     args = parser.parse_args()
+    if args.live and args.prepare_live:
+        parser.error("--live and --prepare-live are mutually exclusive")
+    mode = "--prepare-live" if args.prepare_live else "--live" if args.live else "--independent"
     config = args.config_dir.resolve()
     token = private_json(config / "github-token.json")["access_token"]
     os.umask(0o077)
@@ -80,7 +85,7 @@ def main() -> int:
                 [
                     sys.executable,
                     str(Path(__file__).with_name("deploy-release.py")),
-                    "--independent",
+                    mode,
                     "--release-id",
                     version,
                     "--public-key",
