@@ -251,6 +251,10 @@ class ComposeServer:
     def _live_state_path(self) -> Path:
         return self.state_root / "live-state.json"
 
+    @property
+    def _operation_path(self) -> Path:
+        return self.state_root / "live-operation.json"
+
     def _env_sha256(self) -> str:
         return hashlib.sha256(self.env_file.read_bytes()).hexdigest()
 
@@ -472,3 +476,246 @@ class ComposeServer:
             },
         )
         return state
+
+    def _active_session_ids(self) -> set[str]:
+        try:
+            result = self.run(
+                "exec", "-T", "postgres", "psql", "-X", "-v", "ON_ERROR_STOP=1",
+                "-U", "gameclub", "-d", "gameclub", "-Atc",
+                "SELECT id FROM gaming_sessions WHERE status = 'active'",
+            )
+            ids = {line for line in result.stdout.decode().split() if line}
+        except Exception:
+            raise MaintenanceBlocked("Не удалось получить список активных сессий.") from None
+        if any(not re.fullmatch(r"[0-9a-fA-F-]{36}", item) for item in ids):
+            raise MaintenanceBlocked("Не удалось получить список активных сессий.")
+        return ids
+
+    def _session_statuses(self, ids: set[str]) -> dict[str, str]:
+        query = (
+            "SELECT id || ':' || status FROM gaming_sessions WHERE id IN ("
+            + ",".join(f"'{item}'" for item in sorted(ids))
+            + ")"
+        )
+        try:
+            result = self.run(
+                "exec", "-T", "postgres", "psql", "-X", "-v", "ON_ERROR_STOP=1",
+                "-U", "gameclub", "-d", "gameclub", "-Atc", query,
+            )
+            statuses = {}
+            for line in result.stdout.decode().splitlines():
+                session_id, sep, status = line.partition(":")
+                if (
+                    not sep or not status or session_id not in ids
+                    or not re.fullmatch(r"[0-9a-fA-F-]{36}", session_id)
+                ):
+                    raise ValueError("bad status line")
+                statuses[session_id] = status
+            return statuses
+        except Exception:
+            raise MaintenanceBlocked("Не удалось проверить сохранность сессий.") from None
+
+    def _verify_sessions(self, before: list[str]) -> None:
+        missing = set(before) - self._active_session_ids()
+        if missing:
+            statuses = self._session_statuses(missing)
+            if any(statuses.get(item) != "completed" for item in missing):
+                raise MaintenanceBlocked("Активная сессия потеряна при переключении.")
+
+    def _release_drained_slot(self, state: dict) -> None:
+        draining = state.get("draining")
+        if not draining:
+            return
+        slot = draining.get("slot") if isinstance(draining, dict) else None
+        if slot not in {"a", "b"} or slot == state["slot"]:
+            raise MaintenanceBlocked("Некорректное состояние освобождающегося слота.")
+        if self.proxy_active_sessions(slot) > 0:
+            raise MaintenanceBlocked(
+                "Старый слот ещё обслуживает открытые соединения; следующий релиз заблокирован."
+            )
+        self.run("stop", "--timeout", "120", *self._slot_services(slot))
+        state["draining"] = None
+        write_json(self._live_state_path, state)
+
+    def _rollback_live(self, state: dict, operation: dict, error: Exception) -> None:
+        # Web slot keeps serving open connections; only routes and background handlers move back.
+        self.proxy_switch(operation["from_slot"])
+        to_slot = operation["to_slot"]
+        self.run("stop", "--timeout", "30", *self._slot_services(to_slot, SLOT_BACKGROUND))
+        self.run(
+            "up", "-d", "--no-deps", "--pull", "never",
+            *self._slot_services(operation["from_slot"], SLOT_BACKGROUND),
+        )
+        state["draining"] = {
+            "slot": to_slot, "release_id": operation["release_id"], "images": self.images,
+        }
+        write_json(self._live_state_path, state)
+        operation["phase"] = "rolled_back"
+        write_json(self._operation_path, operation)
+        raise MaintenanceBlocked(
+            "После переключения произошёл сбой; маршруты и обработчики возвращены на предыдущий слот."
+        ) from None
+
+    def _finish_live_switch(self, state: dict, operation: dict) -> dict:
+        slot = operation["to_slot"]
+        operation["phase"] = "committing"
+        write_json(self._operation_path, operation)
+        state = {
+            **state,
+            "slot": slot,
+            "release_id": operation["release_id"],
+            "images": self.images,
+            "draining": {
+                "slot": operation["from_slot"],
+                "release_id": state["release_id"],
+                "images": state["images"],
+            },
+        }
+        write_json(self._live_state_path, state)
+        write_json(
+            self.job / "server-stage.json",
+            {
+                "release_id": operation["release_id"],
+                "images": self.images,
+                "backup_restore_verified": True,
+                "ready": True,
+                "live": True,
+                "slot": slot,
+            },
+        )
+        operation["phase"] = "completed"
+        write_json(self._operation_path, operation)
+        return state
+
+    def update_live(self, release_id: str, smoke) -> dict:
+        self._require_live_enabled()
+        config = self._load_config()
+        self._validate_live_config(config)
+        self._ensure_no_unfinished_migration()
+        self._require_resources()
+        if not self._live_state_path.exists():
+            raise MaintenanceBlocked("Live-слот не подготовлен.")
+        state = json.loads(self._live_state_path.read_bytes())
+        if (
+            state.get("schemaVersion") != 1
+            or state.get("slot") not in {"a", "b"}
+            or not isinstance(state.get("images"), dict)
+            or set(state["images"]) != set(self.images)
+        ):
+            raise MaintenanceBlocked("Некорректное состояние live-слота.")
+        operation = (
+            json.loads(self._operation_path.read_bytes())
+            if self._operation_path.exists() else None
+        )
+        if state["release_id"] == release_id:
+            if (
+                operation
+                and operation.get("release_id") == release_id
+                and operation.get("phase") == "committing"
+                and state["slot"] == operation.get("to_slot")
+            ):
+                return self._finish_live_switch(state, operation)
+            raise MaintenanceBlocked("Этот выпуск уже активен в live-слоте.")
+
+        other = "b" if state["slot"] == "a" else "a"
+        if operation is None or operation.get("phase") in {"completed", "rolled_back"}:
+            operation = {
+                "release_id": release_id,
+                "from_slot": state["slot"],
+                "from_release_id": state["release_id"],
+                "to_slot": other,
+                "phase": "prepare",
+                "sessions": None,
+            }
+        elif operation.get("release_id") != release_id or operation.get("phase") not in {
+            "prepare", "web_started", "failed_ready", "switched",
+            "old_background_stopped", "background_started", "committing",
+        }:
+            raise MaintenanceBlocked("Незавершённая live-операция другого выпуска.")
+        elif operation.get("from_slot") != state["slot"] or operation.get("to_slot") != other:
+            raise MaintenanceBlocked("Незавершённая live-операция другого выпуска.")
+        elif operation["phase"] == "failed_ready":
+            operation["phase"] = "prepare"
+
+        # Admission checks must not mutate Compose or stop the draining slot.
+        compatibility = compute_compatibility(self.repository)
+        if compatibility["databaseRevision"] != state["db_revision"]:
+            raise MaintenanceBlocked("Требуется миграция БД; live-деплой запрещён.")
+        if compatibility["v2Topics"] != state["topics"]:
+            raise MaintenanceBlocked("V2-топики изменились; требуется окно обслуживания.")
+        if self._env_sha256() != state["env_sha256"]:
+            raise MaintenanceBlocked("Файл секретов изменился; требуется окно обслуживания.")
+        if self._infra_images(config) != state["infra_images"]:
+            raise MaintenanceBlocked("Инфраструктура Compose изменилась; требуется окно обслуживания.")
+        if self._db_revision() != state["db_revision"]:
+            raise MaintenanceBlocked("Ревизия БД изменилась; live-деплой запрещён.")
+        try:
+            actual = self.run(
+                "exec", "-T", f"backend-http-{state['slot']}", "printenv",
+                "GAMECLUB_SERVER_RELEASE_ID",
+            ).stdout.decode().strip()
+        except Exception:
+            raise MaintenanceBlocked(
+                "Фактическая версия работающего слота не совпадает с live-state."
+            ) from None
+        if actual != state["release_id"]:
+            raise MaintenanceBlocked("Фактическая версия работающего слота не совпадает с live-state.")
+        running = set(self.run("ps", "--status", "running", "--services").stdout.decode().split())
+        if running - config["services"].keys():
+            raise MaintenanceBlocked("У рабочего стека есть сервисы вне выбранного Compose.")
+        if not {"edge-proxy", *self._slot_services(state["slot"], SLOT_WEB)}.issubset(running):
+            raise MaintenanceBlocked("Live-прокси или веб-слот активного релиза не работает.")
+        if (
+            set(self._slot_services(other, SLOT_BACKGROUND)) & running
+            and operation["phase"] not in {"background_started", "committing"}
+        ):
+            raise MaintenanceBlocked("Параллельный live-деплой уже запущен.")
+
+        self._release_drained_slot(state)
+        self.state_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        write_json(self._operation_path, operation)
+
+        if operation["phase"] in {"prepare", "web_started"}:
+            if operation["phase"] == "prepare":
+                self.run("pull", *self._slot_services(other))
+                self.backup("postgres", "gameclub", "gameclub")
+                self.backup("steam-guest-postgres", "steam_guest", "steam_guest")
+                self.run(
+                    "up", "-d", "--no-deps", "--pull", "never", "--wait", "--wait-timeout", "180",
+                    *self._slot_services(other, SLOT_WEB),
+                )
+                operation["phase"] = "web_started"
+                write_json(self._operation_path, operation)
+            try:
+                self._slot_ready(other, release_id)
+            except MaintenanceBlocked:
+                self.run("stop", "--timeout", "30", *self._slot_services(other, SLOT_WEB))
+                operation["phase"] = "failed_ready"
+                write_json(self._operation_path, operation)
+                raise
+            operation["sessions"] = sorted(self._active_session_ids())
+            write_json(self._operation_path, operation)
+            self.proxy_switch(other)
+            operation["phase"] = "switched"
+            write_json(self._operation_path, operation)
+
+        try:
+            if operation["phase"] in {"switched", "old_background_stopped"}:
+                if operation["phase"] == "switched":
+                    self.run(
+                        "stop", "--timeout", "120",
+                        *self._slot_services(operation["from_slot"], SLOT_BACKGROUND),
+                    )
+                    operation["phase"] = "old_background_stopped"
+                    write_json(self._operation_path, operation)
+                self.run(
+                    "up", "-d", "--no-deps", "--pull", "never",
+                    *self._slot_services(other, SLOT_BACKGROUND),
+                )
+                operation["phase"] = "background_started"
+                write_json(self._operation_path, operation)
+            self._verify_sessions(operation.get("sessions") or [])
+            smoke()
+        except Exception as error:
+            self._rollback_live(state, operation, error)
+        return self._finish_live_switch(state, operation)
