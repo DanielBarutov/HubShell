@@ -352,7 +352,10 @@ class ComposeServer:
                     continue
                 fields = [item.strip() for item in line.split(",")]
                 if fields[pxname] in PROXY_BACKENDS and fields[svname] == f"slot-{slot}":
-                    total += int(fields[scur] or "0")
+                    active = int(fields[scur] or "0")
+                    if active < 0:
+                        raise ValueError("negative scur")
+                    total += active
             return total
         except (ValueError, IndexError):
             raise MaintenanceBlocked("Не удалось проверить соединения старого слота.") from None

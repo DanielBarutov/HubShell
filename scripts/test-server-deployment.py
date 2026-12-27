@@ -444,6 +444,11 @@ class LiveDeploymentTests(LiveFixture):
             )
             with self.assertRaisesRegex(MaintenanceBlocked, "проверить соединения"):
                 self.server.proxy_active_sessions("a")
+            self.server.proxy_control = lambda command: (
+                "# pxname,svname,scur,status\nhttp_slots,slot-a,-3,UP\n"
+            )
+            with self.assertRaisesRegex(MaintenanceBlocked, "проверить соединения"):
+                self.server.proxy_active_sessions("a")
 
 
 class LiveSwitchTests(LiveFixture):
@@ -639,6 +644,14 @@ class LiveSwitchTests(LiveFixture):
         self.assertLess(names.index("stop"), names.index("pull"))
         self.assertIn("show stat", self.proxy_commands)
         self.assertEqual((state["slot"], state["draining"]["slot"]), ("b", "a"))
+
+    def test_invalid_draining_proxy_stats_blocks_switch(self):
+        self.state["draining"] = {"slot": "b", "release_id": "release-0", "images": self.images}
+        self.write_state(self.state)
+        self.proxy_stats = -3
+        with self.assertRaisesRegex(MaintenanceBlocked, "проверить соединения"):
+            self.switch()
+        self.assertEqual(self.mutations(), [])
 
     def test_readiness_failure_stops_target_web_and_retry_completes(self):
         failure = MaintenanceBlocked("Новый слот не прошёл проверку готовности.")
