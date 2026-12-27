@@ -40,17 +40,20 @@ def main() -> None:
         }
     )
 
-    def config_for(filename: str, extra: dict[str, str] | None = None) -> dict:
-        source = (root / filename).read_text()
-        assert "!reset" not in source and "!override" not in source
+    def config_for(
+        filename: str | list[str], extra: dict[str, str] | None = None
+    ) -> dict:
+        files = [filename] if isinstance(filename, str) else filename
+        for item in files:
+            source = (root / item).read_text()
+            assert "!reset" not in source and "!override" not in source
         result = subprocess.run(
             [
                 "docker",
                 "compose",
                 "--env-file",
                 "/dev/null",
-                "-f",
-                filename,
+                *(arg for item in files for arg in ("-f", item)),
                 "config",
                 "--format",
                 "json",
@@ -197,10 +200,164 @@ def main() -> None:
     assert not config["services"]["postgres"].get("ports")
     assert not config["services"]["redis"].get("ports")
     assert not config["services"]["kafka"].get("ports")
+
+    host = "192.168.0.21"
+    live = config_for(
+        ["compose.deploy.yml", "compose.live.yml"], {"HUBSHELL_BIND_HOST": host}
+    )
+    assert live["name"] == "hubshell"
+    assert all(
+        "build" not in service and "extends" not in service
+        for service in live["services"].values()
+    )
+    slots = [
+        f"{base}-{suffix}"
+        for base in (
+            "backend-http",
+            "backend-grpc",
+            "frontend",
+            "steam-guest-server",
+            "worker",
+            "analytics-worker",
+            "meter-worker",
+            "scheduler",
+            "v2-server-outbox",
+            "v2-client-facts",
+            "v2-confirmed-analytics",
+        )
+        for suffix in ("a", "b")
+    ]
+    assert set(live["services"]) == set(lan["services"]) | set(slots) | {"edge-proxy"}
+    for name, base in lan["services"].items():
+        for key in ("image", "command", "ports", "networks", "volumes"):
+            assert live["services"][name].get(key) == base.get(key), (name, key)
+
+    edge = live["services"]["edge-proxy"]
+    assert edge["image"] == "haproxy:3.0-alpine"
+    assert {
+        (port["host_ip"], port["published"], port["target"])
+        for port in edge["ports"]
+    } == {
+        (host, "8100", 8100),
+        (host, "3100", 3100),
+        (host, "51051", 51051),
+        (host, "8200", 8200),
+        ("127.0.0.1", "8404", 8404),
+    }
+    assert set(edge["networks"]) == {
+        "default",
+        "live-admin",
+        "operator-proxy-a",
+        "operator-proxy-b",
+    }
+    assert edge["networks"]["default"] == {}
+    assert edge["networks"]["live-admin"]["ipv4_address"] == "172.30.254.2"
+    assert edge["networks"]["operator-proxy-a"]["ipv4_address"] == "172.30.252.4"
+    assert edge["networks"]["operator-proxy-b"]["ipv4_address"] == "172.30.253.4"
+    assert {
+        (mount["source"], mount["target"], mount.get("read_only"))
+        for mount in edge["volumes"]
+    } == {
+        ("hubshell-live-proxy", "/etc/haproxy/live", None),
+        (
+            str(root / "deploy/live/haproxy.cfg"),
+            "/usr/local/etc/haproxy/haproxy.cfg.template",
+            True,
+        ),
+        (
+            str(root / "deploy/live/entrypoint.sh"),
+            "/usr/local/bin/live-entrypoint.sh",
+            True,
+        ),
+    }
+    assert {
+        name: live["networks"][name]["ipam"]["config"][0]["subnet"]
+        for name in ("operator-proxy-a", "operator-proxy-b", "live-admin")
+    } == {
+        "operator-proxy-a": "172.30.252.0/29",
+        "operator-proxy-b": "172.30.253.0/29",
+        "live-admin": "172.30.254.0/29",
+    }
+    assert all("ports" not in live["services"][slot] for slot in slots)
+    for slot in slots:
+        image_key = (
+            "HUBSHELL_FRONTEND_IMAGE"
+            if slot.startswith("frontend-")
+            else "HUBSHELL_STEAM_GUEST_IMAGE"
+            if slot.startswith("steam-guest-server-")
+            else "HUBSHELL_BACKEND_IMAGE"
+        )
+        assert live["services"][slot]["image"] == images[image_key], slot
+
+    base_steam = lan["services"]["steam-guest-server"]
+    for suffix in ("a", "b"):
+        steam = live["services"][f"steam-guest-server-{suffix}"]
+        for key in (
+            "image",
+            "pull_policy",
+            "environment",
+            "depends_on",
+            "healthcheck",
+            "restart",
+        ):
+            assert steam.get(key) == base_steam.get(key), (suffix, key)
+        assert steam["networks"] == {"default": {}}
+
+    static_ips = {
+        "frontend-a": ("operator-proxy-a", "172.30.252.2"),
+        "backend-http-a": ("operator-proxy-a", "172.30.252.3"),
+        "backend-grpc-a": ("operator-proxy-a", "172.30.252.5"),
+        "frontend-b": ("operator-proxy-b", "172.30.253.2"),
+        "backend-http-b": ("operator-proxy-b", "172.30.253.3"),
+        "backend-grpc-b": ("operator-proxy-b", "172.30.253.5"),
+    }
+    for name, (net, ip) in static_ips.items():
+        nets = live["services"][name]["networks"]
+        assert nets["default"] == {} and nets[net]["ipv4_address"] == ip, name
+
+    for suffix, prefix, proxy_ip in (
+        ("a", "172.30.252", "172.30.252.4"),
+        ("b", "172.30.253", "172.30.253.4"),
+    ):
+        net = f"operator-proxy-{suffix}"
+        http = live["services"][f"backend-http-{suffix}"]
+        assert http["networks"][net]["aliases"] == ["operator-api"]
+        command = http["command"]
+        assert command[command.index("--forwarded-allow-ips") + 1] == (
+            f"{prefix}.2,{proxy_ip},{host}"
+        )
+        assert live["services"][f"backend-grpc-{suffix}"]["environment"][
+            "GAMECLUB_GRPC_MAX_CONNECTION_AGE_MS"
+        ] == "1800000"
+        (mount,) = live["services"][f"frontend-{suffix}"]["volumes"]
+        assert (mount["source"], mount["target"], mount["read_only"]) == (
+            str(root / "deploy/live/frontend-slot.conf"),
+            "/etc/nginx/conf.d/default.conf",
+            True,
+        )
+
+    proxy_cfg = (root / "deploy/live/haproxy.cfg").read_text()
+    for section in (
+        "frontend public_http",
+        "frontend public_frontend",
+        "frontend public_grpc",
+        "frontend public_steam",
+        "backend http_slots",
+        "backend frontend_slots",
+        "backend grpc_slots",
+        "backend steam_slots",
+    ):
+        assert section in proxy_cfg, section
+    assert "stats socket 172.30.254.2:8404" in proxy_cfg
+    assert "__W_A__" in proxy_cfg and "__W_B__" in proxy_cfg
+    entrypoint = root / "deploy/live/entrypoint.sh"
+    assert os.access(entrypoint, os.X_OK)
+    assert "invalid live slot" in entrypoint.read_text()
     print(
         "Local/deploy Compose: services, dependencies, digest images, "
         "ports and named volumes verified."
     )
+    print("Live overlay: proxy, slots, static networks and HAProxy template verified.")
 
 
 if __name__ == "__main__":
