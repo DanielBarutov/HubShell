@@ -8,6 +8,9 @@ var postgresDsn = Required(configuration, "STEAM_GUEST_POSTGRES_DSN");
 var masterKey = Required(configuration, "STEAM_GUEST_MASTER_KEY");
 var adminKey = Required(configuration, "STEAM_GUEST_ADMIN_KEY");
 var stationKeyPepper = Required(configuration, "STEAM_GUEST_STATION_KEY_PEPPER");
+var initSchema = Flag(configuration, "STEAM_GUEST_INIT_SCHEMA", true);
+var enableBackgroundWorker = Flag(configuration, "STEAM_GUEST_ENABLE_BACKGROUND_WORKER", true);
+var exitAfterInit = Flag(configuration, "STEAM_GUEST_EXIT_AFTER_INIT", false);
 
 builder.Services.AddSingleton(new SecretProtector(masterKey));
 builder.Services.ConfigureHttpJsonOptions(options =>
@@ -18,11 +21,21 @@ builder.Services.AddSingleton(services => new PostgresGuestAccountStore(
     stationKeyPepper));
 builder.Services.AddSingleton<IGuestAccountStore>(services =>
     services.GetRequiredService<PostgresGuestAccountStore>());
-builder.Services.AddHostedService<ExpiredLeaseWorker>();
+if (enableBackgroundWorker)
+{
+    builder.Services.AddHostedService<ExpiredLeaseWorker>();
+}
 
 var app = builder.Build();
-var store = app.Services.GetRequiredService<PostgresGuestAccountStore>();
-await store.InitializeAsync();
+if (initSchema)
+{
+    var store = app.Services.GetRequiredService<PostgresGuestAccountStore>();
+    await store.InitializeAsync();
+    if (exitAfterInit)
+    {
+        return;
+    }
+}
 
 app.MapGet("/health/live", () => Results.Ok(new { status = "ok" }));
 
@@ -118,6 +131,24 @@ static string Required(IConfiguration configuration, string name) =>
     configuration[name] is { Length: > 0 } value
         ? value
         : throw new InvalidOperationException($"Не задана обязательная переменная {name}.");
+
+static bool Flag(IConfiguration configuration, string name, bool defaultValue)
+{
+    var value = configuration[name]?.Trim();
+    if (string.IsNullOrEmpty(value))
+    {
+        return defaultValue;
+    }
+    if (string.Equals(value, "true", StringComparison.OrdinalIgnoreCase))
+    {
+        return true;
+    }
+    if (string.Equals(value, "false", StringComparison.OrdinalIgnoreCase))
+    {
+        return false;
+    }
+    throw new InvalidOperationException($"Некорректное булево значение переменной {name}.");
+}
 
 static bool HasKey(HttpRequest request, string name, string expected) =>
     string.Equals(Header(request, name), expected, StringComparison.Ordinal);
