@@ -113,10 +113,6 @@ public partial class MainWindow : Window
         if (args.CloseReason != WindowCloseReason.OSShutdown && !ViewModel.AllowUpdateShutdown)
         {
             args.Cancel = true;
-            if (ViewModel.IsWidgetContentVisible)
-            {
-                AnimateWidget(collapsed: true);
-            }
         }
         base.OnClosing(args);
     }

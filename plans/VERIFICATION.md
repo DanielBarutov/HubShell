@@ -1,5 +1,36 @@
 # Verification matrix
 
+### 2026-12-27 — TASK-97: виджет Win+D и компактный HUD
+
+Win-client: в `WindowsClientWindowAdapter` собственный window proc блокирует
+`SC_MINIMIZE` и offscreen/нулевую геометрию `WM_WINDOWPOSCHANGING` только в
+User; 250-мс проверка восстанавливает видимость неактивирующе
+(`SW_SHOWNOACTIVATE`, `SWP_NOACTIVATE`, `HWND_BOTTOM`) без `Show()/Activate()`
+и сброса `WindowState`, сохраняя компактный HUD (`68×280`) и полный виджет
+(`390×1000`). Offscreen определяется пересечением прямоугольника окна со всеми
+экранами (`Screens.All`); при нулевой геометрии текущий логический размер с
+учётом масштаба важнее сохранённого, при недоступном экране (`NaN`) берётся
+сохранённый физический размер. `MainWindow.OnClosing` отменяет закрытие без
+сворачивания (Alt+F4 не меняет состояние). Меню трея использует скрытое
+owner-окно без активации виджета; при ошибке создания owner-окна
+`TrackPopupMenu` не вызывается. Locked/Maintenance и keyboard hook не
+изменены. Обновлены `win-client/PRODUCT-CONTRACT.md`, `win-client/PLAN.md` и
+`win-client/README.md`.
+
+Проверки на Linux: `dotnet build win-client/GameClub.Client.sln --configuration
+Debug` — exit 0, 0 warnings/errors; `dotnet build
+win-client/src/GameClub.Client.Windows/GameClub.Client.Windows.csproj -c Debug
+-p:Platform=x64` — exit 0, 0 warnings/errors; `dotnet test ... --no-build
+--filter "FullyQualifiedName~WindowsWidgetVisibility|FullyQualifiedName~AvaloniaHostSmoke"`
+— 65 passed; BugHunter независимо на актуальной x64 Debug DLL — 66/66 (включая
+`WindowsWidgetClosingTesterTests`); `git diff --check` чист; `graphify update .`
+выполнен. Tester добавил независимые регрессии (`WindowsWidgetVisibilityTesterTests.cs`)
+на флаги WINDOWPOS, offscreen-геометрию, восстановление нулевого размера,
+приоритет текущего логического размера и недоступный масштаб. BugHunter: 5
+раундов замечаний (3+2+2+1+1) → `APPROVED`. Не проверены native Windows:
+Win+D/Win+M/Show Desktop в обоих размерах, z-order и отсутствие активации,
+меню трея/фокус, «Развернуть» и DPI/мультимониторы.
+
 ### 2026-12-23 — live-прогресс заданий и наград (доработка TASK-80/81/84)
 
 Согласовано с пользователем: прогресс в `GET /api/v1/clients/{id}/loyalty` и

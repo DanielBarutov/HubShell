@@ -25,6 +25,9 @@ internal sealed class NativeTrayIcon : IDisposable
     private const uint TpmRetcmd = 0x00000100;
     private const uint TpmRightButton = 0x00000002;
     private const uint TrayShowCommand = 1;
+    private const uint WsPopup = 0x80000000;
+    private const uint WsExToolWindow = 0x00000080;
+    private const uint WsExNoActivate = 0x08000000;
     private static readonly IntPtr IdiApplication = new(32512);
 
     private readonly uint _taskbarCreated = RegisterWindowMessage("TaskbarCreated");
@@ -34,6 +37,7 @@ internal sealed class NativeTrayIcon : IDisposable
     private readonly IntPtr _windowHandle;
     private readonly WindowProc _windowProc;
     private readonly IntPtr _previousWindowProc;
+    private IntPtr _menuOwner;
     private bool _disposed;
 
     public NativeTrayIcon(IntPtr windowHandle, Action onRestore)
@@ -79,6 +83,11 @@ internal sealed class NativeTrayIcon : IDisposable
 
         var data = CreateNotifyIconData();
         Shell_NotifyIcon(NimDelete, ref data);
+        if (_menuOwner != IntPtr.Zero)
+        {
+            DestroyWindow(_menuOwner);
+            _menuOwner = IntPtr.Zero;
+        }
         RestoreWindowProcedure();
         ReleaseIcon();
         _disposed = true;
@@ -144,16 +153,34 @@ internal sealed class NativeTrayIcon : IDisposable
                 return;
             }
 
-            SetForegroundWindow(_windowHandle);
+            // A hidden non-activating owner window lets the menu dismiss on outside click
+            // without making the widget foreground or stealing focus from the current app.
+            var previousForeground = GetForegroundWindow();
+            var menuOwner = GetOrCreateMenuOwner();
+            if (menuOwner == IntPtr.Zero || !IsWindow(menuOwner))
+            {
+                // Owner creation failed and was logged; skip the popup instead of
+                // calling TrackPopupMenu with an invalid HWND or activating the widget.
+                return;
+            }
+            SetForegroundWindow(menuOwner);
             var command = TrackPopupMenu(
                 menu,
                 TpmRetcmd | TpmNonotify | TpmRightButton,
                 cursorPosition.X,
                 cursorPosition.Y,
                 0,
-                _windowHandle,
+                menuOwner,
                 IntPtr.Zero);
-            PostMessage(_windowHandle, WmNull, IntPtr.Zero, IntPtr.Zero);
+            PostMessage(menuOwner, WmNull, IntPtr.Zero, IntPtr.Zero);
+            var currentForeground = GetForegroundWindow();
+            if (IsWindow(previousForeground)
+                && previousForeground != _windowHandle
+                && previousForeground != menuOwner
+                && (currentForeground == menuOwner || currentForeground == _windowHandle))
+            {
+                SetForegroundWindow(previousForeground);
+            }
 
             if (command == TrayShowCommand)
             {
@@ -164,6 +191,39 @@ internal sealed class NativeTrayIcon : IDisposable
         {
             DestroyMenu(menu);
         }
+    }
+
+    private IntPtr GetOrCreateMenuOwner()
+    {
+        if (_menuOwner != IntPtr.Zero && IsWindow(_menuOwner))
+        {
+            return _menuOwner;
+        }
+        if (_menuOwner != IntPtr.Zero)
+        {
+            DestroyWindow(_menuOwner);
+            _menuOwner = IntPtr.Zero;
+        }
+        _menuOwner = CreateWindowEx(
+            WsExToolWindow | WsExNoActivate,
+            "STATIC",
+            string.Empty,
+            WsPopup,
+            0,
+            0,
+            0,
+            0,
+            IntPtr.Zero,
+            IntPtr.Zero,
+            GetModuleHandle(null),
+            IntPtr.Zero);
+        if (_menuOwner == IntPtr.Zero)
+        {
+            StartupDiagnostics.Error(
+                "Tray menu owner window creation failed",
+                new Win32Exception(Marshal.GetLastWin32Error()));
+        }
+        return _menuOwner;
     }
 
     private NotifyIconData CreateNotifyIconData() => new()
@@ -303,6 +363,35 @@ internal sealed class NativeTrayIcon : IDisposable
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetForegroundWindow(IntPtr windowHandle);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsWindow(IntPtr windowHandle);
+
+    [DllImport("user32.dll", EntryPoint = "CreateWindowExW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreateWindowEx(
+        uint exStyle,
+        string className,
+        string windowName,
+        uint style,
+        int x,
+        int y,
+        int width,
+        int height,
+        IntPtr parent,
+        IntPtr menu,
+        IntPtr instance,
+        IntPtr parameter);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DestroyWindow(IntPtr windowHandle);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr GetModuleHandle(string? moduleName);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern uint RegisterWindowMessage(string message);

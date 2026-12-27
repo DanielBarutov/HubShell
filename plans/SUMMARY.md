@@ -1,5 +1,32 @@
 # GameClub / HubShell — сводка проекта
 
+### 2026-12-27 — виджет при Win+D и сворачивание только в компактный HUD (TASK-97)
+
+В `WindowsClientWindowAdapter` добавлен собственный window proc User-виджета:
+блокируются `SC_MINIMIZE` (Win+M) и offscreen/нулевая геометрия в
+`WM_WINDOWPOSCHANGING`; проверка каждые 250 мс неактивирующе восстанавливает
+скрытое/свёрнутое/offscreen-окно через `ShowWindow(SW_SHOWNOACTIVATE)` и
+`SetWindowPos`/`HWND_BOTTOM` с `SWP_NOACTIVATE`, без `Show()`/`Activate()` и
+сброса `WindowState`. Offscreen определяется пересечением прямоугольника окна
+со всеми экранами (`Screens.All`); при нулевой геометрии восстанавливается
+текущий логический размер HUD (`68×280`) или полного виджета (`390×1000`) с
+учётом масштаба, при недоступном экране — сохранённый физический размер.
+`MainWindow.OnClosing` больше не сворачивает виджет при Alt+F4. Меню трея
+использует скрытое owner-окно (`WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE`), не
+активирует виджет и при отказе создания owner-окна не вызывает
+`TrackPopupMenu` с нулевым HWND. Locked access-gate, Maintenance и глобальный
+keyboard hook не менялись. Обновлены `win-client/PRODUCT-CONTRACT.md`,
+`win-client/PLAN.md` и `win-client/README.md`.
+
+Проверено на Linux: `GameClub.Client.sln` Debug — 0 предупреждений/ошибок;
+`GameClub.Client.Windows.csproj` Debug x64 — 0 предупреждений/ошибок;
+`WindowsWidgetVisibility` + `AvaloniaHostSmoke` — 65 passed (BugHunter
+независимо 66/66 с `WindowsWidgetClosingTesterTests`); `git diff --check` чист;
+`graphify update .` выполнен. Tester добавил независимые policy-регрессии;
+BugHunter — 5 раундов замечаний (3+2+2+1+1) → `APPROVED`. Не проверены native
+Windows: Win+D/Win+M/Show Desktop, z-order/фокус, меню трея, «Развернуть» и
+DPI/мониторы.
+
 ### 2026-12-27 — терминология «задания» в UI и новых сообщениях (TASK-96)
 
 Пользовательские «акции» переименованы в «задания»: вкладка настроек и тексты
