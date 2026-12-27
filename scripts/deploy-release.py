@@ -307,9 +307,10 @@ def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
             or saved.get("release_id") != version
         ):
             raise MaintenanceBlocked("Live-слот уже подготовлен.")
-    elif report.exists() and not _live_report_matches(state, saved, version, images):
+    elif not prepare and report.exists() and not _live_report_matches(state, saved, version, images):
         raise ValueError("Ранее сохранённый отчёт не соответствует активному слоту.")
-    if not prepare and operation_path.exists():
+    # shortcut: без готового отчёта фазу и журнал разбирает server.update_live при восстановлении
+    if not prepare and report.exists() and operation_path.exists():
         try:
             operation = json.loads(operation_path.read_bytes())
         except (ValueError, OSError):
