@@ -9,6 +9,7 @@ import re
 import shutil
 import socket
 import subprocess
+import time
 import uuid
 from pathlib import Path
 
@@ -19,6 +20,7 @@ from server_compatibility import compute_compatibility
 
 LIVE_FLAG = "HUBSHELL_LIVE_DEPLOY"
 MIN_LIVE_FREE_BYTES = 5 * 1024**3
+BACKGROUND_READY_TIMEOUT_SECONDS = 30
 SLOT_WEB = ("backend-http", "backend-grpc", "frontend", "steam-guest-server")
 SLOT_BACKGROUND = (
     "worker", "analytics-worker", "meter-worker", "scheduler",
@@ -265,8 +267,12 @@ class ComposeServer:
             "volumes", "networks", "ports", "depends_on",
         )
         effective = {
-            name: {key: item.get(key) for key in keys}
-            for name, item in sorted(config["services"].items())
+            "services": {
+                name: {key: item.get(key) for key in keys}
+                for name, item in sorted(config["services"].items())
+            },
+            "networks": config.get("networks"),
+            "volumes": config.get("volumes"),
         }
         return hashlib.sha256(
             json.dumps(effective, sort_keys=True, separators=(",", ":")).encode()
@@ -485,8 +491,7 @@ class ComposeServer:
                     "Образы работающего слота не совпадают с подписанным релизом."
                 )
 
-    def _background_ready(self) -> None:
-        message = "Фоновые обработчики нового слота не готовы."
+    def _background_ready_once(self) -> bool:
         for group in ("client_session_facts", "confirmed_analytics"):
             try:
                 result = self.run(
