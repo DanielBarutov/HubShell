@@ -793,9 +793,21 @@ class ComposeServer:
         write_json(self._live_state_path, state)
 
     def _rollback_live(self, state: dict, operation: dict, error: Exception | None = None) -> None:
-        # Persist the phase and restored state before any action so an interrupted rollback resumes.
+        # Persist the phase before any action so an interrupted rollback resumes.
         operation["phase"] = "rolling_back"
         write_json(self._operation_path, operation)
+        try:
+            self._proxy_require_ready(operation["from_slot"])
+        except MaintenanceBlocked:
+            raise MaintenanceBlocked(
+                "Предыдущий слот не готов к откату; маршруты оставлены на текущем слоте."
+            ) from None
+        # Web slot keeps serving open connections; only routes and background handlers move back.
+        self.proxy_switch(operation["from_slot"])
+        to_slot = operation["to_slot"]
+        self.run("stop", "--timeout", "30", *self._slot_services(to_slot, SLOT_BACKGROUND))
+        self.run("start", *self._slot_services(operation["from_slot"], SLOT_BACKGROUND))
+        # Declare the old slot active only after routes and handlers have actually moved back.
         write_json(self._live_state_path, {
             **state,
             "slot": operation["from_slot"],
@@ -809,11 +821,6 @@ class ComposeServer:
                 "images": operation.get("to_images", self.images),
             },
         })
-        # Web slot keeps serving open connections; only routes and background handlers move back.
-        self.proxy_switch(operation["from_slot"])
-        to_slot = operation["to_slot"]
-        self.run("stop", "--timeout", "30", *self._slot_services(to_slot, SLOT_BACKGROUND))
-        self.run("start", *self._slot_services(operation["from_slot"], SLOT_BACKGROUND))
         stage = self.job / LIVE_STAGE
         if stage.exists() and not stage.is_symlink():
             try:
@@ -896,6 +903,11 @@ class ComposeServer:
             )
         except (ValueError, OSError):
             raise MaintenanceBlocked("Некорректное состояние live-операции.") from None
+        committing_retry = bool(
+            operation
+            and operation.get("phase") == "committing"
+            and operation.get("release_id") == release_id
+        )
         if (
             operation
             and operation.get("phase") == "rolling_back"
@@ -909,7 +921,8 @@ class ComposeServer:
         config = self._load_config()
         self._validate_live_config(config)
         self._ensure_no_unfinished_migration()
-        self._require_resources()
+        if not committing_retry:
+            self._require_resources()
         if state["release_id"] == release_id:
             if (
                 operation

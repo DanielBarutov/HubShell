@@ -1223,10 +1223,7 @@ class LiveSwitchTests(LiveFixture):
                 self.switch()
         self.assertEqual(self.operation()["phase"], "rolling_back")
         self.assertFalse(any(a[0] == "stop" for a in self.actions))
-        self.assertEqual(json.loads(self.server._live_state_path.read_bytes()), {
-            **self.state,
-            "draining": {"slot": "b", "release_id": "release-2", "images": self.new_images},
-        })
+        self.assertEqual(json.loads(self.server._live_state_path.read_bytes()), self.state)
         self.actions.clear()
         self.proxy_commands.clear()
         with self.assertRaisesRegex(MaintenanceBlocked, "После переключения произошёл сбой"):
@@ -1355,6 +1352,64 @@ class LiveSwitchTests(LiveFixture):
         self.assertEqual(self.operation()["phase"], "rolled_back")
         self.assertFalse((self.root / "live-stage.json").exists())
         self.assertEqual([a[0] for a in self.actions if a[0] in {"pull", "up", "backup"}], [])
+
+    def test_committing_rollback_with_down_old_slot_keeps_routes_and_resumes(self):
+        self.write_operation(
+            "committing", from_images=self.images, to_images=self.new_images, sessions=[self.S1],
+        )
+        self.active_ids = [self.S1]
+        self.activate_b()
+        original = self.server.proxy_control
+
+        def old_down(command):
+            response = original(command)
+            if command == "show stat":
+                response = "\n".join(
+                    line.replace(",UP,", ",DOWN,") if ",slot-a," in line else line
+                    for line in response.splitlines()
+                ) + "\n"
+            return response
+
+        with patch.object(self.server, "proxy_control", side_effect=old_down):
+            with self.assertRaisesRegex(MaintenanceBlocked, "Предыдущий слот не готов к откату"):
+                self.switch(smoke=self.fail_smoke)
+        self.assertEqual([c for c in self.proxy_commands if c.startswith("set server")], [])
+        for backend in self.BACKENDS:
+            self.assertEqual((self.proxy_weights[backend, "slot-a"], self.proxy_weights[backend, "slot-b"]),
+                             (0, 100))
+        self.assertEqual(json.loads(self.server._live_state_path.read_bytes()), self.state)
+        self.assertEqual(self.operation()["phase"], "rolling_back")
+        self.assertEqual([a for a in self.actions if a[0] in {"stop", "start"}], [])
+        self.actions.clear()
+
+        with self.assertRaisesRegex(MaintenanceBlocked, "После переключения произошёл сбой"):
+            self.switch()
+        self.assertEqual([c for c in self.proxy_commands if c.startswith("set server")], self.weights("a"))
+        self.assertEqual(json.loads(self.server._live_state_path.read_bytes()), {
+            **self.state,
+            "slot": "a", "release_id": "release-1", "images": self.images,
+            "draining": {"slot": "b", "release_id": "release-2", "images": self.new_images},
+        })
+        self.assertEqual(self.operation()["phase"], "rolled_back")
+        self.assertNotIn("smoke", [a[0] for a in self.actions])
+
+    def test_committing_resume_with_low_disk_completes_without_mutations(self):
+        self.write_operation(
+            "committing", from_images=self.images, to_images=self.new_images, sessions=[self.S1],
+        )
+        self.active_ids = [self.S1]
+        self.activate_b()
+        self.running = sorted(["edge-proxy", "postgres", "redis", *self.server._slot_services("b")])
+        state = self.switch(free=MIN_LIVE_FREE_BYTES - 1)
+        self.assertEqual(state, {
+            **self.state, "slot": "b", "release_id": "release-2", "images": self.new_images,
+            "draining": {"slot": "a", "release_id": "release-1", "images": self.images},
+        })
+        self.assertEqual(self.operation()["phase"], "completed")
+        self.assertEqual(self.mutations(), [])
+        stage = json.loads((self.root / "live-stage.json").read_bytes())
+        self.assertEqual((stage["slot"], stage["release_id"], stage["live"], stage["ready"]),
+                         ("b", "release-2", True, True))
 
     def test_committing_reentry_with_unlink_failure_restores_traffic_and_retries(self):
         self.activate_b()
@@ -1778,8 +1833,7 @@ class LiveSwitchTests(LiveFixture):
         for backend in self.BACKENDS:
             self.assertEqual(self.proxy_weights[backend, "slot-a"], 100)
             self.assertEqual(self.proxy_weights[backend, "slot-b"], 0)
-        self.assertIn("show stat", self.proxy_commands)
-        self.assertTrue(self.proxy_commands[0].startswith("set server"))
+        self.assertEqual(self.proxy_commands[0], "show stat")
         self.assertFalse(any("backend-http-b" in a for a in self.actions if a[0] == "stop"))
         self.assertIn(("start", *self.server._slot_services("a", SLOT_BACKGROUND)), self.actions)
         self.assertNotIn("smoke", [a[0] for a in self.actions])
