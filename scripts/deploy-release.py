@@ -361,7 +361,7 @@ def main() -> int:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             print("HubShell CD is already running")
-            return 1 if args.independent else 0
+            return 1 if (args.independent or args.live or args.prepare_live) else 0
         if args.env_file.is_symlink() or args.env_file.stat().st_mode & 0o077:
             raise ValueError("The stack env file must be private (chmod 600)")
         if args.live:
