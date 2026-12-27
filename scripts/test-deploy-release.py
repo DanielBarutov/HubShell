@@ -1206,11 +1206,11 @@ class DeployLiveTests(unittest.TestCase):
         job.mkdir()
         (job / LIVE_STAGE).write_text("{")
         cases = [
-            ("other release", {"release_id": "v-old", "to_slot": "b", "phase": "committing"}),
-            ("slot mismatch", {"release_id": "v-new", "to_slot": "a", "phase": "committing"}),
-            ("corrupt journal", "{"),
+            ("other release", {"release_id": "v-old", "to_slot": "b", "phase": "committing"}, "Незавершённая live-операция"),
+            ("slot mismatch", {"release_id": "v-new", "to_slot": "a", "phase": "committing"}, "Некорректный журнал live-операции"),
+            ("corrupt journal", "{", "Некорректный журнал live-операции"),
         ]
-        for label, operation in cases:
+        for label, operation, message in cases:
             with self.subTest(label=label):
                 self.servers.clear()
                 self.persist.reset_mock()
@@ -1220,7 +1220,7 @@ class DeployLiveTests(unittest.TestCase):
                 else:
                     write_json(self.root / "live-operation.json", operation)
                 with self.patches():
-                    with self.assertRaisesRegex(MaintenanceBlocked, "Незавершённая live-операция"):
+                    with self.assertRaisesRegex(MaintenanceBlocked, message):
                         deploy_live(self.args, self.root)
                 self.assertEqual(self.servers, [])
                 self.persist.assert_not_called()
@@ -1295,6 +1295,68 @@ class DeployLiveTests(unittest.TestCase):
                         deploy_live(self.args, self.root)
                 self.assertEqual(self.downloads, [])
                 self.assertEqual(self.servers, [])
+
+    def test_invalid_live_operation_journal_blocks_before_download(self):
+        self.write_state("v-new", "b")
+        job = self.root / "v-new"
+        job.mkdir()
+        write_json(
+            job / LIVE_STAGE,
+            {
+                "release_id": "v-new", "slot": "b", "ready": True, "live": True,
+                "images": self.new["server"]["images"],
+            },
+        )
+        cases = [
+            ("null journal", "null", "Некорректный журнал live-операции"),
+            ("list journal", "[]", "Некорректный журнал live-операции"),
+            ("string journal", '"x"', "Некорректный журнал live-операции"),
+            ("corrupt journal", "{", "Некорректный журнал live-операции"),
+            ("phase list", {"release_id": "v-new", "phase": []}, "Некорректный журнал live-операции"),
+            ("unknown phase", {"release_id": "v-new", "phase": "unknown"}, "Некорректный журнал live-операции"),
+            (
+                "to_slot mismatch",
+                {
+                    "release_id": "v-new", "from_slot": "b", "from_release_id": "v-old",
+                    "to_slot": "a", "phase": "committing",
+                },
+                "Некорректный журнал live-операции",
+            ),
+            (
+                "invalid from_release_id",
+                {
+                    "release_id": "v-new", "from_slot": "a", "from_release_id": "invalid id",
+                    "to_slot": "b", "phase": "committing",
+                },
+                "Некорректный журнал live-операции",
+            ),
+            (
+                "other release pending",
+                {"release_id": "v-old", "phase": "switching"},
+                "Незавершённая live-операция другого выпуска",
+            ),
+        ]
+        for label, operation, message in cases:
+            with self.subTest(label=label):
+                self.downloads.clear()
+                self.servers.clear()
+                self.mirror_calls = 0
+                self.checkout.reset_mock()
+                self.persist.reset_mock()
+                self.sync.reset_mock()
+                (job / "report.json").unlink(missing_ok=True)
+                content = operation if isinstance(operation, str) else json.dumps(operation)
+                (self.root / "live-operation.json").write_text(content)
+                with self.patches():
+                    with self.assertRaisesRegex(MaintenanceBlocked, message):
+                        deploy_live(self.args, self.root)
+                self.assertEqual(self.mirror_calls, 0)
+                self.assertEqual(self.downloads, [])
+                self.checkout.assert_not_called()
+                self.assertEqual(self.servers, [])
+                self.persist.assert_not_called()
+                self.sync.assert_not_called()
+                self.assertFalse((job / "report.json").exists())
 
 
 class RequestedDeploymentModeTests(unittest.TestCase):
