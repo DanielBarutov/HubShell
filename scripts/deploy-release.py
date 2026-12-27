@@ -315,7 +315,10 @@ def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
             or not isinstance(state.get("release_id"), str)
         ):
             raise MaintenanceBlocked("Некорректное состояние live-слота.")
-        previous = release_id(state["release_id"])
+        try:
+            previous = release_id(state["release_id"])
+        except ValueError:
+            raise MaintenanceBlocked("Некорректное состояние live-слота.") from None
         if operation_path.exists():
             invalid_operation = "Некорректный журнал live-операции."
             try:

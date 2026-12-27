@@ -1470,6 +1470,7 @@ class DeployLiveTests(unittest.TestCase):
             ("slot list", '{"slot": []}'),
             ("release list", '{"slot": "a", "release_id": [], "images": {}}'),
             ("images list", '{"slot": "a", "release_id": "v-old", "images": []}'),
+            ("invalid release id", '{"slot": "a", "release_id": "broken id", "images": {}}'),
         ]
         for prepare in (False, True):
             for label, content in cases:
@@ -1481,8 +1482,9 @@ class DeployLiveTests(unittest.TestCase):
                     self.checkout.reset_mock()
                     self.persist.reset_mock()
                     self.sync.reset_mock()
+                    message = "подготовлен" if prepare else "Некорректное состояние live-слота."
                     with self.patches():
-                        with self.assertRaises(MaintenanceBlocked):
+                        with self.assertRaisesRegex(MaintenanceBlocked, message):
                             deploy_live(self.args, self.root, prepare=prepare)
                     self.assertEqual(self.mirror_calls, 0)
                     self.assertEqual(self.downloads, [])
