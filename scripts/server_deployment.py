@@ -55,16 +55,19 @@ def _live_stage_complete(stage: Path) -> bool:
     )
 
 
-def ensure_no_unfinished_migrations(root: Path) -> None:
+def ensure_no_unfinished_migrations(root: Path, *, allow_live_job: Path | None = None) -> None:
     normal = (*root.glob("*/migration-started.json"), root / "migration-started.json")
     if any(
         marker.exists() and not marker.with_name("server-stage.json").exists()
         for marker in normal
     ):
         raise MaintenanceBlocked("Незавершённая миграция требует ручной проверки.")
+    allowed = (allow_live_job / "live-migration-started.json").resolve() if allow_live_job else None
     live = (*root.glob("*/live-migration-started.json"), root / "live-migration-started.json")
     if any(
-        marker.exists() and not _live_stage_complete(marker.with_name(LIVE_STAGE))
+        marker.exists()
+        and marker.resolve() != allowed
+        and not _live_stage_complete(marker.with_name(LIVE_STAGE))
         for marker in live
     ):
         raise MaintenanceBlocked("Незавершённая миграция требует ручной проверки.")
@@ -360,9 +363,10 @@ class ComposeServer:
             raise MaintenanceBlocked("Не удалось определить ревизию схемы БД.")
         return revision
 
-    def _ensure_no_unfinished_migration(self) -> None:
-        ensure_no_unfinished_migrations(self.state_root)
-        ensure_no_unfinished_migrations(self.job)
+    def _ensure_no_unfinished_migration(self, allow_current: bool = False) -> None:
+        allow_live_job = self.job if allow_current else None
+        ensure_no_unfinished_migrations(self.state_root, allow_live_job=allow_live_job)
+        ensure_no_unfinished_migrations(self.job, allow_live_job=allow_live_job)
 
     def _require_resources(self) -> None:
         if shutil.disk_usage(self.repository).free < MIN_LIVE_FREE_BYTES:
@@ -614,6 +618,13 @@ class ComposeServer:
         if not {"backend-http", "backend-grpc"}.issubset(running):
             raise MaintenanceBlocked("Исходный backend должен работать перед обновлением.")
         self._require_resources()
+        if self._live_backups.exists():
+            try:
+                self._live_backups.rename(
+                    self.job / ("live-backups-aborted-" + uuid.uuid4().hex)
+                )
+            except OSError:
+                raise MaintenanceBlocked("Не удалось подготовить каталог live-бэкапов.") from None
 
         legacy = sorted(
             name
@@ -689,7 +700,6 @@ class ComposeServer:
 
     def finalize_prepared_live(self, release_id: str, smoke) -> dict:
         self._require_live_enabled()
-        self._ensure_no_unfinished_migration()
         try:
             state = json.loads(self._live_state_path.read_bytes())
         except (ValueError, OSError):
@@ -703,6 +713,7 @@ class ComposeServer:
             or state.get("release_id") != release_id
         ):
             raise MaintenanceBlocked("Некорректное состояние live-слота.")
+        self._ensure_no_unfinished_migration(allow_current=True)
         slot = state["slot"]
         self._verify_slot_images(slot, state["images"], SLOT_WEB)
         self._slot_ready(slot, release_id)
@@ -782,6 +793,14 @@ class ComposeServer:
         write_json(self._live_state_path, state)
 
     def _rollback_live(self, state: dict, operation: dict, error: Exception | None = None) -> None:
+        stage = self.job / LIVE_STAGE
+        if not stage.is_symlink():
+            try:
+                report = json.loads(stage.read_bytes())
+            except (ValueError, OSError):
+                report = None
+            if isinstance(report, dict) and report.get("release_id") == operation["release_id"]:
+                stage.unlink(missing_ok=True)
         # Persist the phase and restored state before any action so an interrupted rollback resumes.
         operation["phase"] = "rolling_back"
         write_json(self._operation_path, operation)
@@ -843,24 +862,41 @@ class ComposeServer:
 
     def update_live(self, release_id: str, smoke) -> dict:
         self._require_live_enabled()
-        config = self._load_config()
-        self._validate_live_config(config)
-        self._ensure_no_unfinished_migration()
-        self._require_resources()
         if not self._live_state_path.exists():
             raise MaintenanceBlocked("Live-слот не подготовлен.")
-        state = json.loads(self._live_state_path.read_bytes())
+        try:
+            state = json.loads(self._live_state_path.read_bytes())
+        except (ValueError, OSError):
+            raise MaintenanceBlocked("Некорректное состояние live-слота.") from None
         if (
-            state.get("schemaVersion") != 1
+            not isinstance(state, dict)
+            or state.get("schemaVersion") != 1
             or state.get("slot") not in {"a", "b"}
             or not isinstance(state.get("images"), dict)
             or set(state["images"]) != set(self.images)
         ):
             raise MaintenanceBlocked("Некорректное состояние live-слота.")
-        operation = (
-            json.loads(self._operation_path.read_bytes())
-            if self._operation_path.exists() else None
-        )
+        try:
+            operation = (
+                json.loads(self._operation_path.read_bytes())
+                if self._operation_path.exists() else None
+            )
+        except (ValueError, OSError):
+            raise MaintenanceBlocked("Некорректное состояние live-операции.") from None
+        if (
+            operation
+            and operation.get("phase") == "rolling_back"
+            and operation.get("release_id") == release_id
+            and operation.get("from_slot") in {"a", "b"}
+            and operation.get("to_slot") in {"a", "b"}
+            and operation["from_slot"] != operation["to_slot"]
+            and isinstance(operation.get("from_release_id"), str)
+        ):
+            self._rollback_live(state, operation)
+        config = self._load_config()
+        self._validate_live_config(config)
+        self._ensure_no_unfinished_migration()
+        self._require_resources()
         if state["release_id"] == release_id:
             if (
                 operation
