@@ -79,9 +79,11 @@ class ComposeServer:
             check=True,
         )
 
-    def backup(self, service: str, user: str, database: str) -> None:
-        backups = self.job / "backups"
-        backups.mkdir(exist_ok=True, mode=0o700)
+    def backup(
+        self, service: str, user: str, database: str, directory: Path | None = None,
+    ) -> None:
+        backups = directory or (self.job / "backups")
+        backups.mkdir(parents=True, exist_ok=True, mode=0o700)
         dump = backups / f"{database}.dump"
         marker = backups / f"{database}.json"
         if dump.is_symlink() or marker.is_symlink():
@@ -258,6 +260,10 @@ class ComposeServer:
     def _operation_path(self) -> Path:
         return self.state_root / "live-operation.json"
 
+    @property
+    def _live_backups(self) -> Path:
+        return self.job / "live-backups"
+
     def _env_sha256(self) -> str:
         return hashlib.sha256(self.env_file.read_bytes()).hexdigest()
 
@@ -330,12 +336,32 @@ class ComposeServer:
             *self.state_root.glob("*/migration-started.json"),
             self.state_root / "migration-started.json",
             self.job / "migration-started.json",
+            self.job / "live-migration-started.json",
         ]
+        normal = markers[:-1]
         if any(
             marker.exists() and not marker.with_name("server-stage.json").exists()
-            for marker in markers
+            for marker in normal
         ):
             raise MaintenanceBlocked("Незавершённая миграция требует ручной проверки.")
+        live_marker = markers[-1]
+        if live_marker.exists() and not self._live_stage_complete(
+            live_marker.with_name("server-stage.json")
+        ):
+            raise MaintenanceBlocked("Незавершённая миграция требует ручной проверки.")
+
+    @staticmethod
+    def _live_stage_complete(stage: Path) -> bool:
+        try:
+            report = json.loads(stage.read_bytes())
+        except (ValueError, OSError):
+            return False
+        return (
+            isinstance(report, dict)
+            and report.get("live") is True
+            and report.get("ready") is True
+            and report.get("slot") in {"a", "b"}
+        )
 
     def _require_resources(self) -> None:
         if shutil.disk_usage(self.repository).free < MIN_LIVE_FREE_BYTES:
@@ -592,9 +618,9 @@ class ComposeServer:
         try:
             self.run("stop", "--timeout", "30", *legacy)
             self._require_idle()
-            self.backup("postgres", "gameclub", "gameclub")
-            self.backup("steam-guest-postgres", "steam_guest", "steam_guest")
-            write_json(self.job / "migration-started.json", {"images": self.images, "live": True})
+            self.backup("postgres", "gameclub", "gameclub", self._live_backups)
+            self.backup("steam-guest-postgres", "steam_guest", "steam_guest", self._live_backups)
+            write_json(self.job / "live-migration-started.json", {"images": self.images, "live": True})
         except Exception:
             self.run("start", *(name for name in legacy if name in running))
             raise
@@ -892,28 +918,25 @@ class ComposeServer:
         if operation["phase"] in {"prepare", "web_started"}:
             if operation["phase"] == "prepare":
                 self.run("pull", *self._slot_services(other))
-                self.backup("postgres", "gameclub", "gameclub")
-                self.backup("steam-guest-postgres", "steam_guest", "steam_guest")
-                self.run(
-                    "up", "-d", "--no-deps", "--pull", "never", "--wait", "--wait-timeout", "180",
-                    *self._slot_services(other, SLOT_WEB),
-                )
-                operation["phase"] = "web_started"
-                write_json(self._operation_path, operation)
+                self.backup("postgres", "gameclub", "gameclub", self._live_backups)
+                self.backup("steam-guest-postgres", "steam_guest", "steam_guest", self._live_backups)
             try:
+                if operation["phase"] == "prepare":
+                    self.run(
+                        "up", "-d", "--no-deps", "--pull", "never", "--wait", "--wait-timeout", "180",
+                        *self._slot_services(other, SLOT_WEB),
+                    )
+                    operation["phase"] = "web_started"
+                    write_json(self._operation_path, operation)
                 self._slot_ready(other, release_id)
-            except MaintenanceBlocked:
-                self.run("stop", "--timeout", "30", *self._slot_services(other, SLOT_WEB))
-                operation["phase"] = "failed_ready"
-                write_json(self._operation_path, operation)
-                raise
-            try:
                 self._proxy_require_ready(other)
-            except MaintenanceBlocked:
+            except Exception as error:
                 self.run("stop", "--timeout", "30", *self._slot_services(other, SLOT_WEB))
                 operation["phase"] = "failed_ready"
                 write_json(self._operation_path, operation)
-                raise
+                if isinstance(error, MaintenanceBlocked):
+                    raise
+                raise MaintenanceBlocked("Новый слот не прошёл проверку готовности.") from None
             operation["sessions"] = sorted(self._active_session_ids())
             write_json(self._operation_path, operation)
 
