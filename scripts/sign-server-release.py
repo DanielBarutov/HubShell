@@ -6,15 +6,21 @@ import subprocess
 from pathlib import Path
 
 from client_release import digest, parse_images, verify_signature
+from server_compatibility import compute_compatibility
 
 
-def sign_server_release(directory: Path, signing_key: Path) -> None:
+def sign_server_release(
+    directory: Path, signing_key: Path, repository: Path | None = None
+) -> None:
+    if repository is None:
+        repository = Path(__file__).resolve().parents[1]
     client = json.loads((directory / "release.json").read_bytes())
     value = {
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "releaseId": client["releaseId"],
         "commit": client["commit"],
         "images": parse_images((directory / "images.env").read_text()),
+        "compatibility": compute_compatibility(repository),
     }
     path = directory / "server-release.json"
     with path.open("xb") as output:
@@ -44,5 +50,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory", type=Path, required=True)
     parser.add_argument("--signing-key", type=Path, required=True)
+    parser.add_argument("--repository", type=Path, default=None)
     args = parser.parse_args()
-    sign_server_release(args.directory, args.signing_key)
+    sign_server_release(args.directory, args.signing_key, args.repository)

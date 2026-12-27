@@ -13,6 +13,8 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+from server_compatibility import validate_compatibility
+
 IMAGE_ROOT = "ghcr.io/danielbarutov/hubshell"
 COMPONENTS = {"BACKEND": "backend", "FRONTEND": "frontend", "STEAM_GUEST": "steam-guest"}
 COMPONENT_FILES = {"gui": "HubShell.exe", "watchdog": "HubShell.Watchdog.exe"}
@@ -190,6 +192,24 @@ def verify_signature(manifest: Path, signature: Path, public_key: Path) -> None:
     )
 
 
+def validate_server_manifest(server: object, expected_release: str, commit: str) -> None:
+    version = server.get("schemaVersion") if isinstance(server, dict) else None
+    keys = {"schemaVersion", "releaseId", "commit", "images"}
+    if type(version) is int and version == 2:
+        keys.add("compatibility")
+    if (
+        type(version) is not int
+        or version not in (1, 2)
+        or set(server) != keys
+        or server.get("releaseId") != expected_release
+        or server.get("commit") != commit
+    ):
+        raise ValueError("Server and client must belong to the same signed release")
+    validate_images(server["images"])
+    if version == 2:
+        validate_compatibility(server["compatibility"])
+
+
 def verify_bundle(directory: Path, expected_release: str, public_key: Path) -> dict:
     release_id(expected_release)
     for name, limit in LIMITS.items():
@@ -201,15 +221,7 @@ def verify_bundle(directory: Path, expected_release: str, public_key: Path) -> d
     client = json.loads((directory / "release.json").read_bytes())
     server = json.loads((directory / "server-release.json").read_bytes())
     components = validate_client_manifest(client, expected_release)
-    if (
-        not isinstance(server, dict)
-        or set(server) != {"schemaVersion", "releaseId", "commit", "images"}
-        or server.get("schemaVersion") != 1
-        or server.get("releaseId") != expected_release
-        or server.get("commit") != client["commit"]
-    ):
-        raise ValueError("Server and client must belong to the same signed release")
-    validate_images(server["images"])
+    validate_server_manifest(server, expected_release, client["commit"])
     archive_path = directory / "HubShell.zip"
     if (
         client["archiveBytes"] != archive_path.stat().st_size
