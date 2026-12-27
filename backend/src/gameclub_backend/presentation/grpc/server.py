@@ -67,6 +67,18 @@ def create_grpc_server_credentials(settings: Settings) -> grpc.ServerCredentials
     )
 
 
+def grpc_server_options(settings: Settings) -> list[tuple[str, int]]:
+    if not settings.grpc_max_connection_age_ms:
+        return []
+    return [
+        ("grpc.max_connection_age_ms", settings.grpc_max_connection_age_ms),
+        (
+            "grpc.max_connection_age_grace_ms",
+            min(settings.grpc_max_connection_age_ms, 60_000),
+        ),
+    ]
+
+
 def create_server(
     settings: Settings,
     resources: InfrastructureResources | None = None,
@@ -82,7 +94,7 @@ def create_server(
         interceptors.append(GrpcMetricsInterceptor("gameclub-backend-grpc"))
     # gRPC has no default send cap: DownloadWallpaper fits with protobuf overhead
     # without raising the default receive limit for incoming RPCs.
-    server = grpc.aio.server(interceptors=interceptors)
+    server = grpc.aio.server(interceptors=interceptors, options=grpc_server_options(settings))
 
     # gRPC служит границей для устройств и нативного клиента. Операторский CRUD
     # остаётся в HTTP BFF; protobuf-сообщения сохраняются для совместимости и
