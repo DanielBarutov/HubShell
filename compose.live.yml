@@ -279,6 +279,8 @@ services:
       STEAM_GUEST_MASTER_KEY: ${STEAM_GUEST_MASTER_KEY:?Set STEAM_GUEST_MASTER_KEY to base64-encoded 32 random bytes}
       STEAM_GUEST_ADMIN_KEY: ${STEAM_GUEST_ADMIN_KEY:?Set STEAM_GUEST_ADMIN_KEY}
       STEAM_GUEST_STATION_KEY_PEPPER: ${STEAM_GUEST_STATION_KEY_PEPPER:?Set STEAM_GUEST_STATION_KEY_PEPPER}
+      STEAM_GUEST_INIT_SCHEMA: "false"
+      STEAM_GUEST_ENABLE_BACKGROUND_WORKER: "false"
     depends_on: &steam-guest-deps
       steam-guest-postgres:
         condition: service_healthy
@@ -293,6 +295,33 @@ services:
 
   steam-guest-server-b:
     <<: *steam-guest-a
+
+  steam-guest-worker-a: &steam-guest-worker-a
+    image: ${HUBSHELL_STEAM_GUEST_IMAGE:?Set immutable image reference from images.env}
+    pull_policy: always
+    environment:
+      <<: *steam-guest-environment
+      STEAM_GUEST_INIT_SCHEMA: "false"
+      STEAM_GUEST_ENABLE_BACKGROUND_WORKER: "true"
+    depends_on: *steam-guest-deps
+    healthcheck: *steam-guest-healthcheck
+    restart: unless-stopped
+    networks: {default: {}}
+
+  steam-guest-worker-b:
+    <<: *steam-guest-worker-a
+
+  steam-guest-init:
+    image: ${HUBSHELL_STEAM_GUEST_IMAGE:?Set immutable image reference from images.env}
+    pull_policy: always
+    environment:
+      <<: *steam-guest-environment
+      STEAM_GUEST_INIT_SCHEMA: "true"
+      STEAM_GUEST_ENABLE_BACKGROUND_WORKER: "false"
+      STEAM_GUEST_EXIT_AFTER_INIT: "true"
+    depends_on: *steam-guest-deps
+    restart: "no"
+    networks: {default: {}}
 
 networks:
   operator-proxy-a:

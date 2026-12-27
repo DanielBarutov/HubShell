@@ -23,6 +23,7 @@ SLOT_WEB = ("backend-http", "backend-grpc", "frontend", "steam-guest-server")
 SLOT_BACKGROUND = (
     "worker", "analytics-worker", "meter-worker", "scheduler",
     "v2-server-outbox", "v2-client-facts", "v2-confirmed-analytics",
+    "steam-guest-worker",
 )
 PROXY_BACKENDS = ("http_slots", "frontend_slots", "grpc_slots", "steam_slots")
 GRPC_HEALTH = (
@@ -278,10 +279,12 @@ class ComposeServer:
             **{role: "HUBSHELL_BACKEND_IMAGE" for role in SLOT_WEB + SLOT_BACKGROUND},
             "frontend": "HUBSHELL_FRONTEND_IMAGE",
             "steam-guest-server": "HUBSHELL_STEAM_GUEST_IMAGE",
+            "steam-guest-worker": "HUBSHELL_STEAM_GUEST_IMAGE",
         }
         expected = {
             **{role: role_images[role] for role in SLOT_WEB},
             "backend-migrate": "HUBSHELL_BACKEND_IMAGE",
+            "steam-guest-init": "HUBSHELL_STEAM_GUEST_IMAGE",
         }
         for slot in ("a", "b"):
             expected.update({f"{role}-{slot}": key for role, key in role_images.items()})
@@ -474,6 +477,7 @@ class ComposeServer:
         revision = self._db_revision()
         if revision != compatibility["databaseRevision"]:
             raise MaintenanceBlocked("Ревизия БД не совпадает с целевым образом.")
+        self.run("run", "--rm", "--no-deps", "steam-guest-init")
 
         slot_a = self._slot_services("a")
         try:

@@ -217,6 +217,7 @@ def main() -> None:
             "backend-grpc",
             "frontend",
             "steam-guest-server",
+            "steam-guest-worker",
             "worker",
             "analytics-worker",
             "meter-worker",
@@ -227,7 +228,9 @@ def main() -> None:
         )
         for suffix in ("a", "b")
     ]
-    assert set(live["services"]) == set(lan["services"]) | set(slots) | {"edge-proxy"}
+    assert set(live["services"]) == set(lan["services"]) | set(slots) | {
+        "edge-proxy", "steam-guest-init",
+    }
     for name, base in lan["services"].items():
         for key in ("image", "command", "ports", "networks", "volumes"):
             assert live["services"][name].get(key) == base.get(key), (name, key)
@@ -284,24 +287,42 @@ def main() -> None:
             "HUBSHELL_FRONTEND_IMAGE"
             if slot.startswith("frontend-")
             else "HUBSHELL_STEAM_GUEST_IMAGE"
-            if slot.startswith("steam-guest-server-")
+            if slot.startswith(("steam-guest-server-", "steam-guest-worker-"))
             else "HUBSHELL_BACKEND_IMAGE"
         )
         assert live["services"][slot]["image"] == images[image_key], slot
 
     base_steam = lan["services"]["steam-guest-server"]
+    steam_env = {
+        **base_steam["environment"],
+        "STEAM_GUEST_INIT_SCHEMA": "false",
+        "STEAM_GUEST_ENABLE_BACKGROUND_WORKER": "false",
+    }
     for suffix in ("a", "b"):
         steam = live["services"][f"steam-guest-server-{suffix}"]
-        for key in (
-            "image",
-            "pull_policy",
-            "environment",
-            "depends_on",
-            "healthcheck",
-            "restart",
-        ):
+        for key in ("image", "pull_policy", "depends_on", "healthcheck", "restart"):
             assert steam.get(key) == base_steam.get(key), (suffix, key)
+        assert steam["environment"] == steam_env, suffix
         assert steam["networks"] == {"default": {}}
+        worker = live["services"][f"steam-guest-worker-{suffix}"]
+        for key in ("image", "pull_policy", "depends_on", "healthcheck", "restart"):
+            assert worker.get(key) == base_steam.get(key), (suffix, key)
+        assert worker["environment"] == {
+            **steam_env, "STEAM_GUEST_ENABLE_BACKGROUND_WORKER": "true",
+        }, suffix
+        assert worker["networks"] == {"default": {}}
+        assert not worker.get("ports")
+    init = live["services"]["steam-guest-init"]
+    assert init["image"] == images["HUBSHELL_STEAM_GUEST_IMAGE"]
+    assert init["pull_policy"] == base_steam["pull_policy"]
+    assert init["depends_on"] == base_steam["depends_on"]
+    assert init["environment"] == {
+        **steam_env,
+        "STEAM_GUEST_INIT_SCHEMA": "true",
+        "STEAM_GUEST_EXIT_AFTER_INIT": "true",
+    }
+    assert init["restart"] == "no" and init["networks"] == {"default": {}}
+    assert not init.get("ports")
 
     static_ips = {
         "frontend-a": ("operator-proxy-a", "172.30.252.2"),
@@ -350,6 +371,10 @@ def main() -> None:
         assert section in proxy_cfg, section
     assert "stats socket 172.30.254.2:8404" in proxy_cfg
     assert "__W_A__" in proxy_cfg and "__W_B__" in proxy_cfg
+    assert "option forwardfor if-none" not in proxy_cfg
+    for section in ("frontend public_http", "frontend public_frontend", "frontend public_steam"):
+        assert f"{section}\n" in proxy_cfg
+        assert "option forwardfor\n" in proxy_cfg.split(f"{section}\n", 1)[1].split("\n\n", 1)[0], section
     entrypoint = root / "deploy/live/entrypoint.sh"
     assert os.access(entrypoint, os.X_OK)
     assert "invalid live slot" in entrypoint.read_text()
