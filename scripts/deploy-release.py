@@ -261,6 +261,7 @@ def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
     state_path = root / "live-state.json"
     operation_path = root / "live-operation.json"
     resume_prepared = False
+    resume_finalizing = False
     resume_committing = False
     if prepare:
         if state_path.exists():
@@ -268,7 +269,11 @@ def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
                 state = json.loads(state_path.read_bytes())
             except (ValueError, OSError):
                 raise MaintenanceBlocked("Live-слот уже подготовлен.") from None
-            if state.get("slot") not in {"a", "b"} or state.get("release_id") != version:
+            if (
+                state.get("slot") not in {"a", "b"}
+                or state.get("release_id") != version
+                or not isinstance(state.get("images"), dict)
+            ):
                 raise MaintenanceBlocked("Live-слот уже подготовлен.")
             resume_prepared = True
         bundle = download_release(version, mirror_directory(), args.public_key)
@@ -302,11 +307,12 @@ def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
     report = job / "server-stage.json"
     saved = json.loads(report.read_bytes()) if report.exists() else {}
     if resume_prepared:
-        if (
+        if report.exists() and (
             not _live_report_matches(state, saved, version, images)
             or saved.get("release_id") != version
         ):
             raise MaintenanceBlocked("Live-слот уже подготовлен.")
+        resume_finalizing = not report.exists()
     elif not prepare and report.exists() and not _live_report_matches(state, saved, version, images):
         raise ValueError("Ранее сохранённый отчёт не соответствует активному слоту.")
     # shortcut: без готового отчёта фазу и журнал разбирает server.update_live при восстановлении
@@ -335,7 +341,9 @@ def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
     server = ComposeServer(repository, args.env_file, job, images, live=True, state_root=root)
     try:
         if prepare:
-            if resume_prepared:
+            if resume_finalizing:
+                server.finalize_prepared_live(version, smoke)
+            elif resume_prepared:
                 smoke()
             else:
                 server.prepare_live(version, smoke)
