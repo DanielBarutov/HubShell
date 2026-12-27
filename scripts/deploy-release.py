@@ -261,6 +261,8 @@ def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
     version = release_id(args.release_id)
     state_path = root / "live-state.json"
     operation_path = root / "live-operation.json"
+    unfinished_operation = "Незавершённая live-операция не соответствует активному слоту."
+    operation = None
     job = root / version
     resume_prepared = False
     resume_finalizing = False
@@ -309,6 +311,27 @@ def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
         ):
             raise MaintenanceBlocked("Некорректное состояние live-слота.")
         previous = release_id(state["release_id"])
+        if operation_path.exists():
+            try:
+                operation = json.loads(operation_path.read_bytes())
+            except (ValueError, OSError):
+                raise MaintenanceBlocked(unfinished_operation) from None
+            if (
+                isinstance(operation, dict)
+                and operation.get("release_id") == version
+                and operation.get("phase") in {"committing", "rolling_back"}
+                and state["release_id"] == version
+                and state["slot"] == operation.get("to_slot")
+            ):
+                if (
+                    operation.get("from_slot") in {"a", "b"}
+                    and operation["from_slot"] != operation["to_slot"]
+                    and isinstance(operation.get("from_release_id"), str)
+                ):
+                    # shortcut: повтор после обновления live-state должен сверить исходную пару из журнала
+                    previous = release_id(operation["from_release_id"])
+                else:
+                    raise MaintenanceBlocked(unfinished_operation)
         mirror = mirror_directory()
         previous_bundle = download_release(previous, mirror, args.public_key)
         bundle = download_release(version, mirror, args.public_key)
@@ -322,13 +345,7 @@ def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
     if job.is_symlink():
         raise ValueError("CD job cannot be a symlink")
     report = job / LIVE_STAGE
-    operation = None
-    unfinished_operation = "Незавершённая live-операция не соответствует активному слоту."
-    if not prepare and operation_path.exists():
-        try:
-            operation = json.loads(operation_path.read_bytes())
-        except (ValueError, OSError):
-            raise MaintenanceBlocked(unfinished_operation) from None
+    if not prepare and operation is not None:
         if not isinstance(operation, dict):
             raise MaintenanceBlocked(unfinished_operation)
         phase = operation.get("phase")

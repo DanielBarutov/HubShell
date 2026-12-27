@@ -690,8 +690,8 @@ class DeployLiveTests(unittest.TestCase):
         write_json(
             self.root / "live-operation.json",
             {
-                "release_id": "v-new", "from_slot": "a", "to_slot": "b",
-                "phase": "committing",
+                "release_id": "v-new", "from_slot": "a", "from_release_id": "v-old",
+                "to_slot": "b", "phase": "committing",
             },
         )
         with self.patches():
@@ -985,7 +985,10 @@ class DeployLiveTests(unittest.TestCase):
         )
         write_json(
             self.root / "live-operation.json",
-            {"release_id": "v-new", "from_slot": "a", "to_slot": "b", "phase": "rolling_back"},
+            {
+                "release_id": "v-new", "from_slot": "a", "from_release_id": "v-old",
+                "to_slot": "b", "phase": "rolling_back",
+            },
         )
         def update_live(server, version, smoke):
             server.calls.append(("update_live", version))
@@ -1095,7 +1098,10 @@ class DeployLiveTests(unittest.TestCase):
         job = self.root / "v-new"
         job.mkdir()
         (job / LIVE_STAGE).write_text("{")
-        operation = {"release_id": "v-new", "from_slot": "a", "to_slot": "b", "phase": "committing"}
+        operation = {
+            "release_id": "v-new", "from_slot": "a", "from_release_id": "v-old",
+            "to_slot": "b", "phase": "committing",
+        }
         original = FakeLiveServer.update_live
 
         for label, fail in (("update_live blocked", True), ("update_live completes", False)):
@@ -1246,6 +1252,49 @@ class DeployLiveTests(unittest.TestCase):
                 self.persist.assert_not_called()
                 self.sync.assert_not_called()
                 self.assertFalse((job / "report.json").exists())
+
+    def assert_retry_loads_original_release(self, phase):
+        old, new = copy.deepcopy(self.old), copy.deepcopy(self.new)
+        old["server"]["compatibility"]["backendProtocol"] = 1
+        old["client"].update(minBackendProtocol=1, maxBackendProtocol=2)
+        new["server"]["compatibility"]["backendProtocol"] = 2
+        self.write_state("v-new", "b", new["server"]["images"])
+        write_json(
+            self.root / "live-operation.json",
+            {
+                "release_id": "v-new", "from_slot": "a", "from_release_id": "v-old",
+                "to_slot": "b", "phase": phase,
+            },
+        )
+        with self.patches({"v-old": old, "v-new": new}):
+            deploy_live(self.args, self.root)
+        self.assertEqual([version for version, _ in self.downloads], ["v-old", "v-new"])
+        self.assertEqual(self.servers[0].calls, [("update_live", "v-new")])
+        self.assertEqual(
+            json.loads((self.root / "live-operation.json").read_bytes())["phase"], "completed"
+        )
+        self.assert_published("v-new")
+
+    def test_committing_retry_after_state_update_loads_original_release(self):
+        self.assert_retry_loads_original_release("committing")
+
+    def test_rolling_back_retry_after_state_update_loads_original_release(self):
+        self.assert_retry_loads_original_release("rolling_back")
+
+    def test_incompatible_retry_operation_blocks_before_download(self):
+        self.write_state("v-new", "b")
+        for label, operation in (
+            ("missing from_release_id", {"release_id": "v-new", "from_slot": "a", "to_slot": "b", "phase": "committing"}),
+            ("invalid from_release_id", {"release_id": "v-new", "from_slot": "a", "from_release_id": 1, "to_slot": "b", "phase": "rolling_back"}),
+        ):
+            with self.subTest(label=label):
+                self.downloads.clear()
+                write_json(self.root / "live-operation.json", operation)
+                with self.patches():
+                    with self.assertRaises((MaintenanceBlocked, ValueError)):
+                        deploy_live(self.args, self.root)
+                self.assertEqual(self.downloads, [])
+                self.assertEqual(self.servers, [])
 
 
 class RequestedDeploymentModeTests(unittest.TestCase):
