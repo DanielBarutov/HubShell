@@ -408,7 +408,10 @@ class FakeLiveServer:
 
     def prepare_live(self, version, smoke):
         result = self._stage("prepare_live", version, smoke)
-        write_json(self.state_root / "live-state.json", {"schemaVersion": 1, "slot": "a", "release_id": version})
+        write_json(
+            self.state_root / "live-state.json",
+            {"schemaVersion": 1, "slot": "a", "release_id": version, "images": self.images},
+        )
         write_json(
             self.job / "server-stage.json",
             {"release_id": version, "images": self.images, "ready": True, "live": True, "slot": "a"},
@@ -416,7 +419,22 @@ class FakeLiveServer:
         return result
 
     def update_live(self, version, smoke):
-        return self._stage("update_live", version, smoke)
+        result = self._stage("update_live", version, smoke)
+        state_path = self.state_root / "live-state.json"
+        state = json.loads(state_path.read_bytes())
+        operation_path = self.state_root / "live-operation.json"
+        operation = json.loads(operation_path.read_bytes()) if operation_path.exists() else {}
+        slot = (
+            operation["to_slot"] if operation.get("phase") == "committing"
+            else ("b" if state["slot"] == "a" else "a")
+        )
+        write_json(state_path, {**state, "slot": slot, "release_id": version, "images": self.images})
+        write_json(operation_path, {**operation, "release_id": version, "to_slot": slot, "phase": "completed"})
+        write_json(
+            self.job / "server-stage.json",
+            {"release_id": version, "images": self.images, "ready": True, "live": True, "slot": slot},
+        )
+        return result
 
     def update_idle(self, smoke):
         self.calls.append(("update_idle",))
@@ -454,9 +472,11 @@ class DeployLiveTests(unittest.TestCase):
         self.addCleanup(env.stop)
         self.addCleanup(self.temporary.cleanup)
 
-    def write_state(self):
+    def write_state(self, release="v-old", slot="a", images=None):
+        if images is None:
+            images = self.old["server"]["images"] if release == "v-old" else self.new["server"]["images"]
         (self.root / "live-state.json").write_text(
-            json.dumps({"schemaVersion": 1, "slot": "a", "release_id": "v-old"})
+            json.dumps({"schemaVersion": 1, "slot": slot, "release_id": release, "images": images})
         )
 
     def patches(self, bundles=None):
@@ -596,11 +616,14 @@ class DeployLiveTests(unittest.TestCase):
         self.assert_published("v-new")
 
     def test_completed_server_stage_is_not_repeated(self):
-        self.write_state()
+        self.write_state("v-new", "b")
         job = self.root / "v-new"
         job.mkdir()
         (job / "server-stage.json").write_text(
-            json.dumps({"ready": True, "images": self.new["server"]["images"], "live": True})
+            json.dumps({
+                "release_id": "v-new", "slot": "b",
+                "ready": True, "images": self.new["server"]["images"], "live": True,
+            })
         )
         with self.patches():
             deploy_live(self.args, self.root)
@@ -608,18 +631,88 @@ class DeployLiveTests(unittest.TestCase):
         self.assertEqual(self.backend.ready_checks, 1)
         self.assert_published("v-new")
 
+    def test_committing_operation_finishes_before_publishing_existing_stage(self):
+        self.write_state("v-new", "b")
+        job = self.root / "v-new"
+        job.mkdir()
+        write_json(
+            job / "server-stage.json",
+            {
+                "release_id": "v-new", "slot": "b", "ready": True, "live": True,
+                "images": self.new["server"]["images"],
+            },
+        )
+        write_json(
+            self.root / "live-operation.json",
+            {
+                "release_id": "v-new", "from_slot": "a", "to_slot": "b",
+                "phase": "committing",
+            },
+        )
+        with self.patches():
+            deploy_live(self.args, self.root)
+        self.assertEqual(self.servers[0].calls, [("update_live", "v-new")])
+        self.assertEqual(
+            json.loads((self.root / "live-operation.json").read_bytes())["phase"], "completed"
+        )
+        self.assert_published("v-new")
+
+    def test_stale_server_stage_is_rejected_before_publishing(self):
+        self.write_state()
+        job = self.root / "v-new"
+        job.mkdir()
+        write_json(
+            job / "server-stage.json",
+            {
+                "release_id": "v-new", "slot": "a", "ready": True, "live": True,
+                "images": self.new["server"]["images"],
+            },
+        )
+        with self.patches():
+            with self.assertRaisesRegex(ValueError, "не соответствует активному слоту"):
+                deploy_live(self.args, self.root)
+        self.persist.assert_not_called()
+        self.sync.assert_not_called()
+        self.assertFalse((job / "report.json").exists())
+
+    def test_unfinished_operation_of_other_release_blocks_before_publishing(self):
+        self.write_state("v-new", "b")
+        job = self.root / "v-new"
+        job.mkdir()
+        write_json(
+            job / "server-stage.json",
+            {
+                "release_id": "v-new", "slot": "b", "ready": True, "live": True,
+                "images": self.new["server"]["images"],
+            },
+        )
+        write_json(
+            self.root / "live-operation.json",
+            {"release_id": "v-old", "to_slot": "b", "phase": "committing"},
+        )
+        with self.patches():
+            with self.assertRaisesRegex(MaintenanceBlocked, "Незавершённая live-операция"):
+                deploy_live(self.args, self.root)
+        self.assertEqual(self.servers, [])
+        self.persist.assert_not_called()
+        self.sync.assert_not_called()
+        self.assertFalse((job / "report.json").exists())
+
     def test_failed_live_smoke_preserves_successful_report(self):
         """
         Проверяет, что повторный запуск уже развёрнутого выпуска с упавшей
         smoke-проверкой не перезаписывает сохранённый успешный отчёт.
         """
-        self.write_state()
+        self.write_state("v-new", "b")
         job = self.root / "v-new"
         job.mkdir()
         report = {"phase": "completed", "success": True, "live": True, "release_id": "v-new"}
         (job / "report.json").write_text(json.dumps(report))
         (job / "server-stage.json").write_text(
-            json.dumps({"ready": True, "images": self.new["server"]["images"], "live": True})
+            json.dumps({
+                "release_id": "v-new", "slot": "b",
+                "ready": True, "images": self.new["server"]["images"], "live": True,
+            })
         )
         not_ready = lambda method, path, body=None: {"status": "not_ready"}
         with self.patches(), patch.object(self.backend, "request", side_effect=not_ready):
