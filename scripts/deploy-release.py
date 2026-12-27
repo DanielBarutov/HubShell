@@ -336,12 +336,17 @@ def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
             if operation.get("release_id") == version:
                 resume_rolling_back = True
         elif phase == "committing":
-            if (
-                operation.get("release_id") == version
-                and state.get("release_id") == version
-                and state["slot"] == operation.get("to_slot")
+            if operation.get("release_id") == version and (
+                (
+                    state.get("release_id") == version
+                    and state["slot"] == operation.get("to_slot")
+                )
+                or (
+                    state.get("release_id") == operation.get("from_release_id")
+                    and state["slot"] == operation.get("from_slot")
+                )
             ):
-                # shortcut: при committing live-stage.json может быть битым; проверку выполняет update_live
+                # shortcut: при committing live-stage.json может быть битым или отсутствовать; проверку выполняет update_live
                 resume_committing = True
             else:
                 raise MaintenanceBlocked(unfinished_operation)
