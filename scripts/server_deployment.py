@@ -415,15 +415,9 @@ class ComposeServer:
         except (ValueError, IndexError):
             raise MaintenanceBlocked(message) from None
 
-    def proxy_switch(self, slot: str) -> None:
-        self._require_live_enabled()
-        other = "b" if slot == "a" else "a"
-        for backend in PROXY_BACKENDS:
-            for target, weight in ((slot, 100), (other, 0)):
-                response = self.proxy_control(f"set server {backend}/slot-{target} weight {weight}")
-                if response.strip():
-                    raise MaintenanceBlocked("Прокси отклонил переключение.")
+    def _proxy_verify_active(self, slot: str) -> None:
         message = "Маршруты live-прокси не подтверждены."
+        other = "b" if slot == "a" else "a"
         try:
             header, rows = self._proxy_stat_rows(self.proxy_control("show stat"), message)
             pxname, svname, status_column = (
@@ -450,6 +444,16 @@ class ComposeServer:
                     raise ValueError("unexpected weight or status")
         except (ValueError, IndexError):
             raise MaintenanceBlocked(message) from None
+
+    def proxy_switch(self, slot: str) -> None:
+        self._require_live_enabled()
+        other = "b" if slot == "a" else "a"
+        for backend in PROXY_BACKENDS:
+            for target, weight in ((slot, 100), (other, 0)):
+                response = self.proxy_control(f"set server {backend}/slot-{target} weight {weight}")
+                if response.strip():
+                    raise MaintenanceBlocked("Прокси отклонил переключение.")
+        self._proxy_verify_active(slot)
         self.run(
             "exec",
             "-T",
@@ -637,6 +641,39 @@ class ComposeServer:
             {
                 "release_id": release_id, "images": self.images, "backup_restore_verified": True,
                 "ready": True, "live": True, "slot": "a",
+            },
+        )
+        return state
+
+    def finalize_prepared_live(self, release_id: str, smoke) -> dict:
+        self._require_live_enabled()
+        try:
+            state = json.loads(self._live_state_path.read_bytes())
+        except (ValueError, OSError):
+            raise MaintenanceBlocked("Некорректное состояние live-слота.") from None
+        if (
+            not isinstance(state, dict)
+            or state.get("schemaVersion") != 1
+            or state.get("slot") not in {"a", "b"}
+            or not isinstance(state.get("images"), dict)
+            or set(state["images"]) != set(self.images)
+            or state.get("release_id") != release_id
+        ):
+            raise MaintenanceBlocked("Некорректное состояние live-слота.")
+        slot = state["slot"]
+        self._verify_slot_images(slot, state["images"], SLOT_WEB)
+        self._slot_ready(slot, release_id)
+        self._proxy_verify_active(slot)
+        smoke()
+        write_json(
+            self.job / "server-stage.json",
+            {
+                "release_id": release_id,
+                "images": state["images"],
+                "backup_restore_verified": True,
+                "ready": True,
+                "live": True,
+                "slot": slot,
             },
         )
         return state
@@ -908,6 +945,7 @@ class ComposeServer:
                 operation["phase"] = "background_started"
                 write_json(self._operation_path, operation)
             self._verify_sessions(operation.get("sessions") or [])
+            self._proxy_verify_active(other)
             smoke()
         except Exception as error:
             self._rollback_live(state, operation, error)
