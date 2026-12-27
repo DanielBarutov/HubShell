@@ -316,6 +316,8 @@ def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
             str(args.token_file),
             "--expected-release-id",
             version,
+            "--live-state",
+            str(state_path),
         ],
         check=True,
     )

@@ -34,7 +34,22 @@ def docker_json(*args: str):
     return json.loads(result.stdout)
 
 
-def running_server() -> tuple[str, Path, list[dict]]:
+def live_slot(path: Path) -> str:
+    if path.is_symlink():
+        raise ValueError("Live state cannot be a symlink")
+    try:
+        slot = json.loads(path.read_bytes()).get("slot")
+    except (OSError, ValueError, AttributeError) as error:
+        raise ValueError("Invalid live state") from error
+    if slot not in {"a", "b"}:
+        raise ValueError("Invalid live slot")
+    return slot
+
+
+def running_server(live_state: Path | None = None) -> tuple[str, Path, list[dict]]:
+    service = "backend-http"
+    if live_state is not None:
+        service = f"backend-http-{live_slot(live_state)}"
     containers = subprocess.run(
         [
             "docker",
@@ -55,10 +70,11 @@ def running_server() -> tuple[str, Path, list[dict]]:
     primary = [
         item
         for item in values
-        if item["Config"].get("Labels", {}).get("com.docker.compose.service") == "backend-http"
+        if item["Config"].get("Labels", {}).get("com.docker.compose.service") == service
+        and (live_state is None or item["State"].get("Running") is True)
     ]
     if len(primary) != 1:
-        raise ValueError("Expected exactly one backend-http container")
+        raise ValueError(f"Expected exactly one {service} container")
     backend = primary[0]
     images = docker_json("image", "inspect", backend["Image"])
     version = release_id(images[0]["Config"].get("Labels", {}).get(RELEASE_LABEL, ""))
@@ -75,20 +91,25 @@ def running_server() -> tuple[str, Path, list[dict]]:
     return version, mirror, values
 
 
-def require_running_bundle(containers: list[dict], bundle: dict) -> None:
+def require_running_bundle(
+    containers: list[dict], bundle: dict, slot: str | None = None
+) -> None:
     expected = bundle["server"]["images"]
-    services = {"backend-http", "backend-grpc", "frontend", "steam-guest-server"}
     service_images = {
         "backend-http": "HUBSHELL_BACKEND_IMAGE",
         "backend-grpc": "HUBSHELL_BACKEND_IMAGE",
         "frontend": "HUBSHELL_FRONTEND_IMAGE",
         "steam-guest-server": "HUBSHELL_STEAM_GUEST_IMAGE",
     }
+    roles = {f"{name}-{slot}": name for name in service_images} if slot is not None else {}
+    services = set(roles) if slot is not None else set(service_images)
     seen = set()
     images = {}
     for container in containers:
         labels = container["Config"].get("Labels", {})
         service = labels.get("com.docker.compose.service")
+        if slot is not None and service not in services:
+            continue
         if (
             service == "backend-migrate"
             or labels.get("com.docker.compose.oneoff", "").lower() == "true"
@@ -99,9 +120,10 @@ def require_running_bundle(containers: list[dict], bundle: dict) -> None:
             if service in services:
                 raise ValueError("Application service uses an unapproved image")
             continue
-        if service in service_images and reference != expected[service_images[service]]:
+        role = roles.get(service, service)
+        if role in service_images and reference != expected[service_images[role]]:
             raise ValueError("Application service differs from its signed component")
-        if reference not in expected.values():
+        if slot is None and reference not in expected.values():
             raise ValueError("Running stack differs from the signed server release")
         state = container["State"]
         if (
@@ -216,6 +238,7 @@ def main() -> int:
     parser.add_argument("--token-file", type=Path, required=True)
     parser.add_argument("--expected-release-id", type=release_id)
     parser.add_argument("--accepted-release-id", action="append", default=[])
+    parser.add_argument("--live-state", type=Path, default=None)
     args = parser.parse_args()
     os.umask(0o077)
     if args.job_root.is_symlink():
@@ -232,14 +255,15 @@ def main() -> int:
         except BlockingIOError:
             print("HubShell client sync is already running")
             return 1 if args.expected_release_id else 0
-        version, mirror, containers = running_server()
+        version, mirror, containers = running_server(args.live_state)
         if args.expected_release_id and version != args.expected_release_id:
             raise ValueError("Running backend does not match the selected deployment release")
         bundle = download_release(version, mirror, args.public_key)
-        observed_version, observed_mirror, containers = running_server()
+        observed_version, observed_mirror, containers = running_server(args.live_state)
         if (observed_version, observed_mirror) != (version, mirror):
             raise ValueError("Server changed during download; retry after deployment finishes")
-        require_running_bundle(containers, bundle)
+        slot = live_slot(args.live_state) if args.live_state is not None else None
+        require_running_bundle(containers, bundle, slot)
         publish_mirror_key(mirror, args.public_key)
         directory = args.job_root / version
         if directory.is_symlink():
