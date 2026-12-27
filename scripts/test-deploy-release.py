@@ -747,7 +747,7 @@ class DeployLiveTests(unittest.TestCase):
         self.write_state()
         write_json(
             self.root / "live-operation.json",
-            {"release_id": "v-new", "from_slot": "a", "to_slot": "b", "phase": "rolling_back"},
+            {"release_id": "v-new", "from_slot": "a", "from_release_id": "v-old", "to_slot": "b", "phase": "rolling_back"},
         )
         original = FakeLiveServer.update_live
 
@@ -765,7 +765,7 @@ class DeployLiveTests(unittest.TestCase):
         self.write_state()
         write_json(
             self.root / "live-operation.json",
-            {"release_id": "v-new", "from_slot": "a", "to_slot": "b", "phase": "rolling_back"},
+            {"release_id": "v-new", "from_slot": "a", "from_release_id": "v-old", "to_slot": "b", "phase": "rolling_back"},
         )
         self.fail_next = True
         with self.patches():
@@ -1013,7 +1013,7 @@ class DeployLiveTests(unittest.TestCase):
         write_json(state_path, state)
         write_json(
             self.root / "live-operation.json",
-            {"release_id": "v-new", "from_slot": "a", "to_slot": "b", "phase": "rolling_back"},
+            {"release_id": "v-new", "from_slot": "a", "from_release_id": "v-old", "to_slot": "b", "phase": "rolling_back"},
         )
         def update_live(server, version, smoke):
             server.calls.append(("update_live", version))
@@ -1077,7 +1077,7 @@ class DeployLiveTests(unittest.TestCase):
         (job / LIVE_STAGE).write_bytes(b"{")
         write_json(
             self.root / "live-operation.json",
-            {"release_id": "v-new", "from_slot": "a", "to_slot": "b", "phase": "rolling_back"},
+            {"release_id": "v-new", "from_slot": "a", "from_release_id": "v-old", "to_slot": "b", "phase": "rolling_back"},
         )
 
         def update_live(server, version, smoke):
@@ -1281,6 +1281,28 @@ class DeployLiveTests(unittest.TestCase):
     def test_rolling_back_retry_after_state_update_loads_original_release(self):
         self.assert_retry_loads_original_release("rolling_back")
 
+    def test_missing_from_release_id_blocks_before_download(self):
+        for release, slot in (("v-old", "a"), ("v-new", "b")):
+            for phase in ("committing", "rolling_back"):
+                base = {"release_id": "v-new", "from_slot": "a", "to_slot": "b", "phase": phase}
+                for label, operation in (
+                    ("missing", dict(base)),
+                    ("null", {**base, "from_release_id": None}),
+                ):
+                    with self.subTest(state=(release, slot), phase=phase, label=label):
+                        self.write_state(release, slot)
+                        write_json(self.root / "live-operation.json", operation)
+                        with self.patches():
+                            with self.assertRaisesRegex(MaintenanceBlocked, "Некорректный журнал live-операции"):
+                                deploy_live(self.args, self.root)
+                        self.assertEqual(self.mirror_calls, 0)
+                        self.assertEqual(self.downloads, [])
+                        self.assertEqual(self.servers, [])
+                        self.checkout.assert_not_called()
+                        self.persist.assert_not_called()
+                        self.sync.assert_not_called()
+                        self.assertFalse((self.root / "v-new" / "report.json").exists())
+
     def test_incompatible_retry_operation_blocks_before_download(self):
         self.write_state("v-new", "b")
         for label, operation in (
@@ -1327,6 +1349,22 @@ class DeployLiveTests(unittest.TestCase):
                 {
                     "release_id": "v-new", "from_slot": "a", "from_release_id": "invalid id",
                     "to_slot": "b", "phase": "committing",
+                },
+                "Некорректный журнал live-операции",
+            ),
+            (
+                "from_slot list",
+                {
+                    "release_id": "v-new", "from_slot": [], "from_release_id": "v-old",
+                    "to_slot": "b", "phase": "committing",
+                },
+                "Некорректный журнал live-операции",
+            ),
+            (
+                "to_slot dict",
+                {
+                    "release_id": "v-new", "from_slot": "a", "from_release_id": "v-old",
+                    "to_slot": {}, "phase": "rolling_back",
                 },
                 "Некорректный журнал live-операции",
             ),

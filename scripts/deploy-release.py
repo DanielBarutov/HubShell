@@ -305,7 +305,8 @@ def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
         except (ValueError, OSError):
             raise MaintenanceBlocked("Некорректное состояние live-слота.") from None
         if (
-            state.get("slot") not in {"a", "b"}
+            not isinstance(state.get("slot"), str)
+            or state["slot"] not in {"a", "b"}
             or not isinstance(state.get("images"), dict)
             or not isinstance(state.get("release_id"), str)
         ):
@@ -320,6 +321,7 @@ def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
             if (
                 not isinstance(operation, dict)
                 or not isinstance(operation.get("phase"), str)
+                or not isinstance(operation.get("release_id"), str)
                 or operation["phase"] not in {
                     "prepare", "web_started", "failed_ready", "switching", "switched",
                     "old_background_stopped", "background_started", "committing",
@@ -328,33 +330,31 @@ def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
             ):
                 raise MaintenanceBlocked(invalid_operation)
             if operation["phase"] in {"committing", "rolling_back"}:
-                if operation.get("release_id") != version:
+                if operation["release_id"] != version:
                     raise MaintenanceBlocked("Незавершённая live-операция другого выпуска.")
                 from_slot, to_slot = operation.get("from_slot"), operation.get("to_slot")
                 from_release = operation.get("from_release_id")
                 if (
-                    from_slot not in {"a", "b"}
+                    not isinstance(from_slot, str)
+                    or not isinstance(to_slot, str)
+                    or from_slot not in {"a", "b"}
                     or to_slot not in {"a", "b"}
                     or from_slot == to_slot
+                    or not isinstance(from_release, str)
                 ):
                     raise MaintenanceBlocked(invalid_operation)
-                if from_release is not None:
-                    if not isinstance(from_release, str):
-                        raise MaintenanceBlocked(invalid_operation)
-                    try:
-                        release_id(from_release)
-                    except ValueError:
-                        raise MaintenanceBlocked(invalid_operation) from None
+                try:
+                    release_id(from_release)
+                except ValueError:
+                    raise MaintenanceBlocked(invalid_operation) from None
                 switched = state["release_id"] == version and state["slot"] == to_slot
-                pending = state["slot"] == from_slot and (
-                    from_release is None or state["release_id"] == from_release
-                )
-                if not (switched or pending) or (switched and from_release is None):
+                pending = state["slot"] == from_slot and state["release_id"] == from_release
+                if not (switched or pending):
                     raise MaintenanceBlocked(invalid_operation)
                 if switched:
                     # shortcut: повтор после обновления live-state должен сверить исходную пару из журнала
                     previous = from_release
-            elif operation.get("release_id") != version and operation["phase"] not in {
+            elif operation["release_id"] != version and operation["phase"] not in {
                 "completed", "rolled_back"
             }:
                 raise MaintenanceBlocked("Незавершённая live-операция другого выпуска.")
