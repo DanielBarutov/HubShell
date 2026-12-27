@@ -263,6 +263,9 @@ public sealed partial class V2GrpcBackendClient :
             },
             AccentColor: response.AccentColor,
             MaintenanceLiftEnabled: response.MaintenanceLiftEnabled,
+            CustomGameProcesses: response.CustomGameProcesses
+                .Select(item => new CustomGameProcessSnapshot(
+                    item.GameKey, item.ProcessName, item.Active, item.Revision)).ToArray(),
             WindowsRestrictions: response.WindowsRestrictions is { } restrictions
                 && Guid.TryParseExact(restrictions.Version, "D", out var version)
                 ? new WindowsRestrictionsSnapshot(

@@ -59,7 +59,10 @@ import type {
   BackendCashApproval,
   BackendCashShiftSchedule,
   BackendLoyaltyGame,
+  BackendLoyaltyProcess,
   BackendLoyaltyPromotion,
+  LoyaltyProcessActivePayload,
+  LoyaltyProcessPayload,
   LoyaltyPromotionPayload,
   BackendClientLoyalty,
 } from "./types";
@@ -1064,6 +1067,27 @@ export class GameClubApi {
 
   async listLoyaltyGames(): Promise<BackendLoyaltyGame[]> {
     return this.request<BackendLoyaltyGame[]>("/loyalty/games");
+  }
+
+  async listLoyaltyProcesses(): Promise<BackendLoyaltyProcess[]> {
+    return this.request<BackendLoyaltyProcess[]>("/loyalty/processes");
+  }
+
+  async createLoyaltyProcess(payload: LoyaltyProcessPayload): Promise<BackendLoyaltyProcess> {
+    return this.request<BackendLoyaltyProcess>("/loyalty/processes", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async updateLoyaltyProcess(
+    processId: string,
+    payload: LoyaltyProcessActivePayload,
+  ): Promise<BackendLoyaltyProcess> {
+    return this.request<BackendLoyaltyProcess>(`/loyalty/processes/${encodeURIComponent(processId)}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    });
   }
 
   async listLoyaltyPromotions(): Promise<BackendLoyaltyPromotion[]> {

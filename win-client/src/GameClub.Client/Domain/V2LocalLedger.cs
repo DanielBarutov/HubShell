@@ -745,7 +745,8 @@ public static class V2LocalLedgerEngine
         DateTimeOffset occurredAt,
         string gameKey,
         DateTimeOffset startedAt,
-        DateTimeOffset endedAt)
+        DateTimeOffset endedAt,
+        Func<string, bool>? isKnownGame = null)
     {
         if (IsDuplicate(ledger, actionId))
         {
@@ -756,7 +757,7 @@ public static class V2LocalLedgerEngine
         {
             throw new InvalidOperationException("Game launch interval requires a registered session");
         }
-        if (!KnownGames.IsKnown(gameKey))
+        if (!(isKnownGame ?? KnownGames.IsKnown)(gameKey))
         {
             throw new ArgumentException("Unknown game key", nameof(gameKey));
         }

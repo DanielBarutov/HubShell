@@ -488,7 +488,8 @@ public sealed class V2LocalLedgerCoordinator
         DateTimeOffset endedAt,
         V2LocalLedgerIdentity expectedLedger,
         Func<bool> isUserSession,
-        CancellationToken cancellationToken = default) =>
+        CancellationToken cancellationToken = default,
+        Func<string, bool>? isKnownGame = null) =>
         ApplyClientActionAsync(
             ledger => V2LocalLedgerEngine.RecordGameLaunchInterval(
                 ledger,
@@ -496,7 +497,8 @@ public sealed class V2LocalLedgerCoordinator
                 occurredAt,
                 gameKey,
                 startedAt,
-                endedAt),
+                endedAt,
+                isKnownGame),
             cancellationToken,
             expectedLedger: expectedLedger,
             isUserSession: isUserSession,

@@ -1085,6 +1085,20 @@ export type BackendLoyaltyGame = {
   title: string;
 };
 
+export type BackendLoyaltyProcess = {
+  id: string;
+  key: string;
+  title: string;
+  process_name: string;
+  active: boolean;
+  created_at: string;
+  updated_at: string;
+};
+
+export type LoyaltyProcessPayload = Pick<BackendLoyaltyProcess, "title" | "process_name">;
+
+export type LoyaltyProcessActivePayload = Pick<BackendLoyaltyProcess, "active">;
+
 export type LoyaltyCondition = "game_time" | "total_time" | "visits" | "streak" | "spend";
 
 export type BackendLoyaltyPromotion = {

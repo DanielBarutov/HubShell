@@ -1,7 +1,7 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ApiError, GameClubApi } from "../../api";
-import type { BackendLoyaltyPromotion } from "../../api";
+import type { BackendLoyaltyProcess, BackendLoyaltyPromotion } from "../../api";
 import { LoyaltyPromotionsSettings } from "./LoyaltyPromotionsSettings";
 
 const games = [{ key: "cs2", title: "CS2" }];
@@ -40,13 +40,26 @@ const existing: BackendLoyaltyPromotion = {
   updated_at: "2026-12-22T09:00:00Z",
 };
 
+const customProcess: BackendLoyaltyProcess = {
+  id: "proc-1",
+  key: "custom-0123456789abcdef",
+  title: "PUBG",
+  process_name: "pubg.exe",
+  active: true,
+  created_at: "2026-12-22T09:00:00Z",
+  updated_at: "2026-12-22T09:00:00Z",
+};
+
 function setup() {
   const api = new GameClubApi("/api/v1");
   const listGames = vi.spyOn(api, "listLoyaltyGames").mockResolvedValue(games);
   const listPromotions = vi.spyOn(api, "listLoyaltyPromotions").mockResolvedValue([]);
+  const listProcesses = vi.spyOn(api, "listLoyaltyProcesses").mockResolvedValue([]);
   const create = vi.spyOn(api, "createLoyaltyPromotion").mockResolvedValue(saved);
   const update = vi.spyOn(api, "updateLoyaltyPromotion").mockResolvedValue(saved);
-  return { api, listGames, listPromotions, create, update };
+  const createProcess = vi.spyOn(api, "createLoyaltyProcess").mockResolvedValue(customProcess);
+  const updateProcess = vi.spyOn(api, "updateLoyaltyProcess").mockResolvedValue({ ...customProcess, active: false });
+  return { api, listGames, listPromotions, listProcesses, create, update, createProcess, updateProcess };
 }
 
 async function openNewPromotion() {
@@ -325,5 +338,127 @@ describe("Настройка заданий", () => {
     expect(screen.getByRole("button", { name: "Новое задание" })).toBeEnabled();
     expect(listGames).toHaveBeenCalledTimes(2);
     expect(listPromotions).toHaveBeenCalledTimes(2);
+  });
+
+  it("показывает свои процессы и блокирует повторное переключение во время запроса", async () => {
+    const { api, listProcesses, updateProcess } = setup();
+    listProcesses.mockResolvedValue([customProcess]);
+    let resolveUpdate!: (value: BackendLoyaltyProcess) => void;
+    updateProcess.mockImplementationOnce(() => new Promise<BackendLoyaltyProcess>((resolve) => { resolveUpdate = resolve; }));
+    render(<LoyaltyPromotionsSettings api={api} />);
+
+    expect(await screen.findByText(/pubg.exe · Включён/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Отключить" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Отключить" }));
+
+    expect(updateProcess).toHaveBeenCalledWith("proc-1", { active: false });
+    expect(screen.getByRole("button", { name: "Обновляем…" })).toBeDisabled();
+    await act(async () => { resolveUpdate({ ...customProcess, active: false }); });
+    expect(await screen.findByText(/pubg.exe · Отключён/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Включить" })).toBeEnabled();
+  });
+
+  it("добавляет свой процесс, очищает форму и сразу предлагает его в условии «Время в игре»", async () => {
+    const { api, createProcess } = setup();
+    render(<LoyaltyPromotionsSettings api={api} />);
+    expect(await screen.findByText("Свои процессы пока не добавлены")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Добавить процесс" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("Укажите название и процесс Windows.");
+    expect(createProcess).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText("Название процесса"), { target: { value: "PUBG" } });
+    fireEvent.change(screen.getByLabelText("Процесс Windows"), { target: { value: "pubg.exe" } });
+    fireEvent.click(screen.getByRole("button", { name: "Добавить процесс" }));
+
+    expect(await screen.findByText(/pubg.exe · Включён/)).toBeInTheDocument();
+    expect(createProcess).toHaveBeenCalledWith({ title: "PUBG", process_name: "pubg.exe" });
+    expect(screen.getByLabelText("Название процесса")).toHaveValue("");
+    expect(screen.getByLabelText("Процесс Windows")).toHaveValue("");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Новое задание" }));
+    expect(screen.getByRole("combobox", { name: "Игра" })).toHaveTextContent("PUBG");
+  });
+
+  it("ошибка 503 процессов не скрывает задания, их редактор и восстанавливается по своему повтору", async () => {
+    const { api, listPromotions, listGames, listProcesses } = setup();
+    listPromotions.mockResolvedValue([saved]);
+    listGames.mockResolvedValue([...games, { key: customProcess.key, title: customProcess.title }]);
+    listProcesses
+      .mockRejectedValueOnce(new ApiError(503, "Сбой списка процессов"))
+      .mockResolvedValue([customProcess]);
+    render(<LoyaltyPromotionsSettings api={api} />);
+
+    expect(await screen.findByText("За CS2")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Новое задание" })).toBeEnabled();
+    const region = screen.getByRole("region", { name: "Свои процессы" });
+    expect(within(region).getByRole("alert")).toHaveTextContent("Сбой списка процессов");
+    expect(within(region).queryByText("Свои процессы пока не добавлены")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Изменить" }));
+    expect(screen.getByRole("heading", { name: "Изменение задания" })).toBeInTheDocument();
+    fireEvent.click(within(region).getByRole("button", { name: "Загрузить заново" }));
+
+    expect(await within(region).findByText(/pubg.exe · Включён/)).toBeInTheDocument();
+    expect(within(region).queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Изменение задания" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Название")).toHaveValue("За CS2");
+    expect(listProcesses).toHaveBeenCalledTimes(2);
+  });
+
+  it("показывает отказ 403 загрузки процессов в своём блоке, не блокируя задания", async () => {
+    const { api, listPromotions, listProcesses } = setup();
+    listPromotions.mockResolvedValue([saved]);
+    listProcesses.mockRejectedValueOnce(new ApiError(403, "Forbidden"));
+    render(<LoyaltyPromotionsSettings api={api} />);
+
+    expect(await screen.findByText("За CS2")).toBeInTheDocument();
+    const region = screen.getByRole("region", { name: "Свои процессы" });
+    expect(await within(region).findByRole("alert")).toHaveTextContent("Нет доступа к настройке заданий");
+    expect(screen.getByRole("button", { name: "Новое задание" })).toBeEnabled();
+    fireEvent.click(within(region).getByRole("button", { name: "Загрузить заново" }));
+    expect(await within(region).findByText("Свои процессы пока не добавлены")).toBeInTheDocument();
+  });
+
+  it("показывает ошибку добавления процесса без ложного успеха", async () => {
+    const { api, createProcess } = setup();
+    createProcess.mockRejectedValueOnce(new ApiError(409, "Процесс уже добавлен"));
+    render(<LoyaltyPromotionsSettings api={api} />);
+    expect(await screen.findByText("Свои процессы пока не добавлены")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Название процесса"), { target: { value: "PUBG" } });
+    fireEvent.change(screen.getByLabelText("Процесс Windows"), { target: { value: "pubg.exe" } });
+    fireEvent.click(screen.getByRole("button", { name: "Добавить процесс" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Процесс уже добавлен");
+    expect(screen.queryByText(/pubg.exe · Включён/)).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Название процесса")).toHaveValue("PUBG");
+  });
+
+  it("сохраняет процесс, созданный до загрузки заданий, в списке игр при устаревшем /loyalty/games", async () => {
+    let resolvePromotions!: (value: BackendLoyaltyPromotion[]) => void;
+    const { api, listPromotions, listGames } = setup();
+    listPromotions.mockImplementationOnce(() => new Promise<BackendLoyaltyPromotion[]>((resolve) => {
+      resolvePromotions = resolve;
+    }));
+    listGames.mockResolvedValue(games);
+    render(<LoyaltyPromotionsSettings api={api} />);
+
+    expect(await screen.findByText("Свои процессы пока не добавлены")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("Загружаем задания");
+    fireEvent.change(screen.getByLabelText("Название процесса"), { target: { value: "PUBG" } });
+    fireEvent.change(screen.getByLabelText("Процесс Windows"), { target: { value: "pubg.exe" } });
+    fireEvent.click(screen.getByRole("button", { name: "Добавить процесс" }));
+    expect(await screen.findByText(/pubg.exe · Включён/)).toBeInTheDocument();
+
+    await act(async () => { resolvePromotions([]); });
+    expect(await screen.findByText("Задания ещё не настроены")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Новое задание" }));
+    const gameSelect = screen.getByRole("combobox", { name: "Игра" });
+    expect(within(gameSelect).getAllByRole("option", { name: "PUBG" })).toHaveLength(1);
+    expect(within(gameSelect).getByRole("option", { name: "PUBG" })).toHaveValue(customProcess.key);
+    fireEvent.change(gameSelect, { target: { value: customProcess.key } });
+    expect(gameSelect).toHaveValue(customProcess.key);
   });
 });

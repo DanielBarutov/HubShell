@@ -41,6 +41,7 @@ public sealed class WindowsClientHost : IClientHost
     private string? _updateStateFaultDetail;
     private bool _releaseAllowed;
     private readonly V2LocalLedgerCoordinator _v2Ledger;
+    private readonly GameProcessCatalog _gameCatalog = new();
     private readonly ClientUpdateStateStore _updateState = new(AppContext.BaseDirectory);
 
     private readonly BootstrapSnapshotVerifier? _bootstrapVerifier;
@@ -291,7 +292,8 @@ public sealed class WindowsClientHost : IClientHost
         ViewModel.TrackBackgroundTask(new V2GameLaunchTracker(
             _v2Ledger,
             new ProcessGameProbe(),
-            () => ViewModel.AccessMode == AccessMode.User).RunAsync(ViewModel.LifetimeToken));
+            () => ViewModel.AccessMode == AccessMode.User,
+            catalog: _gameCatalog).RunAsync(ViewModel.LifetimeToken));
         ViewModel.TrackBackgroundTask(ActivateEnrollmentAsync());
     }
 
@@ -388,7 +390,8 @@ public sealed class WindowsClientHost : IClientHost
                     if (lockVersion is null || !ViewModel.HasActiveGameSession && ViewModel.AccessMode != AccessMode.User)
                         _wallpaper.Observe(deviceId, heartbeat.Wallpaper, ViewModel.LifetimeToken, lockVersion);
                     _restrictions.Observe(heartbeat);
-                })));
+                }),
+                onCustomGameProcessesReceived: rules => _gameCatalog.UpdateCustom(rules)));
         ViewModel.TrackBackgroundTask(
             ViewModel.RunCommandLoopAsync(
                 new V2WindowsCommandExecutor(

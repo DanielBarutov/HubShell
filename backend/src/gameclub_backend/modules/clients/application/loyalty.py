@@ -1,11 +1,13 @@
 import dataclasses
 import datetime
+import json
 import logging
 import typing
 import uuid
 
 from gameclub_backend.application.audit import AuditEvent, AuditRepository
 from gameclub_backend.application.errors import ApplicationError, ErrorCode
+from gameclub_backend.game_catalog import game_name, is_custom_game_key
 from gameclub_backend.modules.auth.domain import Principal, SubjectType
 from gameclub_backend.modules.clients.application.bonus import BonusOperation
 from gameclub_backend.modules.clients.application.portal import ClientPortalTask
@@ -13,13 +15,14 @@ from gameclub_backend.modules.clients.application.ports import ClientRepository
 from gameclub_backend.modules.clients.application.service import ClientService, UtcClock
 from gameclub_backend.modules.clients.bonus import BonusOperationKind, BonusStorageLimitError
 from gameclub_backend.modules.clients.loyalty import (
-    GAME_CATALOG,
     MAX_CENTS,
     ClientLoyalty,
     ClientSessions,
     CompletedSession,
     LoyaltyGame,
     LoyaltyGameInterval,
+    LoyaltyGameProcess,
+    LoyaltyGameProcessConflict,
     LoyaltyGameSummary,
     LoyaltyPromotion,
     LoyaltyPromotionProgress,
@@ -30,6 +33,7 @@ from gameclub_backend.modules.clients.loyalty import (
     loyalty_games,
     loyalty_reward_key,
     loyalty_reward_prefix,
+    make_game_process,
     parse_loyalty_reward_key,
     promotion_condition_summary,
     promotion_data_equal,
@@ -57,6 +61,23 @@ class LoyaltyRepository(typing.Protocol):
         audit: AuditRepository | None,
     ) -> LoyaltyPromotion:
         """Persist a promotion and its audit event atomically."""
+
+    async def list_game_processes(self) -> list[LoyaltyGameProcess]:
+        """Return custom game processes, oldest first."""
+
+    async def get_game_process(self, process_id: uuid.UUID) -> LoyaltyGameProcess | None:
+        """Return a custom game process by id."""
+
+    async def get_game_process_by_key(self, key: str) -> LoyaltyGameProcess | None:
+        """Return a custom game process by its server-issued key."""
+
+    async def save_game_process_with_audit(
+        self,
+        process: LoyaltyGameProcess,
+        audit_event: AuditEvent | None,
+        audit: AuditRepository | None,
+    ) -> LoyaltyGameProcess:
+        """Persist a custom game process and its audit event atomically."""
 
     async def list_rewards(self, client_id: uuid.UUID) -> list[LoyaltyReward]:
         """Return issued rewards for the client, newest first."""
@@ -141,9 +162,101 @@ class LoyaltyService:
         if principal.subject_type is not SubjectType.OPERATOR or not principal.can(permission):
             raise ApplicationError(ErrorCode.PERMISSION_DENIED, message)
 
+    async def _game_titles(self) -> dict[str, str]:
+        titles = {game.key: game.title for game in loyalty_games()}
+        titles.update(
+            (process.key, process.title) for process in await self._repository.list_game_processes()
+        )
+        return titles
+
     async def list_games(self, principal: Principal) -> list[LoyaltyGame]:
         self._require_permission(principal, "settings.manage", "Loyalty settings are not permitted")
-        return loyalty_games()
+        games = loyalty_games()
+        games.extend(
+            LoyaltyGame(process.key, process.title)
+            for process in await self._repository.list_game_processes()
+        )
+        return games
+
+    async def list_processes(self, principal: Principal) -> list[LoyaltyGameProcess]:
+        self._require_permission(principal, "settings.manage", "Loyalty settings are not permitted")
+        return await self._repository.list_game_processes()
+
+    async def create_process(
+        self,
+        principal: Principal,
+        *,
+        title: str,
+        process_name: str,
+    ) -> LoyaltyGameProcess:
+        self._require_permission(principal, "settings.manage", "Loyalty settings are not permitted")
+        now = self._clock.now()
+        try:
+            process = make_game_process(title=title, process_name=process_name, created_at=now)
+        except LoyaltyGameProcessConflict as error:
+            raise ApplicationError(ErrorCode.CONFLICT, str(error)) from error
+        except ValueError as error:
+            raise ApplicationError(ErrorCode.INVALID_ARGUMENT, str(error)) from error
+        event = self._build_audit_event(
+            "loyalty_process.created",
+            process.id,
+            principal,
+            201,
+            "processes",
+            details=json.dumps(
+                {"key": process.key, "active": process.active},
+                sort_keys=True,
+                ensure_ascii=False,
+            ),
+        )
+        return await self._repository.save_game_process_with_audit(process, event, self._audit)
+
+    async def update_process(
+        self,
+        process_id: uuid.UUID,
+        principal: Principal,
+        *,
+        active: bool,
+    ) -> LoyaltyGameProcess:
+        self._require_permission(principal, "settings.manage", "Loyalty settings are not permitted")
+        existing = await self._repository.get_game_process(process_id)
+        if existing is None:
+            raise ApplicationError(ErrorCode.NOT_FOUND, "Процесс не найден")
+        if existing.active == active:
+            return existing
+        candidate = dataclasses.replace(
+            existing,
+            active=active,
+            revision=existing.revision + 1,
+            updated_at=self._clock.now(),
+        )
+        event = self._build_audit_event(
+            "loyalty_process.updated",
+            candidate.id,
+            principal,
+            200,
+            "processes",
+            details=json.dumps(
+                {"key": candidate.key, "active": candidate.active},
+                sort_keys=True,
+                ensure_ascii=False,
+            ),
+        )
+        return await self._repository.save_game_process_with_audit(candidate, event, self._audit)
+
+    async def device_game_processes(self) -> tuple[tuple[str, str, bool, int], ...]:
+        processes = await self._repository.list_game_processes()
+        return tuple(
+            sorted(
+                (process.key, process.process_name, process.active, process.revision)
+                for process in processes
+            )
+        )
+
+    async def _validate_promotion_game_key(self, game_key: str | None) -> None:
+        if isinstance(game_key, str) and is_custom_game_key(game_key):
+            if await self._repository.get_game_process_by_key(game_key) is None:
+                raise ApplicationError(ErrorCode.INVALID_ARGUMENT, "Игра задания неизвестна")
 
     async def list_promotions(self, principal: Principal) -> list[LoyaltyPromotion]:
         self._require_permission(principal, "settings.manage", "Loyalty settings are not permitted")
@@ -182,7 +295,10 @@ class LoyaltyService:
             )
         except ValueError as error:
             raise ApplicationError(ErrorCode.INVALID_ARGUMENT, str(error)) from error
-        event = self._build_audit_event("loyalty_promotion.created", promotion, principal, 201)
+        await self._validate_promotion_game_key(promotion.game_key)
+        event = self._build_audit_event(
+            "loyalty_promotion.created", promotion.id, principal, 201, "promotions"
+        )
         return await self._repository.save_promotion_with_audit(promotion, event, self._audit)
 
     async def update_promotion(
@@ -221,9 +337,12 @@ class LoyaltyService:
             )
         except ValueError as error:
             raise ApplicationError(ErrorCode.INVALID_ARGUMENT, str(error)) from error
+        await self._validate_promotion_game_key(candidate.game_key)
         if promotion_data_equal(existing, candidate):
             return existing
-        event = self._build_audit_event("loyalty_promotion.updated", candidate, principal, 200)
+        event = self._build_audit_event(
+            "loyalty_promotion.updated", candidate.id, principal, 200, "promotions"
+        )
         return await self._repository.save_promotion_with_audit(candidate, event, self._audit)
 
     async def get_client_loyalty(self, client_id: uuid.UUID, principal: Principal) -> ClientLoyalty:
@@ -236,11 +355,12 @@ class LoyaltyService:
     async def portal_tasks(self, client_id: uuid.UUID) -> list[ClientPortalTask]:
         await self._clients.get(client_id)
         promotion_progress, _ = await self._evaluate_promotions(client_id, self._clock.now())
+        game_titles = await self._game_titles()
         return [
             ClientPortalTask(
                 id=str(progress.promotion.id),
                 title=progress.promotion.title,
-                condition_summary=promotion_condition_summary(progress.promotion),
+                condition_summary=promotion_condition_summary(progress.promotion, game_titles),
                 progress_unit=promotion_progress_unit(progress.promotion.condition),
                 progress_value=progress.progress,
                 threshold_value=progress.promotion.threshold,
@@ -543,19 +663,26 @@ class LoyaltyService:
             by_game.setdefault(interval.game_key, []).append(
                 (interval.started_at, interval.ended_at)
             )
+        titles = await self._game_titles()
         games = [
-            LoyaltyGameSummary(game_key, title, total_seconds(by_game[game_key]) // 60)
-            for game_key, title in GAME_CATALOG.items()
-            if game_key in by_game
+            LoyaltyGameSummary(
+                game_key,
+                titles.get(game_key) or game_name(game_key),
+                total_seconds(spans) // 60,
+            )
+            for game_key, spans in by_game.items()
         ]
         return sorted(games, key=lambda game: (-game.minutes, game.game_key))
 
     def _build_audit_event(
         self,
         action: str,
-        promotion: LoyaltyPromotion,
+        entity_id: uuid.UUID,
         principal: Principal,
         status_code: int,
+        resource: str,
+        *,
+        details: str | None = None,
     ) -> AuditEvent | None:
         if self._audit is None:
             return None
@@ -563,9 +690,10 @@ class LoyaltyService:
             id=uuid.uuid4(),
             actor_id=principal.subject_id.strip() or None,
             action=action,
-            resource_path=f"/api/v1/loyalty/promotions/{promotion.id}",
+            resource_path=f"/api/v1/loyalty/{resource}/{entity_id}",
             outcome="success",
             status_code=status_code,
             request_id=None,
             created_at=self._clock.now(),
+            details=details,
         )

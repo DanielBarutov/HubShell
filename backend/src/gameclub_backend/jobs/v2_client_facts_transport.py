@@ -17,6 +17,9 @@ from gameclub_backend.logging_setup import configure_stdout_logger
 from gameclub_backend.modules.clients.infrastructure.balance_transaction import (
     PostgresClientBalanceTransactionWriter,
 )
+from gameclub_backend.modules.clients.infrastructure.loyalty_postgres import (
+    PostgresLoyaltyGameKeyValidator,
+)
 from gameclub_backend.modules.entitlements.infrastructure.postgres import (
     PostgresEntitlementTransactionWriter,
 )
@@ -99,6 +102,7 @@ async def prepare_client_facts_consumer() -> None:
             clients=PostgresClientBalanceTransactionWriter(),
             read_session=read_session_in_transaction,
             game_launch_intervals=PostgresGameLaunchIntervalTransactionWriter(),
+            game_key_validator=PostgresLoyaltyGameKeyValidator(),
         )
     )
     _consumer = V2ClientFactsConsumer(

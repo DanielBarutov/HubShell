@@ -127,6 +127,44 @@ public sealed class V2WallpaperTransportTests
     }
 
     [Fact]
+    public async Task HeartbeatReadsCustomGameProcessesAndAcceptsLegacyResponse()
+    {
+        await using var app = CreateLoopbackServer();
+        app.MapPost($"{Service}/Heartbeat", async (HttpContext context) =>
+        {
+            var request = await ReadGrpcRequestAsync(context, DeviceHeartbeatRequest.Parser);
+            var response = new DeviceHeartbeatResponse { DeviceId = request.DeviceId };
+            if (request.ClientVersion != "legacy")
+            {
+                response.CustomGameProcesses.Add(new CustomGameProcess
+                {
+                    GameKey = "custom_game",
+                    ProcessName = "pubg.exe",
+                    Active = true,
+                    Revision = 7,
+                });
+                response.CustomGameProcesses.Add(new CustomGameProcess
+                {
+                    GameKey = "disabled_game",
+                    ProcessName = "old.exe",
+                    Active = false,
+                    Revision = 8,
+                });
+            }
+            await WriteGrpcResponseAsync(context, response);
+        });
+        await app.StartAsync();
+        await using var client = new V2GrpcBackendClient(new Uri(Assert.Single(app.Urls)), new TestTokenProvider());
+
+        var withRules = await client.SendHeartbeatAsync(Device, "current", []);
+        Assert.Equal([
+            new CustomGameProcessSnapshot("custom_game", "pubg.exe", true, 7),
+            new CustomGameProcessSnapshot("disabled_game", "old.exe", false, 8),
+        ], withRules.CustomGameProcesses);
+        Assert.Empty((await client.SendHeartbeatAsync(Device, "legacy", [])).CustomGameProcesses!);
+    }
+
+    [Fact]
     public async Task HeartbeatDistinguishesOffRestrictionsFromALegacyResponse()
     {
         // Явное отключение всех флагов имеет версию; отсутствие поля у старого сервера не имеет.

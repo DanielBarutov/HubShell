@@ -49,6 +49,7 @@ public sealed class V2GameLaunchTracker
     private readonly Func<DateTimeOffset> _clock;
     private readonly TimeSpan _sampleInterval;
     private readonly Func<Guid> _newActionId;
+    private readonly GameProcessCatalog _catalog;
     private Baseline? _baseline;
 
     public V2GameLaunchTracker(
@@ -57,7 +58,8 @@ public sealed class V2GameLaunchTracker
         Func<bool> isUserSession,
         Func<DateTimeOffset>? clock = null,
         TimeSpan? sampleInterval = null,
-        Func<Guid>? newActionId = null)
+        Func<Guid>? newActionId = null,
+        GameProcessCatalog? catalog = null)
     {
         _ledger = ledger;
         _probe = probe;
@@ -65,6 +67,7 @@ public sealed class V2GameLaunchTracker
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
         _sampleInterval = sampleInterval ?? TimeSpan.FromSeconds(60);
         _newActionId = newActionId ?? Guid.NewGuid;
+        _catalog = catalog ?? new GameProcessCatalog();
     }
 
     public async Task RunAsync(CancellationToken cancellationToken = default)
@@ -136,7 +139,7 @@ public sealed class V2GameLaunchTracker
             return Array.Empty<V2LocalLedgerTransition>();
         }
 
-        var currentGames = GameKeys(runningProcessNames);
+        var currentGames = ResolveGames(runningProcessNames);
         var identity = V2LocalLedgerIdentity.From(snapshot.Ledger);
         if (_baseline is null
             || _baseline.Identity != identity
@@ -150,7 +153,10 @@ public sealed class V2GameLaunchTracker
         var transitions = new List<V2LocalLedgerTransition>();
         try
         {
-            foreach (var gameKey in _baseline.Games.Where(currentGames.Contains).OrderBy(key => key, StringComparer.Ordinal))
+            foreach (var (gameKey, token) in _baseline.Games
+                .Where(item => currentGames.TryGetValue(item.Key, out var currentToken)
+                    && currentToken == item.Value)
+                .OrderBy(item => item.Key, StringComparer.Ordinal))
             {
                 var transition = await _ledger.RecordGameLaunchIntervalAsync(
                     _newActionId(),
@@ -160,7 +166,8 @@ public sealed class V2GameLaunchTracker
                     now,
                     identity,
                     _isUserSession,
-                    cancellationToken);
+                    cancellationToken,
+                    isKnownGame: _catalog.IsKnown);
                 if (transition.IsDuplicate)
                 {
                     Reset();
@@ -189,17 +196,17 @@ public sealed class V2GameLaunchTracker
         && !snapshot.Ledger.IsGuest
         && snapshot.Ledger.Status == V2LocalSessionStatus.Active;
 
-    private static HashSet<string> GameKeys(IEnumerable<string> processNames)
+    private Dictionary<string, long> ResolveGames(IEnumerable<string> processNames)
     {
-        var keys = new HashSet<string>(StringComparer.Ordinal);
+        var games = new Dictionary<string, long>(StringComparer.Ordinal);
         foreach (var processName in processNames)
         {
-            if (KnownGames.GameKeyForProcess(processName) is { } key)
+            if (_catalog.TryResolveProcess(processName, out var key, out var token))
             {
-                keys.Add(key);
+                games[key] = token;
             }
         }
-        return keys;
+        return games;
     }
 
     private void Reset() => _baseline = null;
@@ -207,6 +214,6 @@ public sealed class V2GameLaunchTracker
     private sealed record Baseline(
         DateTimeOffset At,
         long PlannedTick,
-        IReadOnlySet<string> Games,
+        IReadOnlyDictionary<string, long> Games,
         V2LocalLedgerIdentity Identity);
 }

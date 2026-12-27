@@ -2563,7 +2563,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         Action<WorkstationWallpaperSnapshot?>? onWallpaperReceived = null,
         Func<WindowsRestrictionsReportSnapshot?>? readWindowsRestrictionsReport = null,
         Action<WorkstationHeartbeatSnapshot>? onWindowsRestrictionsReceived = null,
-        Func<string?, string?>? readStartupUpdateReason = null) =>
+        Func<string?, string?>? readStartupUpdateReason = null,
+        Action<IReadOnlyList<CustomGameProcessSnapshot>>? onCustomGameProcessesReceived = null) =>
         string.IsNullOrWhiteSpace(DeviceId)
             ? Task.CompletedTask
             : _session.RunWorkstationHeartbeatLoopAsync(
@@ -2589,7 +2590,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
                 onWallpaperReceived,
                 readWindowsRestrictionsReport,
                 onWindowsRestrictionsReceived,
-                readStartupUpdateReason);
+                readStartupUpdateReason,
+                onCustomGameProcessesReceived);
 
     public void ApplyHeartbeatConnectionState(ClientConnectionState state)
     {
@@ -3259,16 +3261,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         _ => $"{task.ProgressValue} из {task.ThresholdValue}",
     };
 
-    private static string FormatTaskMinutes(long minutes)
-    {
-        var hours = minutes / 60;
-        var remainder = minutes % 60;
-        if (hours > 0)
-        {
-            return remainder == 0 ? $"{hours} ч" : $"{hours} ч {remainder} мин";
-        }
-        return $"{remainder} мин";
-    }
+    private static string FormatTaskMinutes(long minutes) => DurationDisplay.FromMinutes(minutes);
 
     private static string FormatTaskReward(ClientPortalTask task)
     {

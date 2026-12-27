@@ -117,7 +117,6 @@ from gameclub_backend.modules.clients.infrastructure.postgres import (
     PostgresGuestRepository,
 )
 from gameclub_backend.modules.clients.loyalty import (
-    GAME_CATALOG,
     ActiveSession,
     ClientSessions,
     CompletedSession,
@@ -356,7 +355,6 @@ class LoyaltyGameIntervalsAdapter:
                 confirmed_at=row.confirmed_at,
             )
             for row in rows
-            if row.game_key in GAME_CATALOG
         ]
 
 
@@ -677,9 +675,15 @@ def build_application_services(
         active_sessions=session_repository,
     )
     payment_methods = PaymentMethodService(payment_method_repository)
+
+    async def custom_game_names() -> dict[str, str]:
+        return {
+            process.key: process.title for process in await loyalty_repository.list_game_processes()
+        }
+
     analytics = AnalyticsService(
         analytics_repository,
-        game_usage=GameUsageReadAdapter(game_launch_intervals),
+        game_usage=GameUsageReadAdapter(game_launch_intervals, custom_names=custom_game_names),
     )
     finance_analytics = FinanceAnalyticsService(finance_repository, bonuses=clients)
     analytics_read_v2 = AnalyticsReadService(analytics_read_repository)

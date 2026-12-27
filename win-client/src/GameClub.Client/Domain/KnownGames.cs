@@ -25,17 +25,18 @@ public static class KnownGames
     public static bool IsKnown(string? gameKey) =>
         gameKey is not null && Keys.Contains(gameKey);
 
-    public static string? GameKeyForProcess(string? processName)
+    public static string? GameKeyForProcess(string? processName) =>
+        NormalizeProcessName(processName) is { } name && ProcessToKey.TryGetValue(name, out var key)
+            ? key
+            : null;
+
+    internal static string? NormalizeProcessName(string? processName)
     {
         if (string.IsNullOrWhiteSpace(processName))
         {
             return null;
         }
         var name = processName.Trim();
-        if (!name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
-        {
-            name += ".exe";
-        }
-        return ProcessToKey.TryGetValue(name, out var key) ? key : null;
+        return name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? name : name + ".exe";
     }
 }

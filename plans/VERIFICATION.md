@@ -1,5 +1,18 @@
 # Verification matrix
 
+### 2026-12-27 — TASK-95: свои процессы в заданиях
+
+Проверено на Linux: backend targeted pytest — 177 passed/1 skipped (PostgreSQL
+без `GAMECLUB_TEST_POSTGRES_DSN`), Tester-регрессии — 51/51; frontend Vitest —
+34/34, typecheck и production build; win-client scoped dotnet test — 40/40,
+`GameClub.Client.sln` Debug и `GameClub.Client.Windows.csproj` Debug x64 — 0
+warnings/errors; Ruff check/format изменённых файлов, `alembic heads` — одна голова
+`20261227_0104`; `git diff --check` чисто. BugHunter: два раунда замечаний
+(5 + 3), все исправлены и покрыты регрессиями. Не проверены: реальный
+PostgreSQL и применение миграций `0103`/`0104`, живой браузер/backend, native
+Windows host, живой Kafka; финальный повторный вердикт BugHunter после второго
+раунда не запрашивался по решению пользователя.
+
 ### 2026-12-26/27 — Bot API через edge-nginx и webhook MAX (TASK-93/BUN-8)
 
 `backend-http` доверяет `X-Forwarded-Proto` от встроенного frontend-nginx и

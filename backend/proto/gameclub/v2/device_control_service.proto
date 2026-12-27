@@ -68,6 +68,15 @@ message DeviceHeartbeatResponse {
   WindowsRestrictions windows_restrictions = 13;
   // Dedicated zone right for the temporary maintenance lift; not part of the versioned settings.
   bool maintenance_lift_enabled = 14;
+  // Active operator-defined Windows processes for loyalty game_time facts.
+  repeated CustomGameProcess custom_game_processes = 15;
+}
+
+message CustomGameProcess {
+  string game_key = 1;
+  string process_name = 2;
+  bool active = 3;
+  uint64 revision = 4;
 }
 
 message WindowsRestrictions {

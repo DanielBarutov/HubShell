@@ -731,6 +731,11 @@ class ClientPortalGrpcService(clients_pb2_grpc.ClientPortalServiceServicer):
         )
 
 
+class DeviceGameProcessesProvider(typing.Protocol):
+    async def device_game_processes(self) -> tuple[tuple[str, str, bool, int], ...]:
+        """Return (game_key, process_name, active, revision) for every custom process."""
+
+
 class DeviceControlGrpcService(device_control_service_pb2_grpc.DeviceControlServiceServicer):
     """Workstation configuration transport for the local-ledger runtime."""
 
@@ -741,12 +746,14 @@ class DeviceControlGrpcService(device_control_service_pb2_grpc.DeviceControlServ
         command_service: WorkstationCommandService | None = None,
         reservations: ReservationEntryLookup | None = None,
         notifications: NotificationRuleService | None = None,
+        game_processes: DeviceGameProcessesProvider | None = None,
     ) -> None:
         self._service = service
         self._token_service = token_service
         self._command_service = command_service
         self._reservations = reservations
         self._notifications = notifications
+        self._game_processes = game_processes
 
     async def GetHealth(
         self,
@@ -886,6 +893,11 @@ class DeviceControlGrpcService(device_control_service_pb2_grpc.DeviceControlServ
             if self._notifications is not None and "v2.time-notifications" in request.capabilities
             else []
         )
+        processes = (
+            await self._game_processes.device_game_processes()
+            if self._game_processes is not None
+            else ()
+        )
         return device_control_service_pb2.DeviceHeartbeatResponse(
             windows_restrictions=device_control_service_pb2.WindowsRestrictions(
                 version=workstation.windows_restrictions.version(
@@ -915,6 +927,15 @@ class DeviceControlGrpcService(device_control_service_pb2_grpc.DeviceControlServ
                 )
                 for rule in rules
                 if rule.enabled
+            ],
+            custom_game_processes=[
+                device_control_service_pb2.CustomGameProcess(
+                    game_key=game_key,
+                    process_name=process_name,
+                    active=active,
+                    revision=revision,
+                )
+                for game_key, process_name, active, revision in processes
             ],
             device_id=workstation.device_id,
             workstation_id=str(workstation.id),

@@ -3,12 +3,15 @@ import datetime
 import uuid
 
 from gameclub_backend.application.audit import AuditEvent, AuditRepository
+from gameclub_backend.application.errors import ApplicationError, ErrorCode
 from gameclub_backend.modules.clients.application.bonus import BonusCommand, BonusOperation
 from gameclub_backend.modules.clients.bonus import BonusOperationKind
 from gameclub_backend.modules.clients.infrastructure.memory import InMemoryClientRepository
 from gameclub_backend.modules.clients.loyalty import (
+    LoyaltyGameProcess,
     LoyaltyPromotion,
     LoyaltyReward,
+    game_process_data_equal,
     loyalty_reward_key,
     loyalty_reward_reason,
     promotion_data_equal,
@@ -21,6 +24,7 @@ class InMemoryLoyaltyRepository:
         self._mutation_lock = asyncio.Lock()
         self._clients = clients
         self._promotions: dict[uuid.UUID, LoyaltyPromotion] = {}
+        self._game_processes: dict[uuid.UUID, LoyaltyGameProcess] = {}
         self._rewards: dict[tuple[uuid.UUID, uuid.UUID, int], LoyaltyReward] = {}
 
     async def list_promotions(self) -> list[LoyaltyPromotion]:
@@ -51,6 +55,45 @@ class InMemoryLoyaltyRepository:
             async with self._lock:
                 self._promotions[promotion.id] = promotion
                 return promotion
+
+    async def list_game_processes(self) -> list[LoyaltyGameProcess]:
+        async with self._lock:
+            return sorted(
+                self._game_processes.values(),
+                key=lambda process: (process.created_at, process.id),
+            )
+
+    async def get_game_process(self, process_id: uuid.UUID) -> LoyaltyGameProcess | None:
+        async with self._lock:
+            return self._game_processes.get(process_id)
+
+    async def get_game_process_by_key(self, key: str) -> LoyaltyGameProcess | None:
+        async with self._lock:
+            return next(
+                (process for process in self._game_processes.values() if process.key == key), None
+            )
+
+    async def save_game_process_with_audit(
+        self,
+        process: LoyaltyGameProcess,
+        audit_event: AuditEvent | None,
+        audit: AuditRepository | None,
+    ) -> LoyaltyGameProcess:
+        async with self._mutation_lock:
+            async with self._lock:
+                existing = self._game_processes.get(process.id)
+                if existing is not None and game_process_data_equal(existing, process):
+                    return existing
+                for other in self._game_processes.values():
+                    if other.id == process.id:
+                        continue
+                    if other.key == process.key or other.process_name == process.process_name:
+                        raise ApplicationError(ErrorCode.CONFLICT, "Процесс уже существует")
+            if audit_event is not None and audit is not None:
+                await audit.record(audit_event)
+            async with self._lock:
+                self._game_processes[process.id] = process
+                return process
 
     async def list_rewards(self, client_id: uuid.UUID) -> list[LoyaltyReward]:
         async with self._lock:

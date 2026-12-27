@@ -3,6 +3,7 @@ import { Gift } from "lucide-react";
 import { ApiError, GameClubApi } from "../../api";
 import type {
   BackendLoyaltyGame,
+  BackendLoyaltyProcess,
   BackendLoyaltyPromotion,
   LoyaltyCondition,
   LoyaltyPromotionPayload,
@@ -47,7 +48,9 @@ function formatCentsInput(cents: number): string {
 }
 
 function errorText(reason: unknown, fallback: string): string {
-  if (reason instanceof ApiError && reason.status === 403) return "Нет доступа к настройке заданий";
+  if (reason instanceof ApiError && (reason.status === 401 || reason.status === 403)) {
+    return "Нет доступа к настройке заданий";
+  }
   return reason instanceof Error && reason.message ? reason.message : fallback;
 }
 
@@ -144,7 +147,11 @@ function payloadFromDraft(draft: Draft): { payload: LoyaltyPromotionPayload | nu
 
 export function LoyaltyPromotionsSettings({ api }: { api: GameClubApi }) {
   const [promotions, setPromotions] = useState<BackendLoyaltyPromotion[]>([]);
-  const [games, setGames] = useState<BackendLoyaltyGame[]>([]);
+  const [baseGames, setBaseGames] = useState<BackendLoyaltyGame[]>([]);
+  const [processes, setProcesses] = useState<BackendLoyaltyProcess[]>([]);
+  const [processesLoading, setProcessesLoading] = useState(true);
+  const [processesError, setProcessesError] = useState<string | null>(null);
+  const [processesReload, setProcessesReload] = useState(0);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
@@ -153,6 +160,11 @@ export function LoyaltyPromotionsSettings({ api }: { api: GameClubApi }) {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  const [processTitle, setProcessTitle] = useState("");
+  const [processName, setProcessName] = useState("");
+  const [creatingProcess, setCreatingProcess] = useState(false);
+  const [pendingProcessId, setPendingProcessId] = useState<string | null>(null);
+  const [processError, setProcessError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -164,7 +176,7 @@ export function LoyaltyPromotionsSettings({ api }: { api: GameClubApi }) {
       .then(([items, gameList]) => {
         if (!active) return;
         setPromotions(items);
-        setGames(gameList);
+        setBaseGames(gameList);
       })
       .catch((reason: unknown) => {
         if (active) setLoadError(errorText(reason, "Не удалось загрузить задания"));
@@ -172,6 +184,21 @@ export function LoyaltyPromotionsSettings({ api }: { api: GameClubApi }) {
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [api, reload]);
+
+  useEffect(() => {
+    let active = true;
+    setProcessesLoading(true);
+    setProcessesError(null);
+    void api.listLoyaltyProcesses()
+      .then((processList) => {
+        if (active) setProcesses(processList);
+      })
+      .catch((reason: unknown) => {
+        if (active) setProcessesError(errorText(reason, "Не удалось загрузить свои процессы"));
+      })
+      .finally(() => { if (active) setProcessesLoading(false); });
+    return () => { active = false; };
+  }, [api, processesReload]);
 
   function startNew() {
     setDraft(newDraft(games));
@@ -222,6 +249,51 @@ export function LoyaltyPromotionsSettings({ api }: { api: GameClubApi }) {
       setSaving(false);
     }
   }
+
+  async function addProcess(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (creatingProcess || pendingProcessId !== null) return;
+    const title = processTitle.trim();
+    const process_name = processName.trim();
+    if (!title || !process_name) {
+      setProcessError("Укажите название и процесс Windows.");
+      return;
+    }
+    setCreatingProcess(true);
+    setProcessError(null);
+    try {
+      const created = await api.createLoyaltyProcess({ title, process_name });
+      setProcesses((current) => [...current, created]);
+      setProcessTitle("");
+      setProcessName("");
+    } catch (reason: unknown) {
+      setProcessError(errorText(reason, "Не удалось добавить процесс"));
+    } finally {
+      setCreatingProcess(false);
+    }
+  }
+
+  async function toggleProcess(process: BackendLoyaltyProcess) {
+    if (creatingProcess || pendingProcessId !== null) return;
+    setPendingProcessId(process.id);
+    setProcessError(null);
+    try {
+      const updated = await api.updateLoyaltyProcess(process.id, { active: !process.active });
+      setProcesses((current) => current.map((item) => item.id === updated.id ? updated : item));
+    } catch (reason: unknown) {
+      setProcessError(errorText(reason, "Не удалось обновить процесс"));
+    } finally {
+      setPendingProcessId(null);
+    }
+  }
+
+  // Игры из /loyalty/games могут не включать процесс, созданный во время загрузки.
+  const games: BackendLoyaltyGame[] = [
+    ...baseGames,
+    ...processes
+      .filter((process) => !baseGames.some((game) => game.key === process.key))
+      .map((process) => ({ key: process.key, title: process.title })),
+  ];
 
   const gameTitle = (key: string | null) => games.find((game) => game.key === key)?.title ?? key;
 
@@ -351,6 +423,73 @@ export function LoyaltyPromotionsSettings({ api }: { api: GameClubApi }) {
         ) : (
           <p className="p-3 text-sm text-base-content/65">Задания ещё не настроены</p>
         ))}
+        {!loadError && (
+          <section className="border-t border-base-300 pt-4" aria-label="Свои процессы">
+            <h3 className="font-semibold">Свои процессы</h3>
+            <p className="text-xs text-base-content/65">Процессы Windows для условия «Время в игре»</p>
+            {processesLoading && (
+              <p className="p-3 text-sm text-base-content/65">Загружаем свои процессы…</p>
+            )}
+            {!processesLoading && processesError && (
+              <div role="alert" className="alert alert-error alert-soft mt-3 text-sm">
+                <span>{processesError}</span>
+                <button type="button" className="btn btn-sm btn-ghost"
+                  onClick={() => setProcessesReload((value) => value + 1)}>Загрузить заново</button>
+              </div>
+            )}
+            {!processesLoading && !processesError && (
+              <>
+                {processes.length ? (
+                  <ul className="mt-3 space-y-2">
+                    {processes.map((process) => (
+                      <li key={process.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-base-300 bg-base-100 px-3 py-2">
+                        <div className="min-w-0 grow">
+                          <strong className="block">{process.title}</strong>
+                          <p className="text-xs text-base-content/65">
+                            {process.process_name} · {process.active ? "Включён" : "Отключён"}
+                          </p>
+                        </div>
+                        <button type="button" className="btn btn-ghost btn-sm"
+                          onClick={() => void toggleProcess(process)}
+                          disabled={creatingProcess || pendingProcessId !== null}>
+                          {pendingProcessId === process.id
+                            ? "Обновляем…"
+                            : process.active ? "Отключить" : "Включить"}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="p-3 text-sm text-base-content/65">Свои процессы пока не добавлены</p>
+                )}
+                <form className="mt-3 flex flex-col gap-3 rounded-xl border border-primary/15 bg-base-200/50 p-3"
+                  onSubmit={(event) => void addProcess(event)}>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <label className="flex flex-col gap-1 text-xs text-base-content/70">
+                      Название процесса
+                      <input className="input input-sm w-full" value={processTitle}
+                        disabled={creatingProcess || pendingProcessId !== null}
+                        onChange={(event) => setProcessTitle(event.target.value)} />
+                    </label>
+                    <label className="flex flex-col gap-1 text-xs text-base-content/70">
+                      Процесс Windows
+                      <input className="input input-sm w-full" placeholder="pubg.exe" value={processName}
+                        disabled={creatingProcess || pendingProcessId !== null}
+                        onChange={(event) => setProcessName(event.target.value)} />
+                    </label>
+                  </div>
+                  {processError && <div role="alert" className="alert alert-error alert-soft text-sm"><span>{processError}</span></div>}
+                  <div className="card-actions justify-end">
+                    <button type="submit" className="btn btn-primary btn-sm"
+                      disabled={creatingProcess || pendingProcessId !== null}>
+                      {creatingProcess ? "Добавляем…" : "Добавить процесс"}
+                    </button>
+                  </div>
+                </form>
+              </>
+            )}
+          </section>
+        )}
       </div>
     </section>
   );

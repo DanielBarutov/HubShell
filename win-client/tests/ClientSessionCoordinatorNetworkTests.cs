@@ -43,6 +43,34 @@ public sealed class ClientSessionCoordinatorNetworkTests
     }
 
     [Fact]
+    public async Task HeartbeatPassesCustomGameProcessesToCallback()
+    {
+        using var cancellation = new CancellationTokenSource();
+        IReadOnlyList<CustomGameProcessSnapshot>? received = null;
+        var rules = new[] { new CustomGameProcessSnapshot("custom_game", "pubg.exe") };
+        var backend = new NetworkBoundaryBackend
+        {
+            SendHeartbeat = _ => Task.FromResult(new WorkstationHeartbeatSnapshot(
+                "device-1", "group-1", "theme", CustomGameProcesses: rules)),
+        };
+        await using var coordinator = new ClientSessionCoordinator(backend);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            coordinator.RunWorkstationHeartbeatLoopAsync(
+                "device-1",
+                "v2",
+                [],
+                onCustomGameProcessesReceived: receivedRules =>
+                {
+                    received = receivedRules;
+                    cancellation.Cancel();
+                },
+                cancellationToken: cancellation.Token));
+
+        Assert.Equal(rules, received);
+    }
+
+    [Fact]
     public async Task HeartbeatReportsLastStartupCheckWithRunningVersion()
     {
         var backend = new NetworkBoundaryBackend

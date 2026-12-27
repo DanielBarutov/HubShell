@@ -172,7 +172,8 @@ public sealed class ClientSessionCoordinator
         Action<WorkstationWallpaperSnapshot?>? onWallpaperReceived = null,
         Func<WindowsRestrictionsReportSnapshot?>? readWindowsRestrictionsReport = null,
         Action<WorkstationHeartbeatSnapshot>? onWindowsRestrictionsReceived = null,
-        Func<string?, string?>? readStartupUpdateReason = null)
+        Func<string?, string?>? readStartupUpdateReason = null,
+        Action<IReadOnlyList<CustomGameProcessSnapshot>>? onCustomGameProcessesReceived = null)
     {
         ClientConnectionState? lastLoggedHeartbeatState = null;
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(10));
@@ -222,6 +223,10 @@ public sealed class ClientSessionCoordinator
                 if (heartbeat.TimeNotificationRules is not null)
                 {
                     onTimeNotificationRulesReceived?.Invoke(heartbeat.TimeNotificationRules);
+                }
+                if (heartbeat.CustomGameProcesses is not null)
+                {
+                    onCustomGameProcessesReceived?.Invoke(heartbeat.CustomGameProcesses);
                 }
                 if (heartbeat.SessionSnapshot is not null)
                 {

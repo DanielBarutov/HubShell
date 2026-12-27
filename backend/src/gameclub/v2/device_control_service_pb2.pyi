@@ -61,7 +61,7 @@ class DeviceHeartbeatRequest(_message.Message):
     def __init__(self, device_id: _Optional[str] = ..., client_version: _Optional[str] = ..., capabilities: _Optional[_Iterable[str]] = ..., windows_restrictions_report: _Optional[_Union[WindowsRestrictionsReport, _Mapping]] = ...) -> None: ...
 
 class DeviceHeartbeatResponse(_message.Message):
-    __slots__ = ("device_id", "workstation_id", "workstation_name", "group_id", "theme", "manager_password_verifier", "lockdown_policy", "reservation_starts_at", "reservation_ends_at", "time_notification_rules", "wallpaper", "accent_color", "windows_restrictions", "maintenance_lift_enabled")
+    __slots__ = ("device_id", "workstation_id", "workstation_name", "group_id", "theme", "manager_password_verifier", "lockdown_policy", "reservation_starts_at", "reservation_ends_at", "time_notification_rules", "wallpaper", "accent_color", "windows_restrictions", "maintenance_lift_enabled", "custom_game_processes")
     DEVICE_ID_FIELD_NUMBER: _ClassVar[int]
     WORKSTATION_ID_FIELD_NUMBER: _ClassVar[int]
     WORKSTATION_NAME_FIELD_NUMBER: _ClassVar[int]
@@ -76,6 +76,7 @@ class DeviceHeartbeatResponse(_message.Message):
     ACCENT_COLOR_FIELD_NUMBER: _ClassVar[int]
     WINDOWS_RESTRICTIONS_FIELD_NUMBER: _ClassVar[int]
     MAINTENANCE_LIFT_ENABLED_FIELD_NUMBER: _ClassVar[int]
+    CUSTOM_GAME_PROCESSES_FIELD_NUMBER: _ClassVar[int]
     device_id: str
     workstation_id: str
     workstation_name: str
@@ -90,7 +91,20 @@ class DeviceHeartbeatResponse(_message.Message):
     accent_color: str
     windows_restrictions: WindowsRestrictions
     maintenance_lift_enabled: bool
-    def __init__(self, device_id: _Optional[str] = ..., workstation_id: _Optional[str] = ..., workstation_name: _Optional[str] = ..., group_id: _Optional[str] = ..., theme: _Optional[str] = ..., manager_password_verifier: _Optional[str] = ..., lockdown_policy: _Optional[_Union[WorkstationLockdownPolicy, _Mapping]] = ..., reservation_starts_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., reservation_ends_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., time_notification_rules: _Optional[_Iterable[_Union[TimeNotificationRule, _Mapping]]] = ..., wallpaper: _Optional[_Union[DeviceWallpaperState, _Mapping]] = ..., accent_color: _Optional[str] = ..., windows_restrictions: _Optional[_Union[WindowsRestrictions, _Mapping]] = ..., maintenance_lift_enabled: _Optional[bool] = ...) -> None: ...
+    custom_game_processes: _containers.RepeatedCompositeFieldContainer[CustomGameProcess]
+    def __init__(self, device_id: _Optional[str] = ..., workstation_id: _Optional[str] = ..., workstation_name: _Optional[str] = ..., group_id: _Optional[str] = ..., theme: _Optional[str] = ..., manager_password_verifier: _Optional[str] = ..., lockdown_policy: _Optional[_Union[WorkstationLockdownPolicy, _Mapping]] = ..., reservation_starts_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., reservation_ends_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., time_notification_rules: _Optional[_Iterable[_Union[TimeNotificationRule, _Mapping]]] = ..., wallpaper: _Optional[_Union[DeviceWallpaperState, _Mapping]] = ..., accent_color: _Optional[str] = ..., windows_restrictions: _Optional[_Union[WindowsRestrictions, _Mapping]] = ..., maintenance_lift_enabled: _Optional[bool] = ..., custom_game_processes: _Optional[_Iterable[_Union[CustomGameProcess, _Mapping]]] = ...) -> None: ...
+
+class CustomGameProcess(_message.Message):
+    __slots__ = ("game_key", "process_name", "active", "revision")
+    GAME_KEY_FIELD_NUMBER: _ClassVar[int]
+    PROCESS_NAME_FIELD_NUMBER: _ClassVar[int]
+    ACTIVE_FIELD_NUMBER: _ClassVar[int]
+    REVISION_FIELD_NUMBER: _ClassVar[int]
+    game_key: str
+    process_name: str
+    active: bool
+    revision: int
+    def __init__(self, game_key: _Optional[str] = ..., process_name: _Optional[str] = ..., active: _Optional[bool] = ..., revision: _Optional[int] = ...) -> None: ...
 
 class WindowsRestrictions(_message.Message):
     __slots__ = ("version", "lock_wallpaper", "lock_theme", "read_only_desktop", "restore_shortcut_layout", "block_chrome_downloads", "clean_chrome_profile")

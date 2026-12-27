@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import typing
 import uuid
 
 from sqlalchemy import DateTime, Integer, String, Text, any_, bindparam, select, update
@@ -12,7 +13,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from gameclub.v2 import offline_session_snapshot_pb2
 from gameclub_backend.application.audit import AuditEvent
-from gameclub_backend.game_catalog import is_known_game
+from gameclub_backend.game_catalog import is_custom_game_key, is_known_game
 from gameclub_backend.infrastructure.audit_postgres import AuditEventModel
 from gameclub_backend.infrastructure.database import EngineProvider, open_session
 from gameclub_backend.infrastructure.postgres_locks import lock_advisory_xact
@@ -160,6 +161,11 @@ async def read_confirmed_minute_sessions(
         return {operation_id: session_id for operation_id, session_id in rows}
 
 
+class GameKeyValidator(typing.Protocol):
+    async def state(self, transaction: object, game_key: str) -> str:
+        """Return 'active', 'inactive' or 'unknown' inside the reconciliation transaction."""
+
+
 class PostgresV2ClientFactReconciliationRepository:
     """Сериализует один session chain и фиксирует все side effects в одном commit."""
 
@@ -172,6 +178,7 @@ class PostgresV2ClientFactReconciliationRepository:
         clients: ClientBalanceTransactionWriter,
         read_session: SessionTransactionReader,
         game_launch_intervals: GameLaunchIntervalTransactionWriter | None = None,
+        game_key_validator: GameKeyValidator | None = None,
     ) -> None:
         self._engine_provider = engine_provider
         self._clients = clients
@@ -179,6 +186,14 @@ class PostgresV2ClientFactReconciliationRepository:
         self._entitlement_writer = entitlement_writer
         self._read_session = read_session
         self._game_launch_intervals = game_launch_intervals
+        self._game_key_validator = game_key_validator
+
+    async def _custom_game_key_state(self, session: object, game_key: str) -> str | None:
+        if not is_custom_game_key(game_key):
+            return None
+        if self._game_key_validator is None:
+            return "unknown"
+        return await self._game_key_validator.state(session, game_key)
 
     async def accept(self, event: V2Event) -> V2ClientFactResult:
         if event.event_type not in ALLOWED_CLIENT_FACT_TYPES:
@@ -249,8 +264,18 @@ class PostgresV2ClientFactReconciliationRepository:
                     )
 
                 now = datetime.datetime.now(datetime.UTC)
+                custom_game_state: str | None = None
                 if event.event_type is V2EventType.GAME_LAUNCH_INTERVAL:
                     payload = json.loads(event.payload_json)
+                    game_key = payload["game_key"]
+                    custom_game_state = await self._custom_game_key_state(session, game_key)
+                    if custom_game_state == "unknown":
+                        return V2ClientFactResult(
+                            V2ClientFactStatus.CONFLICT,
+                            event.event_id,
+                            event.operation_id,
+                            "Процесс игры не найден",
+                        )
                     server_session = await self._read_session(session, event.session_id)
                     if server_session is None:
                         return V2ClientFactResult(
@@ -270,7 +295,7 @@ class PostgresV2ClientFactReconciliationRepository:
                         ),
                         occurred_at=event.occurred_at,
                     )
-                    if bounds is not None:
+                    if bounds is not None and custom_game_state != "inactive":
                         if self._game_launch_intervals is None:
                             return V2ClientFactResult(
                                 V2ClientFactStatus.CONFLICT,
@@ -286,7 +311,7 @@ class PostgresV2ClientFactReconciliationRepository:
                                 session_id=event.session_id,
                                 client_id=event.client_id,
                                 device_id=event.device_id,
-                                game_key=payload["game_key"],
+                                game_key=game_key,
                                 started_at=bounds[0],
                                 ended_at=bounds[1],
                                 occurred_at=event.occurred_at,
@@ -594,7 +619,10 @@ class PostgresV2ClientFactReconciliationRepository:
             started_raw = payload.get("started_at")
             ended_raw = payload.get("ended_at")
             if not (
-                is_known_game(payload.get("game_key"))
+                (
+                    is_known_game(payload.get("game_key"))
+                    or is_custom_game_key(payload.get("game_key"))
+                )
                 and isinstance(started_raw, str)
                 and isinstance(ended_raw, str)
             ):

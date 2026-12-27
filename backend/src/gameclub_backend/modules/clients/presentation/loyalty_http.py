@@ -10,6 +10,7 @@ from gameclub_backend.modules.clients.loyalty import (
     MAX_CENTS,
     MAX_REWARD_CENTS,
     ClientLoyalty,
+    LoyaltyGameProcess,
     LoyaltyPromotion,
     LoyaltyPromotionProgress,
     LoyaltyReward,
@@ -33,6 +34,37 @@ class LoyaltyPromotionBody(BaseModel):
 class LoyaltyGameResponse(BaseModel):
     key: str
     title: str
+
+
+class LoyaltyProcessBody(BaseModel):
+    title: str = Field(min_length=1, max_length=128)
+    process_name: str = Field(min_length=1, max_length=128)
+
+
+class LoyaltyProcessActiveBody(BaseModel):
+    active: bool = Field(strict=True)
+
+
+class LoyaltyProcessResponse(BaseModel):
+    id: uuid.UUID
+    key: str
+    title: str
+    process_name: str
+    active: bool
+    created_at: str
+    updated_at: str
+
+    @classmethod
+    def from_domain(cls, process: LoyaltyGameProcess) -> "LoyaltyProcessResponse":
+        return cls(
+            id=process.id,
+            key=process.key,
+            title=process.title,
+            process_name=process.process_name,
+            active=process.active,
+            created_at=process.created_at.isoformat(),
+            updated_at=process.updated_at.isoformat(),
+        )
 
 
 class LoyaltyPromotionResponse(BaseModel):
@@ -164,6 +196,35 @@ def create_loyalty_router(service: LoyaltyService) -> APIRouter:
             LoyaltyGameResponse(key=game.key, title=game.title)
             for game in await service.list_games(principal)
         ]
+
+    @router.get("/processes", response_model=list[LoyaltyProcessResponse])
+    async def list_processes(principal: settings_operator) -> list[LoyaltyProcessResponse]:
+        return [
+            LoyaltyProcessResponse.from_domain(process)
+            for process in await service.list_processes(principal)
+        ]
+
+    @router.post(
+        "/processes",
+        response_model=LoyaltyProcessResponse,
+        status_code=status.HTTP_201_CREATED,
+    )
+    async def create_process(
+        body: LoyaltyProcessBody, principal: settings_operator
+    ) -> LoyaltyProcessResponse:
+        return LoyaltyProcessResponse.from_domain(
+            await service.create_process(principal, **body.model_dump())
+        )
+
+    @router.put("/processes/{process_id}", response_model=LoyaltyProcessResponse)
+    async def update_process(
+        process_id: uuid.UUID,
+        body: LoyaltyProcessActiveBody,
+        principal: settings_operator,
+    ) -> LoyaltyProcessResponse:
+        return LoyaltyProcessResponse.from_domain(
+            await service.update_process(process_id, principal, active=body.active)
+        )
 
     @router.get("/promotions", response_model=list[LoyaltyPromotionResponse])
     async def list_promotions(

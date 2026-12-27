@@ -14,7 +14,14 @@ public sealed record WorkstationHeartbeatSnapshot(
     WorkstationWallpaperSnapshot? Wallpaper = null,
     string AccentColor = "",
     WindowsRestrictionsSnapshot? WindowsRestrictions = null,
-    bool MaintenanceLiftEnabled = false);
+    bool MaintenanceLiftEnabled = false,
+    IReadOnlyList<CustomGameProcessSnapshot>? CustomGameProcesses = null);
+
+public sealed record CustomGameProcessSnapshot(
+    string GameKey,
+    string ProcessName,
+    bool Active = true,
+    ulong Revision = 0);
 
 public sealed record WindowsRestrictionsSnapshot(
     Guid Version,

@@ -24,6 +24,7 @@ class AuditEventModel(AuditBase):
     status_code: Mapped[int] = mapped_column(Integer)
     request_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
     created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), index=True)
+    details: Mapped[str | None] = mapped_column(String(1024), nullable=True)
 
     def to_domain(self) -> AuditEvent:
         return AuditEvent(
@@ -35,6 +36,7 @@ class AuditEventModel(AuditBase):
             status_code=self.status_code,
             request_id=self.request_id,
             created_at=self.created_at,
+            details=self.details,
         )
 
     @classmethod
@@ -48,6 +50,7 @@ class AuditEventModel(AuditBase):
             status_code=event.status_code,
             request_id=event.request_id,
             created_at=event.created_at,
+            details=event.details,
         )
 
 

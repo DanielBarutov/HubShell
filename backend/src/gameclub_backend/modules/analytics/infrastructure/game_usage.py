@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime
 import uuid
+from collections.abc import Awaitable, Callable, Mapping
 
 from gameclub_backend.game_catalog import game_name
 from gameclub_backend.modules.analytics.domain import GameUsage
@@ -18,14 +19,20 @@ Interval = tuple[datetime.datetime, datetime.datetime]
 
 
 class GameUsageReadAdapter:
-    def __init__(self, intervals: GameLaunchIntervalRepository) -> None:
+    def __init__(
+        self,
+        intervals: GameLaunchIntervalRepository,
+        custom_names: Callable[[], Awaitable[Mapping[str, str]]] | None = None,
+    ) -> None:
         self._intervals = intervals
+        self._custom_names = custom_names
 
     async def club_games(
         self, start_at: datetime.datetime, end_at: datetime.datetime
     ) -> tuple[GameUsage, ...]:
         rows = await self._intervals.list_overlapping(start_at, end_at)
-        return self._summarize(rows, start_at, end_at)
+        names = await self._custom_names() if self._custom_names is not None else {}
+        return self._summarize(rows, start_at, end_at, custom_names=names)
 
     async def client_games(
         self,
@@ -34,7 +41,8 @@ class GameUsageReadAdapter:
         end_at: datetime.datetime,
     ) -> tuple[GameUsage, ...]:
         rows = await self._intervals.list_overlapping(start_at, end_at, client_id=client_id)
-        return self._summarize(rows, start_at, end_at, single_client=True)
+        names = await self._custom_names() if self._custom_names is not None else {}
+        return self._summarize(rows, start_at, end_at, single_client=True, custom_names=names)
 
     @staticmethod
     def _summarize(
@@ -43,6 +51,7 @@ class GameUsageReadAdapter:
         end_at: datetime.datetime,
         *,
         single_client: bool = False,
+        custom_names: Mapping[str, str],
     ) -> tuple[GameUsage, ...]:
         by_session: dict[tuple[str, uuid.UUID], list[Interval]] = {}
         by_game_client: dict[str, dict[uuid.UUID, list[Interval]]] = {}
@@ -70,7 +79,7 @@ class GameUsageReadAdapter:
             games.append(
                 GameUsage(
                     game_key=game_key,
-                    game_name=game_name(game_key),
+                    game_name=custom_names.get(game_key) or game_name(game_key),
                     played_seconds=played_seconds,
                     unique_player_count=players,
                 )

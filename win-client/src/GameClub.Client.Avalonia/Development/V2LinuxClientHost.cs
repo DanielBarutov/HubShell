@@ -19,6 +19,7 @@ public sealed class V2LinuxClientHost : IClientHost
 
     private readonly V2DeviceEnrollmentTokenProvider _enrollment;
     private readonly V2LocalLedgerCoordinator _ledger;
+    private readonly GameProcessCatalog _gameCatalog = new();
     private readonly V2LocalLedgerRecoveryCoordinator _recovery;
     private readonly HttpClient _eventsHttpClient;
     private readonly V2ClientOutboxWorker _outboxWorker;
@@ -100,7 +101,8 @@ public sealed class V2LinuxClientHost : IClientHost
             ViewModel.TrackBackgroundTask(new V2GameLaunchTracker(
                 _ledger,
                 new ProcessGameProbe(),
-                () => ViewModel.AccessMode == AccessMode.User).RunAsync(ViewModel.LifetimeToken));
+                () => ViewModel.AccessMode == AccessMode.User,
+                catalog: _gameCatalog).RunAsync(ViewModel.LifetimeToken));
             ViewModel.TrackBackgroundTask(ActivateEnrollmentAsync());
         }
         catch (Exception error)
@@ -147,7 +149,8 @@ public sealed class V2LinuxClientHost : IClientHost
                 ViewModel.ApplyWorkstationName,
                 ViewModel.ApplyManagerPasswordVerifier,
                 ViewModel.ApplyLockdownPolicy,
-                onConnectionStateChanged: ViewModel.ApplyHeartbeatConnectionState));
+                onConnectionStateChanged: ViewModel.ApplyHeartbeatConnectionState,
+                onCustomGameProcessesReceived: rules => _gameCatalog.UpdateCustom(rules)));
     }
 
     private static Uri ResolveAddress(string variable, string fallback, string environment)

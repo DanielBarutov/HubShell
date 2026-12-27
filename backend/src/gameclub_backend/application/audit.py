@@ -14,6 +14,7 @@ class AuditEvent:
     status_code: int
     request_id: str | None
     created_at: datetime.datetime
+    details: str | None = None
 
 
 class AuditRepository(typing.Protocol):

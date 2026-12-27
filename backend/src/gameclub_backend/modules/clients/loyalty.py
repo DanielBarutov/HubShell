@@ -2,8 +2,14 @@ import dataclasses
 import datetime
 import enum
 import uuid
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from zoneinfo import ZoneInfo
+
+from gameclub_backend.game_catalog import (
+    GAME_PROCESS_NAMES,
+    is_custom_game_key,
+    new_custom_game_key,
+)
 
 MAX_CENTS = 9_223_372_036_854_775_807
 MAX_REWARD_CENTS = 1_000_000_000_000
@@ -13,6 +19,9 @@ GAME_CATALOG: dict[str, str] = {
     "cs2": "CS2",
     "dota2": "Dota 2",
 }
+
+_FORBIDDEN_PROCESS_CHARS = frozenset("/\\\"'*?<>|:")
+_KNOWN_PROCESS_NAMES = frozenset(name.lower() for name in GAME_PROCESS_NAMES)
 
 
 class PromotionCondition(enum.StrEnum):
@@ -27,6 +36,86 @@ class PromotionCondition(enum.StrEnum):
 class LoyaltyGame:
     key: str
     title: str
+
+
+class LoyaltyGameProcessConflict(ValueError):
+    """Имя процесса совпадает с известной игрой или существующим процессом."""
+
+
+@dataclasses.dataclass(frozen=True)
+class LoyaltyGameProcess:
+    id: uuid.UUID
+    key: str
+    title: str
+    process_name: str
+    active: bool
+    created_at: datetime.datetime
+    updated_at: datetime.datetime
+    revision: int = 1
+
+    def __post_init__(self) -> None:
+        if type(self.revision) is not int or self.revision < 1:
+            raise ValueError("Ревизия процесса должна быть целым числом не менее 1")
+        if not isinstance(self.id, uuid.UUID):
+            raise ValueError("Идентификатор процесса должен быть UUID")
+        if not isinstance(self.title, str):
+            raise ValueError("Укажите название процесса")
+        title = self.title.strip()
+        if not 1 <= len(title) <= 128:
+            raise ValueError("Название процесса должно содержать от 1 до 128 символов")
+        if not is_custom_game_key(self.key):
+            raise ValueError("Ключ процесса задаётся сервером")
+        if not isinstance(self.process_name, str):
+            raise ValueError("Укажите имя процесса")
+        if any(not char.isprintable() for char in self.process_name):
+            raise ValueError("Имя процесса содержит недопустимые символы")
+        process_name = self.process_name.strip().lower()
+        if not process_name:
+            raise ValueError("Имя процесса не может быть пустым")
+        if "." not in process_name:
+            process_name += ".exe"
+        elif not process_name.endswith(".exe"):
+            raise ValueError("Имя процесса должно заканчиваться на .exe")
+        if len(process_name) > 128:
+            raise ValueError("Имя процесса не длиннее 128 символов")
+        if ".." in process_name or any(char in _FORBIDDEN_PROCESS_CHARS for char in process_name):
+            raise ValueError("Имя процесса содержит недопустимые символы")
+        if process_name in _KNOWN_PROCESS_NAMES:
+            raise LoyaltyGameProcessConflict("Имя процесса совпадает с известной игрой")
+        if not isinstance(self.active, bool):
+            raise ValueError("Поле активности процесса должно быть логическим")
+        created_at = _aware_utc(self.created_at, "created_at")
+        updated_at = _aware_utc(self.updated_at, "updated_at")
+        object.__setattr__(self, "title", title)
+        object.__setattr__(self, "process_name", process_name)
+        object.__setattr__(self, "created_at", created_at)
+        object.__setattr__(self, "updated_at", updated_at)
+
+
+GAME_PROCESS_DATA_FIELDS = ("key", "title", "process_name", "active", "revision")
+
+
+def game_process_data_equal(left: LoyaltyGameProcess, right: LoyaltyGameProcess) -> bool:
+    return all(getattr(left, field) == getattr(right, field) for field in GAME_PROCESS_DATA_FIELDS)
+
+
+def make_game_process(
+    *,
+    title: str,
+    process_name: str,
+    created_at: datetime.datetime,
+    active: bool = True,
+) -> LoyaltyGameProcess:
+    now = _aware_utc(created_at, "created_at")
+    return LoyaltyGameProcess(
+        id=uuid.uuid4(),
+        key=new_custom_game_key(),
+        title=title,
+        process_name=process_name,
+        active=active,
+        created_at=now,
+        updated_at=now,
+    )
 
 
 LOYALTY_REWARD_PREFIX = "loyalty-reward"
@@ -155,7 +244,9 @@ class LoyaltyPromotion:
         if ends_at <= starts_at:
             raise ValueError("Окончание задания должно быть позже начала")
         if condition is PromotionCondition.GAME_TIME:
-            if not isinstance(self.game_key, str) or self.game_key not in GAME_CATALOG:
+            if not isinstance(self.game_key, str) or (
+                self.game_key not in GAME_CATALOG and not is_custom_game_key(self.game_key)
+            ):
                 raise ValueError("Игра задания неизвестна")
         elif self.game_key is not None:
             raise ValueError("Игру задания можно указать только для условия «Время в игре»")
@@ -188,10 +279,14 @@ class LoyaltyPromotion:
         return "active"
 
 
-def promotion_condition_summary(promotion: LoyaltyPromotion) -> str:
+def promotion_condition_summary(
+    promotion: LoyaltyPromotion, game_titles: Mapping[str, str] | None = None
+) -> str:
     threshold = promotion.threshold
     if promotion.condition is PromotionCondition.GAME_TIME:
-        title = GAME_CATALOG.get(promotion.game_key or "", promotion.game_key or "")
+        key = promotion.game_key or ""
+        titles = game_titles or {}
+        title = titles.get(key) or GAME_CATALOG.get(key) or key
         return f"Время в игре {title}: {threshold} мин"
     if promotion.condition is PromotionCondition.TOTAL_TIME:
         return f"Общее игровое время: {threshold} мин"
@@ -227,8 +322,12 @@ class LoyaltyGameInterval:
             raise ValueError("Interval id must be a UUID")
         if not isinstance(self.client_id, uuid.UUID) or not isinstance(self.session_id, uuid.UUID):
             raise ValueError("Interval client and session ids must be UUIDs")
-        if self.game_key not in GAME_CATALOG:
-            raise ValueError("Игра задания неизвестна")
+        if (
+            not isinstance(self.game_key, str)
+            or not self.game_key.strip()
+            or len(self.game_key) > 64
+        ):
+            raise ValueError("Ключ игры интервала должен быть непустым и не длиннее 64 символов")
         started_at = _aware_utc(self.started_at, "started_at")
         ended_at = _aware_utc(self.ended_at, "ended_at")
         if ended_at <= started_at:

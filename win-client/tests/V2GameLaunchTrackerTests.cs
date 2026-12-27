@@ -429,6 +429,121 @@ public sealed class V2GameLaunchTrackerTests
         Assert.Single(await coordinator.ReadPendingOutboxAsync());
     }
 
+    [Fact]
+    public async Task CustomCatalogRulesRecordIntervalsAndStopAfterRemoval()
+    {
+        var (_, coordinator) = await CreateCoordinatorAsync();
+        var catalog = new GameProcessCatalog();
+        var tracker = new V2GameLaunchTracker(coordinator, new FixedProbe(), () => true, () => T0, catalog: catalog);
+        catalog.UpdateCustom([
+            new CustomGameProcessSnapshot("custom_game", "pubg.exe"),
+            new CustomGameProcessSnapshot("shadow_game", "TslGame.exe"),
+            new CustomGameProcessSnapshot("", "bad.exe"),
+            new CustomGameProcessSnapshot("bad", " "),
+        ]);
+
+        Assert.Equal("custom_game", catalog.GameKeyForProcess("PUBG"));
+        Assert.Equal("pubg", catalog.GameKeyForProcess("TSLGAME.EXE"));
+        Assert.True(catalog.IsKnown("custom_game"));
+        Assert.False(catalog.IsKnown("bad"));
+        Assert.False(catalog.IsKnown("unknown_game"));
+
+        string[] running = ["pubg.exe", "PUBG", "TslGame.exe", "cs2.exe"];
+        await tracker.SampleAsync(running, T0, 0);
+        var first = (await tracker.SampleAsync(running, T1, 1)).SelectMany(item => item.OutboxFacts).ToArray();
+        Assert.Equal(["cs2", "custom_game", "pubg"],
+            first.Select(fact => Payload(fact, "game_key")).OrderBy(key => key, StringComparer.Ordinal).ToArray());
+        Assert.DoesNotContain("pubg.exe",
+            first.Single(fact => Payload(fact, "game_key") == "custom_game").PayloadJson,
+            StringComparison.OrdinalIgnoreCase);
+
+        catalog.UpdateCustom([]);
+        Assert.False(catalog.IsKnown("custom_game"));
+        Assert.Null(catalog.GameKeyForProcess("pubg.exe"));
+
+        // После удаления правила трекер с пустой базовой точкой не пишет снятый ключ.
+        var afterRemoval = new V2GameLaunchTracker(coordinator, new FixedProbe(), () => true, () => T2, catalog: catalog);
+        Assert.Empty(await afterRemoval.SampleAsync(["pubg.exe", "cs2.exe"], T2, 2));
+        var second = (await afterRemoval.SampleAsync(["pubg.exe", "cs2.exe"], T2.AddSeconds(60), 3))
+            .SelectMany(item => item.OutboxFacts).ToArray();
+        Assert.Equal(["cs2"], second.Select(fact => Payload(fact, "game_key")).ToArray());
+
+        // До обновления каталога из heartbeat процесс не даёт своего ключа.
+        var beforeUpdate = (await afterRemoval.SampleAsync(["pubg.exe", "cs2.exe"], T2.AddSeconds(120), 4))
+            .SelectMany(item => item.OutboxFacts).ToArray();
+        Assert.Equal(["cs2"], beforeUpdate.Select(fact => Payload(fact, "game_key")).ToArray());
+        catalog.UpdateCustom([new CustomGameProcessSnapshot("custom_game", "pubg.exe")]);
+        // Первый замер после обновления каталога — только базовая точка для нового ключа.
+        var afterUpdate = (await afterRemoval.SampleAsync(["pubg.exe", "cs2.exe"], T2.AddSeconds(180), 5))
+            .SelectMany(item => item.OutboxFacts).ToArray();
+        Assert.Equal(["cs2"], afterUpdate.Select(fact => Payload(fact, "game_key")).ToArray());
+        var third = (await afterRemoval.SampleAsync(["pubg.exe", "cs2.exe"], T2.AddSeconds(240), 6))
+            .SelectMany(item => item.OutboxFacts).ToArray();
+        Assert.Equal(["cs2", "custom_game"],
+            third.Select(fact => Payload(fact, "game_key")).OrderBy(key => key, StringComparer.Ordinal).ToArray());
+    }
+
+    [Fact]
+    public async Task CustomRuleDisableAndReenableBreaksOnlyThatKeyContinuity()
+    {
+        var (_, coordinator) = await CreateCoordinatorAsync();
+        var catalog = new GameProcessCatalog();
+        var rule = new CustomGameProcessSnapshot("custom_game", "pubg.exe");
+        catalog.UpdateCustom([rule]);
+        var tracker = new V2GameLaunchTracker(coordinator, new FixedProbe(), () => true, () => T0, catalog: catalog);
+        string[] running = ["pubg.exe", "cs2.exe"];
+
+        await tracker.SampleAsync(running, T0, 0);
+        var first = (await tracker.SampleAsync(running, T1, 1)).SelectMany(item => item.OutboxFacts).ToArray();
+        Assert.Equal(["cs2", "custom_game"],
+            first.Select(fact => Payload(fact, "game_key")).OrderBy(key => key, StringComparer.Ordinal).ToArray());
+
+        catalog.UpdateCustom([]);
+        catalog.UpdateCustom([rule]);
+        var second = (await tracker.SampleAsync(running, T2, 2)).SelectMany(item => item.OutboxFacts).ToArray();
+        Assert.Equal(["cs2"], second.Select(fact => Payload(fact, "game_key")).ToArray());
+        Assert.Equal(T1.ToString("O"), Payload(second[0], "started_at"));
+        Assert.Equal(T2.ToString("O"), Payload(second[0], "ended_at"));
+
+        var t3 = T2.AddSeconds(60);
+        var third = (await tracker.SampleAsync(running, t3, 3)).SelectMany(item => item.OutboxFacts).ToArray();
+        Assert.Equal(["cs2", "custom_game"],
+            third.Select(fact => Payload(fact, "game_key")).OrderBy(key => key, StringComparer.Ordinal).ToArray());
+        var resumed = third.Single(fact => Payload(fact, "game_key") == "custom_game");
+        Assert.Equal(T2.ToString("O"), Payload(resumed, "started_at"));
+        Assert.Equal(t3.ToString("O"), Payload(resumed, "ended_at"));
+    }
+
+    [Fact]
+    public async Task CustomRevisionChangeBetweenHeartbeatsBreaksOnlyThatKeyContinuity()
+    {
+        var (_, coordinator) = await CreateCoordinatorAsync();
+        var catalog = new GameProcessCatalog();
+        catalog.UpdateCustom([new CustomGameProcessSnapshot("custom_game", "pubg.exe", true, 1)]);
+        var tracker = new V2GameLaunchTracker(coordinator, new FixedProbe(), () => true, () => T0, catalog: catalog);
+        string[] running = ["pubg.exe", "cs2.exe"];
+
+        await tracker.SampleAsync(running, T0, 0);
+        var first = (await tracker.SampleAsync(running, T1, 1)).SelectMany(item => item.OutboxFacts).ToArray();
+        Assert.Equal(["cs2", "custom_game"],
+            first.Select(fact => Payload(fact, "game_key")).OrderBy(key => key, StringComparer.Ordinal).ToArray());
+
+        // Отключение и повторное включение с ростом revision между heartbeat: тот же active-процесс, новая ревизия.
+        catalog.UpdateCustom([new CustomGameProcessSnapshot("custom_game", "pubg.exe", true, 3)]);
+        var afterRevision = (await tracker.SampleAsync(running, T2, 2)).SelectMany(item => item.OutboxFacts).ToArray();
+        Assert.Equal(["cs2"], afterRevision.Select(fact => Payload(fact, "game_key")).ToArray());
+        Assert.Equal(T1.ToString("O"), Payload(afterRevision[0], "started_at"));
+        Assert.Equal(T2.ToString("O"), Payload(afterRevision[0], "ended_at"));
+
+        var t3 = T2.AddSeconds(60);
+        var third = (await tracker.SampleAsync(running, t3, 3)).SelectMany(item => item.OutboxFacts).ToArray();
+        Assert.Equal(["cs2", "custom_game"],
+            third.Select(fact => Payload(fact, "game_key")).OrderBy(key => key, StringComparer.Ordinal).ToArray());
+        var resumed = third.Single(fact => Payload(fact, "game_key") == "custom_game");
+        Assert.Equal(T2.ToString("O"), Payload(resumed, "started_at"));
+        Assert.Equal(t3.ToString("O"), Payload(resumed, "ended_at"));
+    }
+
     private static async Task<(InMemoryLedgerStore Store, V2LocalLedgerCoordinator Coordinator)> CreateCoordinatorAsync()
     {
         var store = new InMemoryLedgerStore();

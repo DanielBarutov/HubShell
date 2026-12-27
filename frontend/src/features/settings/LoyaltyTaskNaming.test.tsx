@@ -72,6 +72,7 @@ describe("Названия заданий вместо акций", () => {
     vi.spyOn(api, "getBonusProgram").mockResolvedValue(bonusProgram);
     vi.spyOn(api, "listLoyaltyGames").mockResolvedValue(games);
     vi.spyOn(api, "listLoyaltyPromotions").mockResolvedValue([]);
+    vi.spyOn(api, "listLoyaltyProcesses").mockResolvedValue([]);
     const { container } = render(
       <SettingsView api={api} pcs={[]} groups={[]} paymentMethods={[]} />,
     );
@@ -89,6 +90,7 @@ describe("Названия заданий вместо акций", () => {
   it("показывает настройки заданий в данных, форме, загрузке и пустом состоянии без старого слова", async () => {
     const api = new GameClubApi("/api/v1");
     vi.spyOn(api, "listLoyaltyGames").mockResolvedValue(games);
+    vi.spyOn(api, "listLoyaltyProcesses").mockResolvedValue([]);
     const listPromotions = vi
       .spyOn(api, "listLoyaltyPromotions")
       .mockResolvedValueOnce([promotion]);
@@ -117,6 +119,7 @@ describe("Названия заданий вместо акций", () => {
     const api = new GameClubApi("/api/v1");
     vi.spyOn(api, "listLoyaltyGames").mockRejectedValueOnce(new ApiError(403, "Forbidden"));
     vi.spyOn(api, "listLoyaltyPromotions").mockResolvedValue([]);
+    vi.spyOn(api, "listLoyaltyProcesses").mockResolvedValue([]);
     const { container } = render(<LoyaltyPromotionsSettings api={api} />);
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
