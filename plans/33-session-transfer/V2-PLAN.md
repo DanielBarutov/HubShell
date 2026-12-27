@@ -217,13 +217,14 @@ gRPC-маршрут и перезапуск gRPC-сервера при неза�
 
 ## Нагрузка polling пересадки и гостевого доступа (TASK-87)
 
-Статус: `in_progress`.
+Статус: `done`.
 
 Замер до (22.12.2026 15:50–15:53, 8 ПК онлайн, окна rate 5 мин):
 `SELECT workstation_groups` 10,4/с, `SELECT workstations` 9,88/с,
 `UPDATE workstations` 0,804/с; gRPC `GetPendingTransfer` 8/с (p95 17,8 мс),
 `RedeemGuestAccess` 1,6/с (p95 21,9 мс), `GetHealth` 1,6/с, `Heartbeat` 0,804/с.
-Выборка 3 минуты, а не 15; до/после-сравнение за 15 минут остаётся открытым.
+Выборка «до» 3 минуты, а не 15; сравнение после деплоя за 15 минут — в
+результате проверки ниже.
 
 Причина по коду:
 - `V2TransferPreparationService` (`pending_for_target`, `get`, `ready_target`,
@@ -257,7 +258,7 @@ gRPC-маршрут и перезапуск gRPC-сервера при неза�
   разрыва без двойной сессии/списания) и гостевого доступа;
 - backend targeted pytest (PostgreSQL-тесты с DSN при наличии), Ruff;
 - замер до/после 15 минут по `pg_stat_statements`/PromQL: до — из задачи,
-  после — открытый блокер деплоя, если живой стенд недоступен;
+  после — на production после деплоя (см. результат ниже);
 - native Windows не проверяется на Linux, клиент не меняется.
 
 Результат (22.12.2026, Linux): добавлен `DeviceWorkstation` и
@@ -273,11 +274,22 @@ gRPC-маршрут и перезапуск gRPC-сервера при неза�
 `test_session_admission_postgres.py` проверяет это на реальном PostgreSQL: прогон
 на временной БД `gameclub_task87` после `alembic upgrade head` — `32 passed`
 (без DSN — `6 passed, 26 skipped`); `ruff check .` и `git diff --check` чистые,
-изменённые тесты отформатированы. `Bughunter` — `APPROVED`. Открыто после
-деплоя: 15-минутный замер до/после (`pg_stat_statements` по `workstations`/
-`workstation_groups` и PromQL `rate`/`histogram_quantile` по
-`gameclub_grpc_request_duration_seconds` для `GetPendingTransfer` и
-`RedeemGuestAccess`). Клиент не менялся, native Windows не требуется этим объёмом.
+изменённые тесты отформатированы. `Bughunter` — `APPROVED`.
+
+Проверка после выкладки (23.12.2026): backend revision `4e7abdf` (образ
+08:26 UTC) содержит `get_device_workstation` во всех методах
+`V2TransferPreparationService` и `V2GuestAccessService.redeem/stop`.
+Prometheus за 15 минут (23.12 около 18:52 UTC, 8 ПК онлайн):
+`GetPendingTransfer` — 7,00/с, p95 9,78 мс (до 8/с, 17,8 мс);
+`RedeemGuestAccess` — 1,40/с, p95 17,12 мс (до 1,6/с, 21,9 мс);
+`GetHealth` — 1,60/с, `Heartbeat` — 0,801/с (частоты не менялись).
+PostgreSQL `pg_stat_user_tables` за 15 с: `workstation_groups` seq_scan +24
+(~1,6/с) против ~10,4/с до; `workstations` — табличный счётчик всех запросов,
++199 (~13,3/с), поэтому 1:1 с прежним `pg_stat_statements` не сравнивается.
+`pg_stat_statements` в production-образе не включён (`shared_preload_libraries`
+пуст, расширения нет), per-method SQL-замер без рестарта PostgreSQL невозможен;
+эффект подтверждён p95, табличными счётчиками и тестами. Приёмка по замеру
+закрыта. Клиент не менялся, native Windows не требуется этим объёмом.
 
 ## Проверки и критерии готовности
 
