@@ -1120,6 +1120,48 @@ class LiveSwitchTests(LiveFixture):
         self.assertEqual(state["draining"],
                          {"slot": "b", "release_id": "release-2", "images": self.new_images})
 
+    def test_switching_interruption_rolls_back_without_stopping_target_web(self):
+        original_switch = self.server.proxy_switch
+
+        def interrupt_after_weights(slot):
+            original_switch(slot)
+            self.proxy_down_backend = "http_slots"
+            raise KeyboardInterrupt
+
+        with patch.object(self.server, "proxy_switch", side_effect=interrupt_after_weights):
+            with self.assertRaises(KeyboardInterrupt):
+                self.switch()
+        self.assertEqual(self.operation()["phase"], "switching")
+        stats = self.server.proxy_control("show stat")
+        self.assertIn("http_slots,slot-a,0,UP,0", stats)
+        self.assertIn("http_slots,slot-b,0,DOWN,100", stats)
+        self.assertIn("grpc_slots,slot-b,0,UP,100", stats)
+        self.assertEqual(
+            set(self.running),
+            {"edge-proxy", "postgres", "redis"}
+            | set(self.server._slot_services("a"))
+            | set(self.server._slot_services("b", SLOT_WEB)),
+        )
+        self.assertNotIn("smoke", [a[0] for a in self.actions])
+        self.actions.clear()
+        self.proxy_commands.clear()
+        with self.assertRaisesRegex(MaintenanceBlocked, "После переключения произошёл сбой"):
+            self.switch()
+        for backend in self.BACKENDS:
+            self.assertEqual(self.proxy_weights[backend, "slot-a"], 100)
+            self.assertEqual(self.proxy_weights[backend, "slot-b"], 0)
+        self.assertIn("show stat", self.proxy_commands)
+        self.assertTrue(self.proxy_commands[0].startswith("set server"))
+        self.assertFalse(any("backend-http-b" in a for a in self.actions if a[0] == "stop"))
+        self.assertIn(("start", *self.server._slot_services("a", SLOT_BACKGROUND)), self.actions)
+        self.assertNotIn("smoke", [a[0] for a in self.actions])
+        self.assertFalse((self.root / "server-stage.json").exists())
+        state = json.loads(self.server._live_state_path.read_bytes())
+        self.assertEqual((state["slot"], state["release_id"]), ("a", "release-1"))
+        self.assertEqual(state["draining"],
+                         {"slot": "b", "release_id": "release-2", "images": self.new_images})
+        self.assertEqual(self.operation()["phase"], "rolled_back")
+
     def test_down_target_backend_blocks_before_weight_changes(self):
         self.proxy_down_backend = "grpc_slots"
         with self.assertRaisesRegex(MaintenanceBlocked, "Маршруты live-прокси не подтверждены"):
@@ -1188,8 +1230,8 @@ class LiveSwitchTests(LiveFixture):
         self.assertFalse(any(a[0] == "start" for a in self.actions))
 
     def test_background_ready_checks_both_groups_stderr_and_command_errors(self):
-        self.assertTrue(self.server._background_ready_once())
-        with patch("server_deployment.BACKGROUND_READY_TIMEOUT_SECONDS", 0):
+        self.assertTrue(self.server._background_ready_once(1))
+        with patch("server_deployment.BACKGROUND_READY_TIMEOUT_SECONDS", 1):
             self.server._background_ready()
         for response in (
             subprocess.CompletedProcess((), 0, stdout=b"client_session_facts\nconfirmed_analytics\n",
@@ -1198,14 +1240,37 @@ class LiveSwitchTests(LiveFixture):
         ):
             with self.subTest(response=response):
                 with patch.object(self.server, "run", return_value=response):
-                    self.assertFalse(self.server._background_ready_once())
+                    self.assertFalse(self.server._background_ready_once(1))
         with patch.object(self.server, "run",
                           side_effect=subprocess.CalledProcessError(1, "kafka-consumer-groups.sh")):
-            self.assertFalse(self.server._background_ready_once())
+            self.assertFalse(self.server._background_ready_once(1))
         with patch.object(self.server, "run", return_value=subprocess.CompletedProcess((), 0, stdout=b"")):
             with patch("server_deployment.BACKGROUND_READY_TIMEOUT_SECONDS", 0):
                 with self.assertRaisesRegex(MaintenanceBlocked, "Фоновые обработчики"):
                     self.server._background_ready()
+
+    def test_kafka_readiness_timeout_respects_remaining_budget(self):
+        clock = [1000.0]
+        timeouts = []
+
+        def hang(*args, **kwargs):
+            timeout = kwargs["timeout"]
+            timeouts.append(timeout)
+            clock[0] += timeout
+            raise subprocess.TimeoutExpired(args, timeout)
+
+        with (
+            patch("server_deployment.BACKGROUND_READY_TIMEOUT_SECONDS", 30),
+            patch("server_deployment.time.monotonic", side_effect=lambda: clock[0]),
+            patch("server_deployment.time.sleep") as sleep,
+            patch.object(self.server, "run", side_effect=hang),
+        ):
+            with self.assertRaisesRegex(MaintenanceBlocked, "Фоновые обработчики нового слота не готовы"):
+                self.server._background_ready()
+        self.assertEqual(timeouts, [30])
+        self.assertLessEqual(timeouts[0], 30)
+        self.assertNotEqual(timeouts[0], 900)
+        sleep.assert_not_called()
 
     def test_effective_config_change_blocks_before_mutations(self):
         self.config["services"]["backend-http-a"]["environment"] = {"MODE": "other"}
