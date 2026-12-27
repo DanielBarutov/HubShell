@@ -1,0 +1,289 @@
+# Live overlay on top of compose.deploy.yml: stable HAProxy entry + two app slots.
+# Usage: docker compose -f compose.deploy.yml -f compose.live.yml ...
+x-backend-environment: &backend-environment
+  GAMECLUB_ENVIRONMENT: ${GAMECLUB_ENVIRONMENT:-dev}
+  GAMECLUB_POSTGRES_DSN: ${GAMECLUB_POSTGRES_DSN:-postgresql+asyncpg://gameclub:${GAMECLUB_DB_PASSWORD:?Set GAMECLUB_DB_PASSWORD}@postgres:5432/gameclub}
+  GAMECLUB_REDIS_URL: ${GAMECLUB_REDIS_URL:-redis://redis:6379/0}
+  GAMECLUB_HTTP_HOST: 0.0.0.0
+  GAMECLUB_HTTP_PORT: 8100
+  GAMECLUB_GRPC_HOST: 0.0.0.0
+  GAMECLUB_GRPC_PORT: 51051
+  GAMECLUB_GRPC_TLS_CERT_FILE: ${GAMECLUB_GRPC_TLS_CERT_FILE:-}
+  GAMECLUB_GRPC_TLS_KEY_FILE: ${GAMECLUB_GRPC_TLS_KEY_FILE:-}
+  GAMECLUB_GRPC_TLS_CLIENT_CA_FILE: ${GAMECLUB_GRPC_TLS_CLIENT_CA_FILE:-}
+  GAMECLUB_GRPC_TLS_REQUIRE_CLIENT_CERTIFICATE: ${GAMECLUB_GRPC_TLS_REQUIRE_CLIENT_CERTIFICATE:-false}
+  GAMECLUB_JWT_SECRET: ${GAMECLUB_JWT_SECRET:?Set GAMECLUB_JWT_SECRET}
+  GAMECLUB_JWT_ISSUER: ${GAMECLUB_JWT_ISSUER:-gameclub-backend}
+  GAMECLUB_JWT_AUDIENCE: ${GAMECLUB_JWT_AUDIENCE:-gameclub-clients}
+  GAMECLUB_JWT_ACCESS_TTL_SECONDS: ${GAMECLUB_JWT_ACCESS_TTL_SECONDS:-900}
+  GAMECLUB_JWT_REFRESH_TTL_SECONDS: ${GAMECLUB_JWT_REFRESH_TTL_SECONDS:-7776000}
+  GAMECLUB_DEV_OPERATOR_USERNAME: ${GAMECLUB_DEV_OPERATOR_USERNAME:-operator}
+  GAMECLUB_DEV_OPERATOR_PASSWORD: ${GAMECLUB_DEV_OPERATOR_PASSWORD:?Set GAMECLUB_DEV_OPERATOR_PASSWORD}
+  GAMECLUB_DEVICE_BOOTSTRAP_TOKEN: ${GAMECLUB_DEVICE_BOOTSTRAP_TOKEN:?Set GAMECLUB_DEVICE_BOOTSTRAP_TOKEN}
+  GAMECLUB_WORKSTATION_STALE_AFTER_SECONDS: ${GAMECLUB_WORKSTATION_STALE_AFTER_SECONDS:-45}
+  GAMECLUB_WORKSTATION_OFFLINE_AFTER_SECONDS: ${GAMECLUB_WORKSTATION_OFFLINE_AFTER_SECONDS:-120}
+  GAMECLUB_WORKSTATION_COMMAND_TTL_SECONDS: ${GAMECLUB_WORKSTATION_COMMAND_TTL_SECONDS:-120}
+  GAMECLUB_LOGIN_GRANT_MINUTES: ${GAMECLUB_LOGIN_GRANT_MINUTES:-1}
+  GAMECLUB_RESERVATION_GRACE_PERIOD_MINUTES: ${GAMECLUB_RESERVATION_GRACE_PERIOD_MINUTES:-15}
+  GAMECLUB_RESERVATION_SWEEP_INTERVAL_SECONDS: ${GAMECLUB_RESERVATION_SWEEP_INTERVAL_SECONDS:-60}
+  GAMECLUB_BILLING_RECONCILIATION_INTERVAL_SECONDS: ${GAMECLUB_BILLING_RECONCILIATION_INTERVAL_SECONDS:-60}
+  GAMECLUB_KAFKA_BOOTSTRAP_SERVERS: ${GAMECLUB_KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+  PROMETHEUS_DISABLE_CREATED_SERIES: "true"
+
+x-http-environment: &http-environment
+  <<: *backend-environment
+  GAMECLUB_BOT_OCCUPANCY_TOKENS: ${GAMECLUB_BOT_OCCUPANCY_TOKENS:-}
+  GAMECLUB_BOT_AUTH_TOKENS: ${GAMECLUB_BOT_AUTH_TOKENS:-}
+  GAMECLUB_BOT_AUTH_JWT_SECRET: ${GAMECLUB_BOT_AUTH_JWT_SECRET:-}
+  GAMECLUB_BOT_MAX_STAFF_TOKEN: ${GAMECLUB_BOT_MAX_STAFF_TOKEN:-}
+  GAMECLUB_BOT_MAX_STAFF_CHAT_ID: ${GAMECLUB_BOT_MAX_STAFF_CHAT_ID:-}
+  GAMECLUB_BOT_MAX_STAFF_USER_IDS: ${GAMECLUB_BOT_MAX_STAFF_USER_IDS:-}
+  GAMECLUB_CLIENT_RELEASE_ROOT: /var/lib/hubshell/client-releases
+  GAMECLUB_CLIENT_RELEASE_PUBLIC_KEY: /var/lib/hubshell/client-releases/trusted-public-key.pem
+  GAMECLUB_V2_SNAPSHOT_SIGNING_KEY_ID: ${GAMECLUB_V2_SNAPSHOT_SIGNING_KEY_ID:?Set GAMECLUB_V2_SNAPSHOT_SIGNING_KEY_ID}
+  GAMECLUB_V2_SNAPSHOT_SIGNING_PRIVATE_KEY_B64: ${GAMECLUB_V2_SNAPSHOT_SIGNING_PRIVATE_KEY_B64:?Set GAMECLUB_V2_SNAPSHOT_SIGNING_PRIVATE_KEY_B64}
+  GAMECLUB_PYROSCOPE_SERVER_ADDRESS: ${GAMECLUB_PYROSCOPE_SERVER_ADDRESS:-http://pyroscope:4040}
+  GAMECLUB_PYROSCOPE_SAMPLE_RATE: ${GAMECLUB_PYROSCOPE_SAMPLE_RATE:-100}
+  GAMECLUB_V2_OBSERVABILITY_ENABLED: "true"
+  GAMECLUB_OTEL_EXPORTER_OTLP_ENDPOINT: otel-collector:4317
+
+x-grpc-environment: &grpc-environment
+  <<: *backend-environment
+  GAMECLUB_V2_SNAPSHOT_SIGNING_KEY_ID: ${GAMECLUB_V2_SNAPSHOT_SIGNING_KEY_ID:?Set GAMECLUB_V2_SNAPSHOT_SIGNING_KEY_ID}
+  GAMECLUB_V2_SNAPSHOT_SIGNING_PRIVATE_KEY_B64: ${GAMECLUB_V2_SNAPSHOT_SIGNING_PRIVATE_KEY_B64:?Set GAMECLUB_V2_SNAPSHOT_SIGNING_PRIVATE_KEY_B64}
+  GAMECLUB_V2_OBSERVABILITY_ENABLED: "true"
+  GAMECLUB_OTEL_EXPORTER_OTLP_ENDPOINT: otel-collector:4317
+  GAMECLUB_GRPC_MAX_CONNECTION_AGE_MS: "1800000"
+
+x-backend-image: &backend-image
+  image: ${HUBSHELL_BACKEND_IMAGE:?Set immutable image reference from images.env}
+  pull_policy: always
+  restart: unless-stopped
+  networks:
+    default: {}
+
+x-job-deps: &job-deps
+  backend-migrate:
+    condition: service_completed_successfully
+  postgres:
+    condition: service_healthy
+  redis:
+    condition: service_healthy
+
+x-v2-deps: &v2-deps
+  backend-migrate:
+    condition: service_completed_successfully
+  postgres:
+    condition: service_healthy
+  kafka-v2-topics:
+    condition: service_completed_successfully
+
+services:
+  edge-proxy:
+    image: haproxy:3.0-alpine
+    command: ["sh", "/usr/local/bin/live-entrypoint.sh"]
+    ports:
+      - "${HUBSHELL_BIND_HOST:-127.0.0.1}:${HUBSHELL_HTTP_PORT:-8100}:8100"
+      - "${HUBSHELL_BIND_HOST:-127.0.0.1}:${HUBSHELL_FRONTEND_PORT:-3100}:3100"
+      - "${HUBSHELL_BIND_HOST:-127.0.0.1}:${HUBSHELL_GRPC_PORT:-51051}:51051"
+      - "127.0.0.1:${HUBSHELL_LIVE_ADMIN_PORT:-8404}:8404"
+    volumes:
+      - ./deploy/live/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg.template:ro
+      - ./deploy/live/entrypoint.sh:/usr/local/bin/live-entrypoint.sh:ro
+      - hubshell-live-proxy:/etc/haproxy/live
+    networks:
+      live-admin:
+        ipv4_address: 172.30.254.2
+      operator-proxy-a:
+        ipv4_address: 172.30.252.4
+      operator-proxy-b:
+        ipv4_address: 172.30.253.4
+    restart: unless-stopped
+
+  backend-http-a:
+    <<: *backend-image
+    command:
+      ["uvicorn", "--host", "0.0.0.0", "--port", "8100", "--forwarded-allow-ips",
+       "172.30.252.2,172.30.252.4,${HUBSHELL_BIND_HOST:-127.0.0.1}",
+       "gameclub_backend.presentation.http.app:app"]
+    environment:
+      <<: *http-environment
+      GAMECLUB_PYROSCOPE_APPLICATION_NAME: gameclub-backend-http-a
+    depends_on: &http-deps
+      backend-migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka-v2-topics:
+        condition: service_completed_successfully
+      pyroscope:
+        condition: service_started
+    healthcheck: &http-healthcheck
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/health/live', timeout=2)"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    volumes: &http-volumes
+      - gameclub-client-releases:/var/lib/hubshell/client-releases:ro
+    networks: {default: {}, operator-proxy-a: {aliases: [operator-api], ipv4_address: 172.30.252.3}}
+
+  backend-http-b:
+    <<: *backend-image
+    command:
+      ["uvicorn", "--host", "0.0.0.0", "--port", "8100", "--forwarded-allow-ips",
+       "172.30.253.2,172.30.253.4,${HUBSHELL_BIND_HOST:-127.0.0.1}",
+       "gameclub_backend.presentation.http.app:app"]
+    environment:
+      <<: *http-environment
+      GAMECLUB_PYROSCOPE_APPLICATION_NAME: gameclub-backend-http-b
+    depends_on: *http-deps
+    healthcheck: *http-healthcheck
+    volumes: *http-volumes
+    networks: {default: {}, operator-proxy-b: {aliases: [operator-api], ipv4_address: 172.30.253.3}}
+
+  backend-grpc-a:
+    <<: *backend-image
+    command: &grpc-command ["python", "-m", "gameclub_backend.main"]
+    environment: *grpc-environment
+    depends_on: *job-deps
+    healthcheck: &grpc-healthcheck
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 51051), 2).close()"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    networks: {default: {}, operator-proxy-a: {ipv4_address: 172.30.252.5}}
+
+  backend-grpc-b:
+    <<: *backend-image
+    command: *grpc-command
+    environment: *grpc-environment
+    depends_on: *job-deps
+    healthcheck: *grpc-healthcheck
+    networks: {default: {}, operator-proxy-b: {ipv4_address: 172.30.253.5}}
+
+  frontend-a:
+    image: ${HUBSHELL_FRONTEND_IMAGE:?Set immutable image reference from images.env}
+    pull_policy: always
+    restart: unless-stopped
+    depends_on:
+      backend-http-a:
+        condition: service_healthy
+    healthcheck: &frontend-healthcheck
+      test: ["CMD", "wget", "--quiet", "--spider", "http://127.0.0.1/"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 5s
+    volumes: &frontend-volumes
+      - ./deploy/live/frontend-slot.conf:/etc/nginx/conf.d/default.conf:ro
+    networks: {default: {}, operator-proxy-a: {ipv4_address: 172.30.252.2}}
+
+  frontend-b:
+    image: ${HUBSHELL_FRONTEND_IMAGE:?Set immutable image reference from images.env}
+    pull_policy: always
+    restart: unless-stopped
+    depends_on:
+      backend-http-b:
+        condition: service_healthy
+    healthcheck: *frontend-healthcheck
+    volumes: *frontend-volumes
+    networks: {default: {}, operator-proxy-b: {ipv4_address: 172.30.253.2}}
+
+  worker-a: &worker-a
+    <<: *backend-image
+    command: ["dramatiq", "gameclub_backend.jobs.reservations", "gameclub_backend.jobs.billing", "gameclub_backend.jobs.cash_shifts", "--processes", "1", "--threads", "4", "--queues", "reservations", "billing", "cash-shifts"]
+    environment: *backend-environment
+    depends_on: *job-deps
+
+  worker-b:
+    <<: *worker-a
+
+  analytics-worker-a: &analytics-worker-a
+    <<: *backend-image
+    command: ["dramatiq", "gameclub_backend.jobs.reports", "--processes", "1", "--threads", "2", "--queues", "analytics-projection", "analytics-reports"]
+    environment: *backend-environment
+    depends_on: *job-deps
+
+  analytics-worker-b:
+    <<: *analytics-worker-a
+
+  meter-worker-a: &meter-worker-a
+    <<: *backend-image
+    command: ["dramatiq", "gameclub_backend.jobs.billing", "--processes", "1", "--threads", "2", "--queues", "metering"]
+    environment: *backend-environment
+    depends_on: *job-deps
+
+  meter-worker-b:
+    <<: *meter-worker-a
+
+  scheduler-a: &scheduler-a
+    <<: *backend-image
+    command: ["python", "-m", "gameclub_backend.jobs.scheduler"]
+    environment: *backend-environment
+    depends_on: *job-deps
+
+  scheduler-b:
+    <<: *scheduler-a
+
+  v2-server-outbox-a: &outbox-a
+    <<: *backend-image
+    command: ["faststream", "run", "gameclub_backend.jobs.v2_event_transport:app"]
+    environment:
+      <<: *backend-environment
+      GAMECLUB_V2_OBSERVABILITY_ENABLED: "true"
+      GAMECLUB_V2_METRICS_PORT: 9108
+      GAMECLUB_OTEL_EXPORTER_OTLP_ENDPOINT: otel-collector:4317
+    depends_on: *v2-deps
+
+  v2-server-outbox-b:
+    <<: *outbox-a
+
+  v2-client-facts-a: &facts-a
+    <<: *backend-image
+    command: ["faststream", "run", "gameclub_backend.jobs.v2_client_facts_transport:app"]
+    environment:
+      <<: *backend-environment
+      GAMECLUB_V2_OBSERVABILITY_ENABLED: "true"
+      GAMECLUB_V2_CLIENT_FACTS_METRICS_PORT: 9109
+      GAMECLUB_OTEL_EXPORTER_OTLP_ENDPOINT: otel-collector:4317
+    depends_on: *v2-deps
+
+  v2-client-facts-b:
+    <<: *facts-a
+
+  v2-confirmed-analytics-a: &confirmed-a
+    <<: *backend-image
+    command: ["faststream", "run", "gameclub_backend.jobs.v2_confirmed_analytics_transport:app"]
+    environment:
+      <<: *backend-environment
+      GAMECLUB_V2_OBSERVABILITY_ENABLED: "true"
+      GAMECLUB_V2_CONFIRMED_ANALYTICS_METRICS_PORT: 9110
+      GAMECLUB_OTEL_EXPORTER_OTLP_ENDPOINT: otel-collector:4317
+    depends_on: *v2-deps
+
+  v2-confirmed-analytics-b:
+    <<: *confirmed-a
+
+networks:
+  operator-proxy-a:
+    ipam:
+      config:
+        - subnet: 172.30.252.0/29
+          gateway: 172.30.252.1
+  operator-proxy-b:
+    ipam:
+      config:
+        - subnet: 172.30.253.0/29
+          gateway: 172.30.253.1
+  live-admin:
+    ipam:
+      config:
+        - subnet: 172.30.254.0/29
+          gateway: 172.30.254.1
+
+volumes:
+  hubshell-live-proxy:
