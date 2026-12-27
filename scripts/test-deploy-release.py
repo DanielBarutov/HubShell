@@ -1135,6 +1135,65 @@ class DeployLiveTests(unittest.TestCase):
                 else:
                     self.assert_published("v-new")
 
+    def test_committing_before_state_update_recovers_through_update_live(self):
+        operation = {
+            "release_id": "v-new", "from_slot": "a", "from_release_id": "v-old",
+            "to_slot": "b", "phase": "committing",
+        }
+        for label, fail in (("update_live blocked", True), ("update_live completes", False)):
+            with self.subTest(label=label):
+                self.write_state()
+                write_json(self.root / "live-operation.json", operation)
+                report = self.root / "v-new" / "report.json"
+                report.unlink(missing_ok=True)
+                (self.root / "v-new" / LIVE_STAGE).unlink(missing_ok=True)
+                self.servers.clear()
+                self.persist.reset_mock()
+                self.sync.reset_mock()
+                calls = []
+                original = FakeLiveServer.update_live
+
+                def update_live(server, version, smoke):
+                    calls.append((version, self.persist.call_count, self.sync.call_count))
+                    if fail:
+                        server.calls.append(("update_live", version))
+                        raise MaintenanceBlocked("фиксация не завершена")
+                    original(server, version, smoke)
+                    self.assertEqual(self.persist.call_count, 0)
+                    self.assertEqual(self.sync.call_count, 0)
+                    self.assertEqual(
+                        json.loads((self.root / "live-operation.json").read_bytes())["phase"], "completed"
+                    )
+                    self.assertEqual(
+                        json.loads((self.root / "live-state.json").read_bytes()),
+                        {
+                            "schemaVersion": 1, "slot": "b", "release_id": "v-new",
+                            "images": self.new["server"]["images"],
+                        },
+                    )
+                    stage = json.loads((self.root / "v-new" / LIVE_STAGE).read_bytes())
+                    self.assertTrue(stage["live"] and stage["ready"] and stage["slot"] == "b")
+                    self.assertEqual(stage["release_id"], "v-new")
+                    self.assertEqual(stage["images"], self.new["server"]["images"])
+
+                with self.patches(), patch.object(FakeLiveServer, "update_live", update_live):
+                    if fail:
+                        with self.assertRaisesRegex(MaintenanceBlocked, "фиксация не завершена"):
+                            deploy_live(self.args, self.root)
+                    else:
+                        deploy_live(self.args, self.root)
+                self.assertEqual(calls, [("v-new", 0, 0)])
+                self.assertEqual(self.servers[0].calls, [("update_live", "v-new")])
+                if fail:
+                    self.assertEqual(
+                        json.loads(report.read_bytes()),
+                        {"phase": "failed", "success": False, "live": True, "release_id": "v-new"},
+                    )
+                    self.persist.assert_not_called()
+                    self.sync.assert_not_called()
+                else:
+                    self.assert_published("v-new")
+
     def test_unmatched_committing_operation_blocks_before_publishing(self):
         self.write_state("v-new", "b")
         job = self.root / "v-new"
