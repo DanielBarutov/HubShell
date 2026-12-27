@@ -231,6 +231,9 @@ class ComposeServer:
             config["services"][name]["image"] != self.images[key] for name, key in expected.items()
         ):
             raise ValueError("Resolved Compose images differ from the signed release")
+        migration_started = self.job / "migration-started.json"
+        if migration_started.exists():
+            raise MaintenanceBlocked("Предыдущая миграция требует ручной проверки перед повтором.")
         self.run("pull", *services, "backend-migrate")
         if require_idle:
             self._require_idle()
@@ -241,17 +244,13 @@ class ComposeServer:
                 raise MaintenanceBlocked("У рабочего стека есть сервисы вне выбранного Compose.")
             if not {"backend-http", "backend-grpc"}.issubset(running):
                 raise MaintenanceBlocked("Исходный backend должен работать перед обновлением.")
-        migration_started = self.job / "migration-started.json"
-        if require_idle and migration_started.exists():
-            raise MaintenanceBlocked("Предыдущая миграция требует ручной проверки перед повтором.")
         try:
             self.run("stop", "--timeout", "30", *services)
             if require_idle:
                 self._require_idle()
             self.backup("postgres", "gameclub", "gameclub")
             self.backup("steam-guest-postgres", "steam_guest", "steam_guest")
-            if require_idle:
-                write_json(migration_started, {"images": self.images})
+            write_json(migration_started, {"images": self.images})
         except Exception:
             if require_idle:
                 self.run("start", *(name for name in services if name in running))
@@ -784,10 +783,10 @@ class ComposeServer:
 
     def _release_drained_slot(self, state: dict) -> None:
         draining = state.get("draining")
-        if not draining:
+        if draining is None:
             return
         slot = draining.get("slot") if isinstance(draining, dict) else None
-        if slot not in {"a", "b"} or slot == state["slot"]:
+        if not isinstance(slot, str) or slot not in {"a", "b"} or slot == state["slot"]:
             raise MaintenanceBlocked("Некорректное состояние освобождающегося слота.")
         if self.proxy_active_sessions(slot) > 0:
             raise MaintenanceBlocked(

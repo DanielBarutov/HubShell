@@ -159,6 +159,26 @@ class ServerDeploymentTests(unittest.TestCase):
         self.assertNotIn("start", [action[0] for action in self.actions])
         self.assertFalse((self.root / "server-stage.json").exists())
 
+    def test_failed_barrier_migration_requires_manual_review_before_retry(self):
+        run = self.server.run
+
+        def fail_health(*args, **kwargs):
+            response = run(*args, **kwargs)
+            if args[:3] == ("exec", "-T", "backend-grpc"):
+                raise RuntimeError("grpc health failed")
+            return response
+
+        self.server.run = fail_health
+        with self.assertRaisesRegex(RuntimeError, "grpc health failed"):
+            self.server.update(self.value, self.smoke)
+        self.assertTrue((self.root / "migration-started.json").exists())
+        self.actions.clear()
+        with self.assertRaisesRegex(
+            MaintenanceBlocked, "Предыдущая миграция требует ручной проверки перед повтором."
+        ):
+            self.server.update(self.value, self.smoke)
+        self.assertEqual([action[0] for action in self.actions], ["config"])
+
     def test_without_barrier_no_compose_command_runs(self):
         self.value["phase"] = "polling"
         with self.assertRaises(ValueError):
@@ -991,6 +1011,21 @@ class LiveSwitchTests(LiveFixture):
                 self.setUp()
                 self.write_state({**self.state, "draining": draining})
                 with self.assertRaisesRegex(MaintenanceBlocked, "Некорректное состояние освобождающегося слота"):
+                    self.switch()
+                self.assertEqual(self.mutations(), [])
+
+    def test_corrupted_draining_state_blocks_before_switch_with_b_running(self):
+        for draining in ({}, {"slot": []}, "b"):
+            with self.subTest(draining=draining):
+                self.tearDown()
+                self.setUp()
+                self.activate_b()
+                self.write_operation("old_background_stopped")
+                self.proxy_stats = 3
+                self.write_state({**self.state, "draining": draining})
+                with self.assertRaisesRegex(
+                    MaintenanceBlocked, "Некорректное состояние освобождающегося слота"
+                ):
                     self.switch()
                 self.assertEqual(self.mutations(), [])
 
