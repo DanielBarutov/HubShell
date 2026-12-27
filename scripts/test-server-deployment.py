@@ -211,7 +211,12 @@ class LiveFixture(unittest.TestCase):
         services["edge-proxy"] = {"image": "haproxy:3"}
         services["postgres"] = {"image": "postgres:16"}
         services["redis"] = {"image": "redis:7"}
-        self.config = {"name": "hubshell", "services": services}
+        self.config = {
+            "name": "hubshell",
+            "services": services,
+            "networks": {"live-admin": {"ipam": {"config": [{"subnet": "10.20.0.0/24"}]}}},
+            "volumes": {},
+        }
         self.running = sorted(
             name
             for name in services
@@ -719,7 +724,9 @@ class LiveSwitchTests(LiveFixture):
                                   *self.server._slot_services("b", SLOT_BACKGROUND)))
         self.assertIn("scheduler-b", ups[1])
         self.assertIn("steam-guest-worker-b", ups[1])
-        self.assertEqual(self.proxy_commands[:8], self.weights("b"))
+        sets = [c for c in self.proxy_commands if c.startswith("set server")]
+        self.assertEqual(self.proxy_commands[0], "show stat")
+        self.assertEqual(sets[:8], self.weights("b"))
         self.assertIn(("exec", "-T", "edge-proxy", "sh", "-c", "printf '%s' 'b' > /etc/haproxy/live/active"), actions)
         stops = [a for a in actions if a[0] == "stop"]
         self.assertEqual(stops[0], ("stop", "--timeout", "120", *self.server._slot_services("a", SLOT_BACKGROUND)))
@@ -983,9 +990,9 @@ class LiveSwitchTests(LiveFixture):
         self.assertEqual(self.operation()["phase"], "failed_ready")
         self.assertEqual(json.loads(self.server._live_state_path.read_bytes())["slot"], "a")
 
-    def test_proxy_switch_failure_restores_routes_and_stops_target_web(self):
+    def test_proxy_switch_failure_rolls_back_routes_without_stopping_target_web(self):
         self.proxy_error = "steam_slots/slot-a weight 0"
-        with self.assertRaisesRegex(MaintenanceBlocked, "Прокси отклонил переключение"):
+        with self.assertRaisesRegex(MaintenanceBlocked, "После переключения произошёл сбой"):
             self.switch()
         sets = [c for c in self.proxy_commands if c.startswith("set server")]
         self.assertEqual(sets[:8], self.weights("b"))
@@ -995,18 +1002,51 @@ class LiveSwitchTests(LiveFixture):
             ("exec", "-T", "edge-proxy", "sh", "-c", "printf '%s' 'b' > /etc/haproxy/live/active"),
             self.actions,
         )
-        self.assertEqual(self.actions[-1],
-                         ("stop", "--timeout", "30", *self.server._slot_services("b", SLOT_WEB)))
-        self.assertEqual(self.operation()["phase"], "failed_ready")
+        self.assertEqual([a for a in self.actions if a[0] == "start"],
+                         [("start", *self.server._slot_services("a", SLOT_BACKGROUND))])
+        self.assertEqual([a for a in self.actions if a[0] == "stop"][-1],
+                         ("stop", "--timeout", "30", *self.server._slot_services("b", SLOT_BACKGROUND)))
+        self.assertFalse(any("backend-http-b" in a for a in self.actions if a[0] == "stop"))
+        self.assertEqual(self.operation()["phase"], "rolled_back")
         self.assertEqual(json.loads(self.server._live_state_path.read_bytes())["slot"], "a")
 
-    def test_proxy_restore_failure_requires_manual_check(self):
-        self.proxy_error = "set server"
-        with self.assertRaisesRegex(MaintenanceBlocked, "требуется ручная проверка"):
+    def test_partial_proxy_switch_and_failed_restore_keep_rolling_back_for_retry(self):
+        original = self.server.proxy_control
+        restoring = {"active": False}
+
+        def control(command):
+            if command == "set server http_slots/slot-b weight 100":
+                return "No such server"
+            response = original(command)
+            if command == "show stat" and restoring["active"]:
+                return response.replace("slot-a,0,UP,100", "slot-a,0,DOWN,100")
+            if command.startswith("set server") and "slot-a weight 100" in command:
+                restoring["active"] = True
+            return response
+
+        with patch.object(self.server, "proxy_control", side_effect=control):
+            with self.assertRaisesRegex(MaintenanceBlocked, "Маршруты live-прокси не подтверждены"):
+                self.switch()
+        self.assertEqual(self.operation()["phase"], "rolling_back")
+        self.assertFalse(any(a[0] == "stop" for a in self.actions))
+        self.assertEqual(json.loads(self.server._live_state_path.read_bytes()), self.state)
+        self.actions.clear()
+        self.proxy_commands.clear()
+        with self.assertRaisesRegex(MaintenanceBlocked, "После переключения произошёл сбой"):
             self.switch()
-        self.assertEqual(self.actions[-1],
-                         ("stop", "--timeout", "30", *self.server._slot_services("b", SLOT_WEB)))
-        self.assertEqual(self.operation()["phase"], "failed_ready")
+        sets = [c for c in self.proxy_commands if c.startswith("set server")]
+        self.assertEqual(sets[-8:], self.weights("a"))
+        self.assertFalse(any("backend-http-b" in a for a in self.actions if a[0] == "stop"))
+        self.assertEqual([a for a in self.actions if a[0] == "start"],
+                         [("start", *self.server._slot_services("a", SLOT_BACKGROUND))])
+        self.assertEqual([a for a in self.actions if a[0] == "stop"][-1],
+                         ("stop", "--timeout", "30", *self.server._slot_services("b", SLOT_BACKGROUND)))
+        self.assertEqual(self.operation()["phase"], "rolled_back")
+        state = json.loads(self.server._live_state_path.read_bytes())
+        self.assertEqual((state["slot"], state["release_id"]), ("a", "release-1"))
+        self.assertEqual(state["draining"],
+                         {"slot": "b", "release_id": "release-2", "images": self.new_images})
+        self.assertNotIn("smoke", [a[0] for a in self.actions])
 
     def test_incomplete_background_startup_rolls_back(self):
         self.missing_background = "scheduler-b"
@@ -1080,13 +1120,11 @@ class LiveSwitchTests(LiveFixture):
         self.assertEqual(state["draining"],
                          {"slot": "b", "release_id": "release-2", "images": self.new_images})
 
-    def test_down_backend_restores_routes_and_blocks_switch(self):
+    def test_down_target_backend_blocks_before_weight_changes(self):
         self.proxy_down_backend = "grpc_slots"
-        with self.assertRaisesRegex(MaintenanceBlocked, "Прокси отклонил переключение"):
+        with self.assertRaisesRegex(MaintenanceBlocked, "Маршруты live-прокси не подтверждены"):
             self.switch()
-        sets = [c for c in self.proxy_commands if c.startswith("set server")]
-        self.assertEqual(sets[:8], self.weights("b"))
-        self.assertEqual(sets[8:16], self.weights("a"))
+        self.assertEqual(self.proxy_commands, ["show stat"])
         self.assertEqual(self.actions[-1],
                          ("stop", "--timeout", "30", *self.server._slot_services("b", SLOT_WEB)))
         self.assertEqual(self.operation()["phase"], "failed_ready")
@@ -1103,9 +1141,14 @@ class LiveSwitchTests(LiveFixture):
                 response.stdout = b"GROUP           TOPIC\nconfirmed_analytics has no active members\n"
             return response
 
-        with patch.object(self.server, "run", side_effect=one_group_unready):
+        with (
+            patch.object(self.server, "run", side_effect=one_group_unready),
+            patch("server_deployment.BACKGROUND_READY_TIMEOUT_SECONDS", 0),
+            patch("server_deployment.time.sleep") as sleep,
+        ):
             with self.assertRaisesRegex(MaintenanceBlocked, "После переключения произошёл сбой"):
                 self.switch()
+        sleep.assert_not_called()
         sets = [c for c in self.proxy_commands if c.startswith("set server")]
         self.assertEqual(sets[:8], self.weights("b"))
         self.assertEqual(sets[8:16], self.weights("a"))
@@ -1119,19 +1162,72 @@ class LiveSwitchTests(LiveFixture):
                          {"slot": "b", "release_id": "release-2", "images": self.new_images})
         self.assertEqual(self.operation()["phase"], "rolled_back")
 
-    def test_background_ready_rejects_empty_or_missing_group(self):
-        for stdout in (b"", b"GROUP\nclient_session_facts\n"):
-            with self.subTest(stdout=stdout):
-                with patch.object(self.server, "run",
-                                  return_value=subprocess.CompletedProcess((), 0, stdout=stdout)):
-                    with self.assertRaisesRegex(MaintenanceBlocked, "Фоновые обработчики"):
-                        self.server._background_ready()
+    def test_background_readiness_polls_until_consumer_groups_join(self):
+        original_run = self.server.run
+        unready = [1]
+
+        def one_group_unready_once(*args, **kwargs):
+            response = original_run(*args, **kwargs)
+            if (
+                args[:3] == ("exec", "-T", "kafka")
+                and args[-1] == "confirmed_analytics"
+                and unready[0]
+            ):
+                unready[0] -= 1
+                response.stdout = b"GROUP           TOPIC\nconfirmed_analytics has no active members\n"
+            return response
+
+        with (
+            patch.object(self.server, "run", side_effect=one_group_unready_once),
+            patch("server_deployment.BACKGROUND_READY_TIMEOUT_SECONDS", 3),
+            patch("server_deployment.time.sleep") as sleep,
+        ):
+            state = self.switch()
+        self.assertEqual((state["slot"], self.operation()["phase"]), ("b", "completed"))
+        self.assertEqual(sleep.call_count, 1)
+        self.assertFalse(any(a[0] == "start" for a in self.actions))
+
+    def test_background_ready_checks_both_groups_stderr_and_command_errors(self):
+        self.assertTrue(self.server._background_ready_once())
+        with patch("server_deployment.BACKGROUND_READY_TIMEOUT_SECONDS", 0):
+            self.server._background_ready()
+        for response in (
+            subprocess.CompletedProcess((), 0, stdout=b"client_session_facts\nconfirmed_analytics\n",
+                                        stderr=b"has no active members"),
+            subprocess.CompletedProcess((), 1, stdout=b"", stderr=b"broker down"),
+        ):
+            with self.subTest(response=response):
+                with patch.object(self.server, "run", return_value=response):
+                    self.assertFalse(self.server._background_ready_once())
+        with patch.object(self.server, "run",
+                          side_effect=subprocess.CalledProcessError(1, "kafka-consumer-groups.sh")):
+            self.assertFalse(self.server._background_ready_once())
+        with patch.object(self.server, "run", return_value=subprocess.CompletedProcess((), 0, stdout=b"")):
+            with patch("server_deployment.BACKGROUND_READY_TIMEOUT_SECONDS", 0):
+                with self.assertRaisesRegex(MaintenanceBlocked, "Фоновые обработчики"):
+                    self.server._background_ready()
 
     def test_effective_config_change_blocks_before_mutations(self):
         self.config["services"]["backend-http-a"]["environment"] = {"MODE": "other"}
         with self.assertRaisesRegex(MaintenanceBlocked, "Эффективная конфигурация Compose изменилась"):
             self.switch()
         self.assertEqual(self.mutations(), [])
+
+    def test_compose_network_and_volume_changes_block_before_mutations(self):
+        cases = [
+            ("network", lambda: self.config["networks"]["live-admin"]["ipam"]["config"][0]
+             .update(subnet="10.99.0.0/24")),
+            ("volume", lambda: self.config["volumes"].update(data={})),
+        ]
+        for label, change in cases:
+            with self.subTest(label=label):
+                self.tearDown()
+                self.setUp()
+                change()
+                with self.assertRaisesRegex(MaintenanceBlocked,
+                                            "Эффективная конфигурация Compose изменилась"):
+                    self.switch()
+                self.assertEqual(self.mutations(), [])
 
     def test_active_slot_image_mismatch_blocks_before_mutations(self):
         self.bad_image_role = "backend-grpc"
