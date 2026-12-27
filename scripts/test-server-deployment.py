@@ -185,6 +185,51 @@ class ServerDeploymentTests(unittest.TestCase):
             self.server.update(self.value, self.smoke)
         self.assertEqual(self.actions, [])
 
+    def test_verified_stage_report_resumes_with_smoke_only(self):
+        self.server.update(self.value, self.smoke)
+        report = json.loads((self.root / "server-stage.json").read_bytes())
+        self.assertEqual(report["deployment_id"], self.value["id"])
+        self.assertEqual(report["round_id"], self.value["round_id"])
+        self.assertEqual(report["images"], self.server.images)
+        self.assertTrue((self.root / "migration-started.json").exists())
+        self.actions.clear()
+        self.server.update(self.value, self.smoke)
+        self.assertEqual(self.actions, [("smoke",)])
+
+    def test_mismatched_or_corrupt_stage_report_blocks_retry(self):
+        self.server.update(self.value, self.smoke)
+        stage = self.root / "server-stage.json"
+        saved = json.loads(stage.read_bytes())
+        for label, content in (
+            ("other round", {**saved, "round_id": "other"}),
+            ("other deployment", {**saved, "deployment_id": "other"}),
+            ("other images", {**saved, "images": {}}),
+            ("not ready", {**saved, "ready": False}),
+            ("corrupt", "not json"),
+        ):
+            with self.subTest(label=label):
+                stage.write_text(content if isinstance(content, str) else json.dumps(content))
+                self.actions.clear()
+                with self.assertRaisesRegex(
+                    MaintenanceBlocked, "Предыдущая миграция требует ручной проверки перед повтором."
+                ):
+                    self.server.update(self.value, self.smoke)
+                self.assertEqual(self.actions, [])
+
+    def test_unhashable_live_stage_slot_blocks_without_type_error(self):
+        marker = self.root / "live-migration-started.json"
+        stage = self.root / "live-stage.json"
+        marker.write_text("{}")
+        for report in (
+            {"live": True, "ready": True, "slot": []},
+            {"live": True, "ready": True, "slot": {}},
+            {"live": False, "ready": True, "slot": []},
+        ):
+            with self.subTest(report=report):
+                write_json(stage, report)
+                with self.assertRaisesRegex(MaintenanceBlocked, "Незавершённая миграция"):
+                    ensure_no_unfinished_migrations(self.root)
+
 
 class LiveFixture(unittest.TestCase):
     def setUp(self):
@@ -604,6 +649,8 @@ class LiveDeploymentTests(LiveFixture):
             ("normal stage", {"ready": True, "live": False, "slot": "a"}),
             ("not ready", {"ready": False, "live": True, "slot": "a"}),
             ("bad slot", {"ready": True, "live": True, "slot": "c"}),
+            ("list slot", {"ready": True, "live": True, "slot": []}),
+            ("dict slot", {"ready": True, "live": True, "slot": {}}),
             ("malformed", "not json"),
         ):
             with self.subTest(label=label):

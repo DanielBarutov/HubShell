@@ -51,6 +51,7 @@ def _live_stage_complete(stage: Path) -> bool:
         isinstance(report, dict)
         and report.get("live") is True
         and report.get("ready") is True
+        and isinstance(report.get("slot"), str)
         and report.get("slot") in {"a", "b"}
     )
 
@@ -181,6 +182,21 @@ class ComposeServer:
     def update(self, deployment: dict, smoke) -> None:
         if deployment["phase"] != "preparing":
             raise ValueError("Server update requires the durable fleet barrier")
+        stage = self.job / "server-stage.json"
+        try:
+            report = json.loads(stage.read_bytes())
+        except (ValueError, OSError):
+            report = None
+        if isinstance(report, dict) and (
+            report.get("ready") is True
+            and report.get("images") == self.images
+            and report.get("deployment_id") == deployment["id"]
+            and report.get("round_id") == deployment["round_id"]
+        ):
+            smoke()
+            return
+        if stage.exists():
+            raise MaintenanceBlocked("Предыдущая миграция требует ручной проверки перед повтором.")
         self._update(smoke, {"deployment_id": deployment["id"], "round_id": deployment["round_id"]})
 
     def update_idle(self, smoke) -> None:
