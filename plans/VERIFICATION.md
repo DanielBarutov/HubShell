@@ -17,10 +17,27 @@
 `POST https://api.bunkerarena.ru/webhook` → 401, с верным секретом и тестовым
 `{"update_type":"noop_probe"}` → 200; `/health/live` → 200, `/api/bot/v1/occupancy`
 без Bearer → 401. Подписка MAX одна: `https://api.bunkerarena.ru/webhook`,
-события `bot_started`, `message_created`, `message_callback`. Проверка
-живого `/api/bot/v1/events` с токеном бота и логов после выкладки HubShell —
-отдельным шагом при деплое; `bot.bunkerarena.ru/bot-login` → 502, потому что
-профиль `login` не запущен (не затрагивалось).
+события `bot_started`, `message_created`, `message_callback`. Секрет
+вебхука синхронизирован с подпиской MAX; тестовый апдейт с текущим секретом
+→ 200, без/с неверным секретом → 401.
+
+Выложен релиз `commit-582d15a7f14a73196f373302d105bb1c369b3c3b` (CD deployment
+`8876531981`, `success`, `Server ready; client release assigned`). При первом
+деплое выявилось, что CD берёт env только из `/mnt/POOL/hubshell/cd-private/stack.env`
+(там не было `GAMECLUB_BOT_*`, а occupancy-токен должен иметь формат
+`hsbot_<43>`); ключи восстановлены, валидный occupancy-токен синхронизирован с
+ботом, правило отражено в `CLIENT-UPDATE-RUNBOOK.md` (commit `582d15a`).
+Повторная заявка на тот же `commit-<SHA>` пропускает server stage — для
+env-only изменения нужен новый релиз. После выкладки проверено: `GET
+https://api.bunkerarena.ru/api/bot/v1/events` с реальным `X-Bot-Token` → 200;
+прямой `http://192.168.0.21:8100/api/bot/v1/events` с тем же токеном без
+`X-Forwarded-Proto` → 403 (`HTTPS required`); dummy `X-Bot-Token` → 401;
+`POST https://api.bunkerarena.ru/webhook` без секрета → 401; `/api/bot/v1/occupancy`
+с токеном бота → 200; `backend-http`/`frontend` healthy с
+`--forwarded-allow-ips 172.30.251.2,192.168.0.21`, все шесть `GAMECLUB_BOT_*`
+непустые; в логах `bunker_bots-max-1` нет новых 401/403/502.
+`bot.bunkerarena.ru/bot-login` → 502, потому что профиль `login` не запущен
+(не затрагивалось).
 
 ### 2026-12-27 — TASK-97: виджет Win+D и компактный HUD
 

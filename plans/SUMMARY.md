@@ -10,8 +10,13 @@
 В постоянном конфиге `edge-nginx` добавлен `POST /webhook` → `127.0.0.1:8200`,
 MAX-подписка на `https://api.bunkerarena.ru/webhook` (`bot_started`,
 `message_created`, `message_callback`) создана; внешние 401/200 и `nginx -t`
-проверены. Живая проверка `/api/bot/v1/events` с токеном бота — после выкладки.
-`bot.bunkerarena.ru/bot-login` отдаёт 502: профиль `login` не запущен.
+проверены. Выложен релиз `582d15a` (CD deployment `8876531981` success):
+`GAMECLUB_BOT_*` перенесены в TrueNAS `stack.env` (включая валидный
+`hsbot_...` occupancy-токен и синхронизацию с ботом), правило про `stack.env`
+добавлено в runbook. После выкладки `/api/bot/v1/events` с токеном бота → 200,
+прямой HTTP → 403, dummy → 401, `/occupancy` → 200, webhook без секрета → 401;
+в логах max ошибок нет. `bot.bunkerarena.ru/bot-login` отдаёт 502: профиль
+`login` не запущен.
 
 ### 2026-12-27 — виджет при Win+D и сворачивание только в компактный HUD (TASK-97)
 
