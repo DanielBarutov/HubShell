@@ -967,8 +967,8 @@ class ComposeServer:
                 and state["slot"] == operation.get("to_slot")
             ):
                 try:
-                    self._verify_live_alive(state["slot"], release_id)
                     self._verify_sessions(operation.get("sessions") or [])
+                    self._verify_live_alive(state["slot"], release_id)
                 except Exception as error:
                     self._rollback_live(state, operation, error)
                 return self._finish_live_switch(state, operation)
@@ -1117,8 +1117,8 @@ class ComposeServer:
                 operation["phase"] = "background_started"
                 write_json(self._operation_path, operation)
             self._verify_sessions(operation.get("sessions") or [])
-            self._verify_live_alive(other, release_id)
             smoke()
+            self._verify_live_alive(other, release_id)
         except Exception as error:
             self._rollback_live(state, operation, error)
         return self._finish_live_switch(state, operation)
