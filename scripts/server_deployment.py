@@ -524,6 +524,8 @@ class ComposeServer:
         self.run(
             "exec",
             "-T",
+            "--user",
+            "root",
             "edge-proxy",
             "sh",
             "-c",
@@ -703,7 +705,7 @@ class ComposeServer:
         slot_a = self._slot_services("a")
         try:
             self.run(
-                "run", "--rm", "--no-deps", "--entrypoint", "sh", "edge-proxy",
+                "run", "--rm", "--no-deps", "--user", "root", "--entrypoint", "sh", "edge-proxy",
                 "-c", "printf '%s' 'a' > /etc/haproxy/live/active",
             )
             self.run(

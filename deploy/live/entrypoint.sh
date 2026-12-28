@@ -12,5 +12,5 @@ case "$active" in
 esac
 
 sed -e "s/__W_A__/$wa/g" -e "s/__W_B__/$wb/g" \
-    /usr/local/etc/haproxy/haproxy.cfg.template > /etc/haproxy/haproxy.cfg
-exec haproxy -W -db -f /etc/haproxy/haproxy.cfg
+    /usr/local/etc/haproxy/haproxy.cfg.template > /tmp/haproxy.cfg
+exec haproxy -W -db -f /tmp/haproxy.cfg
