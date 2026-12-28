@@ -1,0 +1,235 @@
+using GameClub.Client.Application;
+using GameClub.Client.Application.Ports;
+using GameClub.Client.Domain;
+using GameClub.Client.Infrastructure;
+using Xunit;
+
+namespace GameClub.Client.Tests;
+
+public sealed class GameSavesRecoveryTests : IDisposable
+{
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "game-saves-recovery-" + Guid.NewGuid());
+    private readonly string _local;
+    private readonly string _share;
+    private readonly string _pendingFile;
+
+    public GameSavesRecoveryTests()
+    {
+        Directory.CreateDirectory(_root);
+        _local = Path.Combine(_root, "local");
+        _share = Path.Combine(_root, "share");
+        _pendingFile = Path.Combine(_root, "game-saves-pending.json");
+        Directory.CreateDirectory(_share);
+    }
+
+    public void Dispose() => Directory.Delete(_root, recursive: true);
+
+    [Fact]
+    public async Task CountdownRunsInParallelWithUploadAndRebootWaitsForBoth()
+    {
+        var clock = new VirtualGameSavesClock();
+        var files = new ControllableGameSavesFileStore
+        {
+            OnCopy = (_, _) => clock.Advance(TimeSpan.FromSeconds(10)),
+        };
+        var power = new FakeGameSavesPowerController();
+        var statuses = new List<GameSavesStatus>();
+        var pending = new InMemoryPendingGameSavesStore();
+        var coordinator = CreateCoordinator(files, clock, power, pending, statuses);
+        await coordinator.EnterSessionAsync(Settings(), new GameSavesSession("client-1", false));
+        File.WriteAllText(Path.Combine(_local, "save.dat"), "progress");
+        var start = clock.UtcNow;
+
+        await coordinator.ExitSessionAsync(restartAfterSession: true);
+
+        Assert.Equal(start + GameSavesCoordinator.RestartCountdown, clock.UtcNow);
+        Assert.Equal(1, power.RestartNowCalls);
+        Assert.Null(pending.Stored);
+        Assert.Equal("progress", ReadFile(Path.Combine(Remote(), "save.dat")));
+        Assert.Contains(statuses, s => s.State == GameSavesState.Uploading
+            && s.CountdownSeconds == 30 && s.WaitingForSaves);
+        Assert.Contains(statuses, s => s.CountdownSeconds == 20 && !s.WaitingForSaves);
+        Assert.Contains(statuses, s => s.CountdownSeconds == 0 && !s.WaitingForSaves);
+    }
+
+    [Fact]
+    public async Task CountdownHoldsWhenUploadFailsAndResumesOnSuccess()
+    {
+        var clock = new VirtualGameSavesClock();
+        var files = new ControllableGameSavesFileStore();
+        var attempts = 0;
+        var remote = Remote();
+        var power = new FakeGameSavesPowerController();
+        var statuses = new List<GameSavesStatus>();
+        var coordinator = CreateCoordinator(files, clock, power, new InMemoryPendingGameSavesStore(), statuses);
+        await coordinator.EnterSessionAsync(Settings(), new GameSavesSession("client-1", false));
+        File.WriteAllText(Path.Combine(_local, "save.dat"), "progress");
+        files.FailOn = path => path == remote && ++attempts <= 7;
+        var start = clock.UtcNow;
+
+        await coordinator.ExitSessionAsync(restartAfterSession: true);
+
+        Assert.Equal(8, attempts);
+        Assert.Equal(start + GameSavesCoordinator.RestartCountdown + GameSavesCoordinator.UploadRetryDelay,
+            clock.UtcNow);
+        Assert.Equal(1, power.RestartNowCalls);
+        Assert.Equal("progress", ReadFile(Path.Combine(Remote(), "save.dat")));
+        Assert.Contains(statuses, s => s.State == GameSavesState.WaitingForSaves
+            && s.CountdownSeconds == 0 && s.WaitingForSaves);
+        Assert.Contains(statuses, s => s.State == GameSavesState.Uploaded && !s.WaitingForSaves);
+    }
+
+    [Fact]
+    public async Task PendingTaskSurvivesClientRestartAndRestoresCountdownFromDeadline()
+    {
+        var pendingStore = new JsonPendingGameSavesStore(_pendingFile);
+        var clock = new VirtualGameSavesClock();
+        var files = new ControllableGameSavesFileStore();
+        files.FailOn = _ => true;
+        clock.CancelAfterDelays = 3;
+        var firstPower = new FakeGameSavesPowerController();
+        var first = CreateCoordinator(files, clock, firstPower, pendingStore);
+        await first.EnterSessionAsync(Settings(), new GameSavesSession("client-1", false));
+        File.WriteAllText(Path.Combine(_local, "save.dat"), "progress");
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() => first.ExitSessionAsync(restartAfterSession: true));
+        Assert.True(File.Exists(_pendingFile));
+        Assert.Equal(0, firstPower.RestartNowCalls);
+
+        files.FailOn = null;
+        clock.CancelAfterDelays = null;
+        var secondPower = new FakeGameSavesPowerController();
+        var statuses = new List<GameSavesStatus>();
+        var restarted = CreateCoordinator(files, clock, secondPower, pendingStore, statuses);
+        var resumedAt = clock.UtcNow;
+
+        Assert.True(await restarted.ResumePendingAsync());
+
+        Assert.Equal(resumedAt + TimeSpan.FromSeconds(27), clock.UtcNow);
+        Assert.Equal(1, secondPower.RestartNowCalls);
+        Assert.False(File.Exists(_pendingFile));
+        Assert.Equal("progress", ReadFile(Path.Combine(Remote(), "save.dat")));
+        Assert.Contains(statuses, s => s.CountdownSeconds == 27 && !s.WaitingForSaves);
+        Assert.Contains(statuses, s => s.CountdownSeconds == 0);
+    }
+
+    [Fact]
+    public async Task CorruptPendingFileIsRemovedAndDoesNotBlockStartup()
+    {
+        await File.WriteAllTextAsync(_pendingFile, "{broken");
+        var power = new FakeGameSavesPowerController();
+        var coordinator = CreateCoordinator(power: power, pending: new JsonPendingGameSavesStore(_pendingFile));
+
+        Assert.False(await coordinator.ResumePendingAsync());
+
+        Assert.False(File.Exists(_pendingFile));
+        Assert.Equal(0, power.RestartNowCalls);
+    }
+
+    [Fact]
+    public async Task WithoutRestartPolicyUploadCompletesWithoutReboot()
+    {
+        var clock = new VirtualGameSavesClock();
+        var power = new FakeGameSavesPowerController();
+        var pending = new InMemoryPendingGameSavesStore();
+        var coordinator = CreateCoordinator(clock: clock, power: power, pending: pending);
+        await coordinator.EnterSessionAsync(Settings(), new GameSavesSession("client-1", false));
+        File.WriteAllText(Path.Combine(_local, "save.dat"), "progress");
+
+        await coordinator.ExitSessionAsync(restartAfterSession: false);
+
+        Assert.Equal(0, power.RestartNowCalls);
+        Assert.Empty(clock.Delays);
+        Assert.Null(pending.Stored);
+        Assert.Equal("progress", ReadFile(Path.Combine(Remote(), "save.dat")));
+    }
+
+    [Fact]
+    public async Task GuestIsNotUploadedButRestartPolicyStillApplies()
+    {
+        var clock = new VirtualGameSavesClock();
+        var files = new ControllableGameSavesFileStore();
+        var pending = new InMemoryPendingGameSavesStore();
+        var power = new FakeGameSavesPowerController();
+        var coordinator = CreateCoordinator(files, clock, power, pending);
+        await coordinator.EnterSessionAsync(Settings(), new GameSavesSession(null, true));
+        File.WriteAllText(Path.Combine(_local, "guest.bin"), "guest");
+
+        var start = clock.UtcNow;
+        await coordinator.ExitSessionAsync(restartAfterSession: true);
+
+        Assert.Empty(files.Copies);
+        Assert.Null(pending.Stored);
+        Assert.Equal(1, power.RestartNowCalls);
+        Assert.Equal(start + GameSavesCoordinator.RestartCountdown, clock.UtcNow);
+    }
+
+    [Fact]
+    public async Task FileStoreCreatesClearsAndCopiesTreeWithOverwrite()
+    {
+        var store = new SystemGameSavesFileStore();
+        Directory.CreateDirectory(Path.Combine(_local, "nested"));
+        File.WriteAllText(Path.Combine(_local, "nested", "stale.bin"), "old");
+        File.WriteAllText(Path.Combine(_local, "save.dat"), "old");
+        await store.CreateOrClearAsync(_local);
+        Assert.False(await store.HasEntriesAsync(_local));
+        File.WriteAllText(Path.Combine(_local, "save.dat"), "local");
+
+        var remote = Remote();
+        Directory.CreateDirectory(Path.Combine(remote, "nested"));
+        File.WriteAllText(Path.Combine(remote, "save.dat"), "remote");
+        File.WriteAllText(Path.Combine(remote, "nested", "profile.bin"), "profile");
+        await store.CopyAsync(remote, _local);
+        Assert.Equal("remote", ReadFile(Path.Combine(_local, "save.dat")));
+        Assert.Equal("profile", ReadFile(Path.Combine(_local, "nested", "profile.bin")));
+
+        File.WriteAllText(Path.Combine(_local, "save.dat"), "new");
+        await store.CopyAsync(_local, remote);
+        Assert.Equal("new", ReadFile(Path.Combine(remote, "save.dat")));
+        Assert.False(await store.HasEntriesAsync(Path.Combine(_share, "missing")));
+    }
+
+    [Fact]
+    public async Task PendingJsonStoreRoundTripsAndDeploymentSettingsReadShareRoot()
+    {
+        var store = new JsonPendingGameSavesStore(_pendingFile);
+        var settings = Settings();
+        var deadline = DateTimeOffset.Parse("2026-12-28T10:00:30Z");
+        var pending = new GameSavesPendingUpload(settings, "client-1", deadline, _share);
+        await store.SaveAsync(pending);
+        var loaded = await store.LoadAsync();
+        Assert.NotNull(loaded);
+        Assert.Equal(pending.ClientId, loaded.ClientId);
+        Assert.Equal(pending.RestartDeadline, loaded.RestartDeadline);
+        Assert.Equal(pending.ShareRoot, loaded.ShareRoot);
+        Assert.Equal(settings, loaded.Settings with { ProcessNames = settings.ProcessNames });
+        await store.ClearAsync();
+        Assert.Null(await store.LoadAsync());
+
+        Assert.EndsWith(Path.Combine("HubShell", "game-saves-pending.json"),
+            JsonPendingGameSavesStore.DefaultPath.Replace('\\', Path.DirectorySeparatorChar));
+        var ini = Path.Combine(_root, "server.ini");
+        await File.WriteAllTextAsync(ini, "ServerAddress=http://192.168.1.10:8100\nGameSavesShare=\\\\nas\\custom-saves\n");
+        Assert.Equal(@"\\nas\custom-saves", DeploymentSettings.LoadConfiguration(ini)["GameSavesShare"]);
+    }
+
+    private GameSavesCoordinator CreateCoordinator(
+        ControllableGameSavesFileStore? files = null,
+        VirtualGameSavesClock? clock = null,
+        FakeGameSavesPowerController? power = null,
+        IPendingGameSavesStore? pending = null,
+        List<GameSavesStatus>? statuses = null) =>
+        new(files ?? new ControllableGameSavesFileStore(),
+            new FakeGameProcessController(),
+            pending ?? new InMemoryPendingGameSavesStore(),
+            clock ?? new VirtualGameSavesClock(),
+            power ?? new FakeGameSavesPowerController(),
+            _share,
+            statuses is null ? null : statuses.Add);
+
+    private GameSavesSettingsSnapshot Settings() => new(true, "GTA6", _local, ["GTA6.exe"], 1);
+
+    private string Remote() => GameSavesPaths.BuildRemotePath(_share, "GTA6", "client-1");
+
+    private static string ReadFile(string path) => File.ReadAllText(path);
+}
