@@ -122,7 +122,11 @@ internal sealed class InMemoryPendingGameSavesStore : IPendingGameSavesStore
 {
     public GameSavesPendingUpload? Stored { get; private set; }
 
+    public GameSavesActiveSession? Active { get; private set; }
+
     public int SaveCalls { get; private set; }
+
+    public int ActiveStored { get; private set; }
 
     public Task<GameSavesPendingUpload?> LoadAsync(CancellationToken cancellationToken = default) =>
         Task.FromResult(Stored);
@@ -137,6 +141,22 @@ internal sealed class InMemoryPendingGameSavesStore : IPendingGameSavesStore
     public Task ClearAsync(CancellationToken cancellationToken = default)
     {
         Stored = null;
+        return Task.CompletedTask;
+    }
+
+    public Task<GameSavesActiveSession?> LoadActiveAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult(Active);
+
+    public Task SaveActiveAsync(GameSavesActiveSession active, CancellationToken cancellationToken = default)
+    {
+        ActiveStored++;
+        Active = active;
+        return Task.CompletedTask;
+    }
+
+    public Task ClearActiveAsync(CancellationToken cancellationToken = default)
+    {
+        Active = null;
         return Task.CompletedTask;
     }
 }

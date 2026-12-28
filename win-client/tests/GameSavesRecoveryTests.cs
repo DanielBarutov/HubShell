@@ -410,6 +410,66 @@ public sealed class GameSavesRecoveryTests : IDisposable
     }
 
     [Fact]
+    public async Task RestartDuringActiveSessionRestoresSnapshotWithoutReclearingOrRecopying()
+    {
+        var store = new JsonPendingGameSavesStore(Path.Combine(_root, "restart", "game-saves-pending.json"));
+        var firstFiles = new ControllableGameSavesFileStore();
+        var first = CreateCoordinator(firstFiles, pending: store);
+        Assert.True(await first.EnterSessionAsync(Settings(), new GameSavesSession("client-1", false)));
+        File.WriteAllText(Path.Combine(_local, "save.dat"), "progress");
+        firstFiles.Copies.Clear();
+
+        var restartFiles = new ControllableGameSavesFileStore();
+        var restarted = CreateCoordinator(restartFiles, pending: store);
+        var heartbeatSettings = new GameSavesSettingsSnapshot(true, "OTHER", _local, ["OTHER.exe"], 2);
+
+        Assert.True(await restarted.RestoreActiveSessionAsync(new GameSavesSession("client-1", false)));
+
+        Assert.Equal(1, restarted.ActiveSettings!.Revision);
+        Assert.NotEqual(heartbeatSettings, restarted.ActiveSettings);
+        Assert.Equal(new GameSavesSession("client-1", false), restarted.ActiveSession);
+        Assert.Equal("progress", ReadFile(Path.Combine(_local, "save.dat")));
+        Assert.Empty(restartFiles.Copies);
+        Assert.Equal(0, restartFiles.ClearCalls);
+
+        await restarted.ExitSessionAsync(restartAfterSession: false);
+
+        Assert.Equal("progress", ReadFile(Path.Combine(Remote("client-1"), "save.dat")));
+        Assert.False(File.Exists(Path.Combine(_share, "OTHER", "client-1", "save.dat")));
+        Assert.Null(await store.LoadActiveAsync());
+    }
+
+    [Fact]
+    public async Task RestoreRejectsAndClearsMismatchedOrDisabledActiveSnapshot()
+    {
+        var store = new InMemoryPendingGameSavesStore();
+        var first = CreateCoordinator(pending: store);
+        Assert.True(await first.EnterSessionAsync(Settings(), new GameSavesSession("client-1", false)));
+        Assert.NotNull(await store.LoadActiveAsync());
+
+        var restarted = CreateCoordinator(pending: store);
+        Assert.False(await restarted.RestoreActiveSessionAsync(new GameSavesSession("client-2", false)));
+        Assert.Null(await store.LoadActiveAsync());
+        Assert.Null(restarted.ActiveSettings);
+        Assert.Null(restarted.ActiveSession);
+        await restarted.ExitSessionAsync(restartAfterSession: false);
+        Assert.Null(await store.LoadActiveAsync());
+
+        await store.SaveActiveAsync(new GameSavesActiveSession(Settings() with { Enabled = false }, "client-1", false));
+        Assert.False(await restarted.RestoreActiveSessionAsync(new GameSavesSession("client-1", false)));
+        Assert.Null(await store.LoadActiveAsync());
+        Assert.Null(restarted.ActiveSettings);
+        await restarted.ExitSessionAsync(restartAfterSession: false);
+        Assert.Null(await store.LoadActiveAsync());
+
+        await store.SaveActiveAsync(new GameSavesActiveSession(Settings(), "client-1", false));
+        Assert.False(await restarted.RestoreActiveSessionAsync(new GameSavesSession(null, true)));
+        Assert.Null(await store.LoadActiveAsync());
+        await restarted.ExitSessionAsync(restartAfterSession: false);
+        Assert.Null(await store.LoadActiveAsync());
+    }
+
+    [Fact]
     public async Task PendingJsonStoreRoundTripsAndDeploymentSettingsReadShareRoot()
     {
         var store = new JsonPendingGameSavesStore(_pendingFile);
@@ -436,6 +496,19 @@ public sealed class GameSavesRecoveryTests : IDisposable
 
         await store.ClearAsync();
         Assert.Null(await store.LoadAsync());
+
+        var activePath = Path.Combine(_root, "game-saves-active.json");
+        var active = new GameSavesActiveSession(settings, "client-1", false);
+        await store.SaveActiveAsync(active);
+        var loadedActive = await store.LoadActiveAsync();
+        Assert.NotNull(loadedActive);
+        Assert.Equal(settings, loadedActive.Settings with { ProcessNames = settings.ProcessNames });
+        Assert.Equal("client-1", loadedActive.ClientId);
+        Assert.False(loadedActive.IsGuest);
+        Assert.False(File.Exists(activePath + ".tmp"));
+        await File.WriteAllTextAsync(activePath, "{broken");
+        Assert.Null(await store.LoadActiveAsync());
+        await store.ClearActiveAsync();
 
         Assert.EndsWith(Path.Combine("HubShell", "game-saves-pending.json"),
             JsonPendingGameSavesStore.DefaultPath.Replace('\\', Path.DirectorySeparatorChar));
