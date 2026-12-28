@@ -929,6 +929,16 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
             _activeSession = null;
             _activeV2Ledger = result.Ledger;
             _sessionTimeProjection.Reset();
+            if (_gameSavesCoordinator is not null)
+            {
+                _gameSavesExitStarted = false;
+                await _gameSavesCoordinator.RestoreActiveSessionAsync(
+                    new GameSavesSession(
+                        result.Ledger.IsGuest ? null : result.Ledger.ClientId.ToString(),
+                        result.Ledger.IsGuest),
+                    cancellationToken);
+                ApplyGameSavesStatus(_gameSavesCoordinator.Status);
+            }
             if (!result.Ledger.IsGuest && _v2ClientPortal is not null)
             {
                 try
@@ -1019,16 +1029,6 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
                 return;
             }
             await RetryPendingV2PackagePurchaseAsync(cancellationToken);
-            if (_gameSavesCoordinator is not null)
-            {
-                _gameSavesExitStarted = false;
-                await _gameSavesCoordinator.RestoreActiveSessionAsync(
-                    new GameSavesSession(
-                        result.Ledger.IsGuest ? null : result.Ledger.ClientId.ToString(),
-                        result.Ledger.IsGuest),
-                    cancellationToken);
-                ApplyGameSavesStatus(_gameSavesCoordinator.Status);
-            }
             _accessGate.OpenUserSession("Сессия восстановлена после перезапуска");
             PublishSessionState();
             PublishAccessState();
@@ -3060,9 +3060,21 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         {
             _portalMessage = GameSavesPrepareErrorMessage;
             OnPropertyChanged(nameof(AccessMessage));
+            var stopLedger = ledger;
             try
             {
-                await StopV2OnServerAsync(ledger, cancellationToken);
+                stopLedger = (await _v2Ledger!.StopEarlyAsync(
+                    Guid.NewGuid(),
+                    _clock(),
+                    cancellationToken)).Ledger;
+            }
+            catch (Exception error)
+            {
+                ClientLog.Exception("v2.session", error, "local stop after game saves prepare failure");
+            }
+            try
+            {
+                await StopV2OnServerAsync(stopLedger, cancellationToken);
             }
             catch (Exception error)
             {
@@ -3076,10 +3088,11 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
     private async Task<bool> PrepareGameSavesForSessionAsync(
         V2LocalSessionLedger ledger, CancellationToken cancellationToken = default)
     {
-        var settings = _gameSavesSettings;
-        if (_gameSavesCoordinator is null || settings is not { Enabled: true })
+        if (_gameSavesCoordinator is null)
             return true;
         _gameSavesExitStarted = false;
+        // Вызов даже при выключенных настройках нужен, чтобы дождаться завершения выгрузки предыдущей сессии.
+        var settings = _gameSavesSettings ?? new GameSavesSettingsSnapshot(false, "", "", [], 0);
         bool canEnter;
         try
         {
