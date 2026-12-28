@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import asyncio
+import dataclasses
+
 from gameclub_backend.application.audit import AuditEvent, AuditRepository
 from gameclub_backend.modules.game_saves.domain import GameSavesSettings
 
@@ -8,6 +11,7 @@ class InMemoryGameSavesRepository:
     def __init__(self, audit: AuditRepository | None = None) -> None:
         self._settings: GameSavesSettings | None = None
         self._audit = audit
+        self._lock = asyncio.Lock()
 
     async def get(self) -> GameSavesSettings | None:
         return self._settings
@@ -17,8 +21,16 @@ class InMemoryGameSavesRepository:
         settings: GameSavesSettings,
         audit_event: AuditEvent | None,
     ) -> GameSavesSettings:
-        # Аудит пишется до публикации версии: при сбое аудита настройка не меняется.
-        if audit_event is not None and self._audit is not None:
-            await self._audit.record(audit_event)
-        self._settings = settings
-        return settings
+        async with self._lock:
+            existing = self._settings
+            if existing is not None and existing.data_equal(settings):
+                return existing
+            stored = dataclasses.replace(
+                settings,
+                revision=(existing.revision if existing is not None else 0) + 1,
+            )
+            # Аудит пишется до публикации версии: при сбое аудита настройка не меняется.
+            if audit_event is not None and self._audit is not None:
+                await self._audit.record(audit_event)
+            self._settings = stored
+            return stored

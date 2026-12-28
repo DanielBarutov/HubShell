@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import datetime
 
-from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, Integer, String
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, Integer, String, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -74,19 +74,24 @@ class PostgresGameSavesRepository:
         }
         async with open_session(self._engine_provider) as session:
             async with begin_session(session):
-                statement = (
+                # ON CONFLICT DO NOTHING + FOR UPDATE сериализует и первый insert, и обновления.
+                await session.execute(
                     pg_insert(GameSavesSettingsModel)
-                    .values(id=SETTINGS_ID, revision=settings.revision, **values)
-                    .on_conflict_do_update(
-                        index_elements=[GameSavesSettingsModel.id],
-                        set_={**values, "revision": GameSavesSettingsModel.revision + 1},
-                    )
+                    .values(id=SETTINGS_ID, revision=1, **values)
+                    .on_conflict_do_nothing(index_elements=[GameSavesSettingsModel.id])
                 )
-                await session.execute(statement)
+                result = await session.execute(
+                    select(GameSavesSettingsModel)
+                    .where(GameSavesSettingsModel.id == SETTINGS_ID)
+                    .with_for_update()
+                )
+                model = result.scalar_one()
+                existing = model.to_domain()
+                if existing.data_equal(settings):
+                    return existing
                 if audit_event is not None:
                     session.add(AuditEventModel.from_domain(audit_event))
-                model = await session.get(
-                    GameSavesSettingsModel, SETTINGS_ID, populate_existing=True
-                )
-                assert model is not None
+                for field, value in values.items():
+                    setattr(model, field, value)
+                model.revision = existing.revision + 1
                 return model.to_domain()
