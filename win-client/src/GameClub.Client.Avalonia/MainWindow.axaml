@@ -522,7 +522,7 @@
           </Grid>
         </Viewbox>
         <Grid Grid.Row="2" ColumnDefinitions="*,Auto">
-          <StackPanel Spacing="4"><TextBlock Text="{Binding ConnectionMessage}" Foreground="{Binding ConnectionColor}" FontSize="12"/><TextBlock Name="HostDisclaimer" IsVisible="False"/></StackPanel>
+          <StackPanel Spacing="4"><TextBlock Text="{Binding ConnectionMessage}" Foreground="{Binding ConnectionColor}" FontSize="12"/><TextBlock Name="HostDisclaimer" IsVisible="False"/><TextBlock Text="{Binding GameSavesStatus}" IsVisible="{Binding IsGameSavesStatusVisible}" Foreground="{Binding ConnectionColor}" FontSize="12" TextWrapping="Wrap"/></StackPanel>
           <TextBlock Grid.Column="1" Text="{Binding CurrentWorkstationLabel}" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12"/>
         </Grid>
       </Grid>
@@ -683,6 +683,7 @@
             </StackPanel>
           </Border>
 <Border Name="WidgetNotificationPanel" IsVisible="{Binding IsPortalNotificationVisible}" Background="#0B2430" BorderBrush="#246176" BorderThickness="1" CornerRadius="9" Padding="10"><Grid ColumnDefinitions="*,Auto" ColumnSpacing="8"><TextBlock Text="{Binding PortalNotification}" Foreground="{DynamicResource PrimaryTextBrush}" FontSize="12" TextWrapping="Wrap" /><Button Grid.Column="1" Click="DismissSessionNotification" Classes="widget-secondary" Width="28" Height="28" MinHeight="28" Padding="0" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" ToolTip.Tip="Скрыть уведомление"><TextBlock Text="×" FontSize="16" /></Button></Grid></Border>
+          <Border Name="WidgetGameSavesStatusPanel" IsVisible="{Binding IsGameSavesStatusVisible}" Background="#0B2430" BorderBrush="#246176" BorderThickness="1" CornerRadius="9" Padding="10"><TextBlock Text="{Binding GameSavesStatus}" Foreground="{DynamicResource PrimaryTextBrush}" FontSize="12" TextWrapping="Wrap" /></Border>
 
           <Border Name="WidgetTariffPanel" Classes="widget-card" IsVisible="{Binding IsTariffsVisible}" Padding="8">
             <StackPanel Spacing="6">
