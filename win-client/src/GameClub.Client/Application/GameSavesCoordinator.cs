@@ -141,6 +141,16 @@ public sealed partial class GameSavesCoordinator
         {
             throw;
         }
+        catch (DirectoryNotFoundException)
+        {
+            if (!await EnsureEmptyLocalAsync(settings.LocalPath, cancellationToken))
+            {
+                Publish(GameSavesState.Error, "Не удалось очистить папку сохранений");
+                return false;
+            }
+            Publish(GameSavesState.Idle, "Папка клиента на шаре ещё не создана");
+            return true;
+        }
         catch (Exception)
         {
             if (!await EnsureEmptyLocalAsync(settings.LocalPath, cancellationToken))

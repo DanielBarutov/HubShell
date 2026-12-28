@@ -22,42 +22,38 @@ public sealed class SystemGameSavesFileStore : IGameSavesFileStore
         return Task.CompletedTask;
     }
 
-    public Task<bool> HasEntriesAsync(string directory, CancellationToken cancellationToken = default)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        try
+    public Task<bool> HasEntriesAsync(string directory, CancellationToken cancellationToken = default) =>
+        Task.Run(() =>
         {
-            return Task.FromResult(Directory.EnumerateFileSystemEntries(directory).Any());
-        }
-        catch (Exception error) when (error is DirectoryNotFoundException or FileNotFoundException)
-        {
-            return Task.FromResult(false);
-        }
-    }
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                return Directory.EnumerateFileSystemEntries(directory).Any();
+            }
+            catch (Exception error) when (error is DirectoryNotFoundException or FileNotFoundException)
+            {
+                return false;
+            }
+        }, cancellationToken);
 
-    public Task CopyAsync(string source, string destination, CancellationToken cancellationToken = default)
-    {
-        try
+    public Task CopyAsync(string source, string destination, CancellationToken cancellationToken = default) =>
+        Task.Run(() =>
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            // Вызов поднимает DirectoryNotFoundException при отсутствии source, не маскируя потерю папки.
             _ = Directory.EnumerateFileSystemEntries(source).Any();
-        }
-        catch (Exception error) when (error is DirectoryNotFoundException)
-        {
-            return Task.CompletedTask;
-        }
-        Directory.CreateDirectory(destination);
-        foreach (var child in Directory.EnumerateDirectories(source, "*", SearchOption.AllDirectories))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            Directory.CreateDirectory(Path.Combine(destination, Path.GetRelativePath(source, child)));
-        }
-        foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var target = Path.Combine(destination, Path.GetRelativePath(source, file));
-            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            File.Copy(file, target, overwrite: true);
-        }
-        return Task.CompletedTask;
-    }
+            Directory.CreateDirectory(destination);
+            foreach (var child in Directory.EnumerateDirectories(source, "*", SearchOption.AllDirectories))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                Directory.CreateDirectory(Path.Combine(destination, Path.GetRelativePath(source, child)));
+            }
+            foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var target = Path.Combine(destination, Path.GetRelativePath(source, file));
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                File.Copy(file, target, overwrite: true);
+            }
+        }, cancellationToken);
 }

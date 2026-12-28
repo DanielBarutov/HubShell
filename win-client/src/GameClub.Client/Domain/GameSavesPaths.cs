@@ -22,6 +22,14 @@ public static class GameSavesPaths
             throw new ArgumentException("Локальный путь сохранений должен быть абсолютным", nameof(localPath));
         }
 
+        // \\?\ и \\.\ обходят обычный разбор UNC: \\?\UNC\server\share — это корень шары, а не папка.
+        if (localPath.Length >= 4 && localPath[0] is '\\' or '/'
+            && localPath[1] == localPath[0] && localPath[2] is '?' or '.'
+            && localPath[3] is '\\' or '/')
+        {
+            throw new ArgumentException("Расширенные и device-пути не могут быть папкой сохранений", nameof(localPath));
+        }
+
         // Windows/UNC-пути нужно разбирать вручную: Path.GetFullPath на Linux не понимает их корни.
         string[] rawSegments;
         if (localPath.Length >= 3 && char.IsAsciiLetter(localPath[0]) && localPath[1] == ':'

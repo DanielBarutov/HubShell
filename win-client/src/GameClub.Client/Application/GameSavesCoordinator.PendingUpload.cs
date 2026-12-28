@@ -131,7 +131,7 @@ public sealed partial class GameSavesCoordinator
                     }
                     PublishCompleted(remaining);
                 }
-                else if (deadline is null || now >= _nextRetryAt)
+                else if (now >= _nextRetryAt)
                 {
                     _uploadSkipped = false;
                     Publish(GameSavesState.Uploading, "Выгрузка сохранений", remaining, true);
