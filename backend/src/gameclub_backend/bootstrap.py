@@ -183,6 +183,10 @@ from gameclub_backend.modules.eventing_v2.infrastructure.snapshot_ed25519 import
 from gameclub_backend.modules.eventing_v2.infrastructure.snapshot_issue_postgres import (
     PostgresV2SnapshotIssueRepository,
 )
+from gameclub_backend.modules.game_saves.application.ports import GameSavesRepository
+from gameclub_backend.modules.game_saves.application.service import GameSavesService
+from gameclub_backend.modules.game_saves.infrastructure.memory import InMemoryGameSavesRepository
+from gameclub_backend.modules.game_saves.infrastructure.postgres import PostgresGameSavesRepository
 from gameclub_backend.modules.notifications.application.ports import NotificationRuleRepository
 from gameclub_backend.modules.notifications.application.service import NotificationRuleService
 from gameclub_backend.modules.notifications.infrastructure.memory import (
@@ -364,6 +368,7 @@ class ApplicationServices:
     workstation_groups: WorkstationGroupService
     clients: ClientService
     loyalty: LoyaltyService
+    game_saves: GameSavesService
     client_groups: ClientGroupService
     notifications: NotificationRuleService
     guests: GuestService
@@ -422,6 +427,9 @@ def build_application_services(
         )
         client_repository: ClientRepository = PostgresClientRepository(postgres_engine_provider)
         loyalty_repository: LoyaltyRepository = PostgresLoyaltyRepository(postgres_engine_provider)
+        game_saves_repository: GameSavesRepository = PostgresGameSavesRepository(
+            postgres_engine_provider
+        )
         client_group_repository: ClientGroupRepository = PostgresClientGroupRepository(
             postgres_engine_provider
         )
@@ -526,6 +534,7 @@ def build_application_services(
         finance_repository = InMemoryFinanceAnalyticsRepository()
         analytics_read_repository = InMemoryAnalyticsReadRepository()
         audit_repository = InMemoryAuditRepository()
+        game_saves_repository = InMemoryGameSavesRepository(audit_repository)
         analytics_heavy_repository = InMemoryAnalyticsHeavyRepository()
 
     workstation_cache = (
@@ -565,6 +574,7 @@ def build_application_services(
         intervals=LoyaltyGameIntervalsAdapter(game_launch_intervals),
         audit=audit_repository,
     )
+    game_saves = GameSavesService(game_saves_repository, audit=audit_repository)
     guests = GuestService(guest_repository)
     catalog = CatalogService(catalog_repository, zones=workstation_group_repository)
     cash_shifts = CashShiftService(cash_shift_repository, approvals=cash_approval_repository)
@@ -841,6 +851,7 @@ def build_application_services(
         workstation_groups=workstation_groups,
         clients=clients,
         loyalty=loyalty,
+        game_saves=game_saves,
         client_groups=client_groups,
         notifications=notifications,
         guests=guests,
