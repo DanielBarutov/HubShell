@@ -145,6 +145,30 @@ public sealed class GameSavesRecoveryTests : IDisposable
     }
 
     [Fact]
+    public async Task EmptyLocalFolderKeepsSkippedEmptyThroughCountdownAndReboot()
+    {
+        var clock = new VirtualGameSavesClock();
+        var files = new ControllableGameSavesFileStore();
+        var power = new FakeGameSavesPowerController();
+        var statuses = new List<GameSavesStatus>();
+        var coordinator = CreateCoordinator(files, clock, power, new InMemoryPendingGameSavesStore(), statuses);
+        await coordinator.EnterSessionAsync(Settings(), new GameSavesSession("client-1", false));
+        files.Copies.Clear();
+        Directory.CreateDirectory(Remote());
+        File.WriteAllText(Path.Combine(Remote(), "existing.bin"), "server");
+        var start = clock.UtcNow;
+
+        await coordinator.ExitSessionAsync(restartAfterSession: true);
+
+        Assert.Equal(start + GameSavesCoordinator.RestartCountdown, clock.UtcNow);
+        Assert.Equal(1, power.RestartNowCalls);
+        Assert.Empty(files.Copies);
+        Assert.Equal(GameSavesState.SkippedEmpty, coordinator.Status.State);
+        Assert.DoesNotContain(statuses, s => s.State == GameSavesState.Uploaded);
+        Assert.Contains(statuses, s => s.State == GameSavesState.SkippedEmpty && s.CountdownSeconds > 0);
+    }
+
+    [Fact]
     public async Task GuestIsNotUploadedButRestartPolicyStillApplies()
     {
         var clock = new VirtualGameSavesClock();

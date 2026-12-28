@@ -128,6 +128,7 @@ public sealed class GameSavesIntegrationTests
                 new GameSavesSession("42", false));
             Assert.NotNull(coordinator.ActiveSettings);
             Assert.NotNull(coordinator.ActiveSession);
+            File.WriteAllText(Path.Combine(local, "save.dat"), "progress");
 
             var vmPower = new FakeGameSavesPowerController();
             await using var vm = new MainViewModel(
@@ -144,6 +145,68 @@ public sealed class GameSavesIntegrationTests
             Assert.Equal(1, coordinatorPower.RestartNowCalls);
             Assert.Equal(1, pendingStore.SaveCalls);
             Assert.Equal(GameSavesState.Uploaded, coordinator.Status.State);
+            Assert.Equal("progress", File.ReadAllText(Path.Combine(share, "saves", "42", "save.dat")));
+            Assert.True(vm.IsGameSavesStatusVisible);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    /// <summary>
+    /// Проверяет, что без политики перезапуска после сессии активные сохранения
+    /// всё равно выгружаются, но ни контроллер питания ПК, ни координатор не перезапускают ПК.
+    /// </summary>
+    public async Task StopPolicyUploadsActiveGameSavesWithoutRestartAfterSession()
+    {
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var local = Path.Combine(root, "local");
+        var share = Path.Combine(root, "share");
+        Directory.CreateDirectory(local);
+        Directory.CreateDirectory(share);
+
+        try
+        {
+            var coordinatorPower = new FakeGameSavesPowerController();
+            var pendingStore = new InMemoryPendingGameSavesStore();
+            var coordinator = new GameSavesCoordinator(
+                new ControllableGameSavesFileStore(),
+                new FakeGameProcessController(),
+                pendingStore,
+                new VirtualGameSavesClock(),
+                coordinatorPower,
+                share);
+            await coordinator.EnterSessionAsync(
+                new GameSavesSettingsSnapshot(true, "saves", local, Array.Empty<string>(), 1),
+                new GameSavesSession("42", false));
+            Assert.NotNull(coordinator.ActiveSettings);
+            Assert.NotNull(coordinator.ActiveSession);
+            File.WriteAllText(Path.Combine(local, "save.dat"), "progress");
+
+            var vmPower = new FakeGameSavesPowerController();
+            await using var vm = new MainViewModel(
+                new ClientSessionCoordinator(CreateBackend()),
+                new StubCredentials(),
+                powerController: vmPower,
+                gameSavesCoordinator: coordinator);
+            vm.ApplyLockdownPolicy(WorkstationLockdownPolicySnapshot.SafeDefault with
+            {
+                LockAfterSession = false,
+                RestartAfterSession = false,
+            });
+
+            InvokeStopPolicy(vm);
+            await WaitForBackgroundTasksAsync(vm);
+
+            Assert.Equal(0, vmPower.ScheduleCalls);
+            Assert.Equal(0, vmPower.RestartNowCalls);
+            Assert.Equal(0, coordinatorPower.ScheduleCalls);
+            Assert.Equal(0, coordinatorPower.RestartNowCalls);
+            Assert.Equal(1, pendingStore.SaveCalls);
+            Assert.Equal(GameSavesState.Uploaded, coordinator.Status.State);
+            Assert.Equal("progress", File.ReadAllText(Path.Combine(share, "saves", "42", "save.dat")));
             Assert.True(vm.IsGameSavesStatusVisible);
         }
         finally
