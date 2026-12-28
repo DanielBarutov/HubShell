@@ -39,7 +39,7 @@ class PrewarmReleaseTests(unittest.TestCase):
         self.mirror.mkdir()
         self.version = "v2.4.0"
         self.token_file = self.root / "github-token"
-        self.token_file.write_text(TOKEN + "\n")
+        self.token_file.write_text(json.dumps({"access_token": TOKEN}))
         self.token_file.chmod(0o600)
         packaging = runpy.run_path(str(SCRIPTS / "test-build-client-release.py"))
         self.fixture = packaging["ReleasePackagingTests"]()
@@ -166,6 +166,7 @@ class PrewarmReleaseTests(unittest.TestCase):
         return code, out.getvalue()
 
     def test_latest_signed_release_pulls_only_missing_images_in_parallel(self):
+        """Для последнего релиза передаёт токен из JSON и параллельно качает недостающие образы."""
         barrier = threading.Barrier(2)
         code, output = self.invoke(
             "--github-token-file", str(self.token_file),
@@ -188,6 +189,26 @@ class PrewarmReleaseTests(unittest.TestCase):
         self.assertIn("pulled 2 image(s), already present 1 image(s)", output)
         self.assertIn("Present: " + self.images[0], output)
         self.assertNotIn(TOKEN, output)
+
+    def test_invalid_token_file_fails_without_exposing_contents(self):
+        """Отклоняет неверный файл токена до сетевых запросов, не раскрывая его содержимое."""
+        for case, contents in {
+            "raw": TOKEN,
+            "missing": json.dumps({"wrong_key": TOKEN}),
+            "non_object": json.dumps([TOKEN]),
+            "empty": json.dumps({"access_token": ""}),
+            "non_string": json.dumps({"access_token": [TOKEN]}),
+            "non_printable": json.dumps({"access_token": TOKEN + "\n"}),
+            "long_token": json.dumps({"access_token": TOKEN.ljust(8193, "a")}),
+            "large_file": json.dumps({"access_token": TOKEN}).ljust(16385),
+        }.items():
+            with self.subTest(case=case):
+                self.token_file.write_text(contents)
+                code, output = self.invoke("--github-token-file", str(self.token_file))
+                self.assertEqual(code, 1)
+                self.assertIn("Release prewarm failed: ValueError", output)
+                self.assertNotIn(TOKEN, output)
+                self.assertEqual(self.urlopen_calls, [])
 
     def test_cached_release_and_images_use_no_network_or_pull(self):
         code, output = self.invoke(

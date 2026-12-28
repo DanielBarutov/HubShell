@@ -26,10 +26,12 @@ def github_token(path: Path | None) -> str | None:
         return None
     with path.open("rb") as source:
         data = source.read(16385)
-    if len(data) > 16384:
-        raise ValueError("GitHub token file exceeds size limit")
-    token = data.decode("utf-8").strip()
-    if not token or len(token) > 8192 or not token.isprintable():
+    try:
+        payload = json.loads(data.decode("utf-8")) if len(data) <= 16384 else None
+    except (ValueError, RecursionError):
+        payload = None
+    token = payload.get("access_token") if isinstance(payload, dict) else None
+    if not isinstance(token, str) or not 1 <= len(token) <= 8192 or not token.isprintable():
         raise ValueError("Invalid GitHub token file")
     return token
 
@@ -114,7 +116,10 @@ def main() -> int:
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
-    except (ValueError, RuntimeError) as error:
+    except ValueError as error:
+        print(f"Release prewarm failed: ValueError: {error}")
+        raise SystemExit(1) from None
+    except RuntimeError as error:
         print(f"Release prewarm failed: {error}")
         raise SystemExit(1) from None
     except Exception as error:
