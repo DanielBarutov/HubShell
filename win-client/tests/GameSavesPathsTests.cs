@@ -60,6 +60,12 @@ public sealed class GameSavesPathsTests : IDisposable
 
         Assert.False(await store.HasEntriesAsync(Path.Combine(_root, "missing")));
         Assert.False(await store.HasEntriesAsync(invalid));
+        Assert.True(await store.DirectoryExistsAsync(_root));
+        Assert.False(await store.DirectoryExistsAsync(Path.Combine(_root, "missing")));
+        Assert.False(await store.DirectoryExistsAsync(invalid));
+        var dirExistsFaulted = store.DirectoryExistsAsync(tooLong);
+        await Assert.ThrowsAsync<PathTooLongException>(() => dirExistsFaulted);
+        Assert.True(dirExistsFaulted.IsFaulted);
         var hasEntriesFaulted = store.HasEntriesAsync(tooLong);
         await Assert.ThrowsAsync<PathTooLongException>(() => hasEntriesFaulted);
         Assert.True(hasEntriesFaulted.IsFaulted);

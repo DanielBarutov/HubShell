@@ -79,48 +79,87 @@ public sealed class GameSavesRecoveryTests : IDisposable
     }
 
     [Fact]
-    public async Task DirectoryNotFoundDuringUploadRetriesWithoutUploadedOrRestart()
+    public async Task MissingLocalFolderDuringUploadRetriesWithoutSkippedEmptyOrRestart()
     {
-        var clock = new VirtualGameSavesClock();
-        var realStore = new SystemGameSavesFileStore();
+        var clock = new VirtualGameSavesClock { CancelAfterDelays = 40 };
         var power = new FakeGameSavesPowerController();
         var statuses = new List<GameSavesStatus>();
-        var attempts = 0;
-        var statusesAtRetry = new List<GameSavesStatus>();
-        var restartsAtRetry = -1;
-        var clockAtRetry = default(DateTimeOffset);
+        var pending = new InMemoryPendingGameSavesStore();
         var files = new ControllableGameSavesFileStore
         {
-            CopyOverride = async (source, destination, token) =>
+            CopyOverride = (source, destination, _) =>
             {
                 if (destination == Remote())
                 {
-                    attempts++;
-                    if (attempts == 1)
-                    {
-                        throw new DirectoryNotFoundException($"Источник исчез: {source}");
-                    }
-                    statusesAtRetry.AddRange(statuses);
-                    restartsAtRetry = power.RestartNowCalls;
-                    clockAtRetry = clock.UtcNow;
+                    // Источник исчез между проверкой и копированием и не восстанавливается.
+                    Directory.Delete(_local, recursive: true);
+                    throw new DirectoryNotFoundException($"Источник исчез: {source}");
                 }
-                await realStore.CopyAsync(source, destination, token);
+                return Task.CompletedTask;
             },
         };
-        var coordinator = CreateCoordinator(files, clock, power, statuses: statuses);
+        var coordinator = CreateCoordinator(files, clock, power, pending, statuses);
         Assert.True(await coordinator.EnterSessionAsync(Settings(), new GameSavesSession("client-1", false)));
+        files.Copies.Clear();
         File.WriteAllText(Path.Combine(_local, "save.dat"), "progress");
         var start = clock.UtcNow;
 
-        await coordinator.ExitSessionAsync(restartAfterSession: true);
+        await Assert.ThrowsAsync<OperationCanceledException>(() => coordinator.ExitSessionAsync(restartAfterSession: true));
 
-        Assert.Equal(2, attempts);
-        Assert.Equal(0, restartsAtRetry);
-        Assert.Equal(start + GameSavesCoordinator.UploadRetryDelay, clockAtRetry);
-        Assert.DoesNotContain(statusesAtRetry, s => s.State == GameSavesState.Uploaded);
-        Assert.Contains(statusesAtRetry, s => s.State == GameSavesState.WaitingForSaves && s.WaitingForSaves);
-        Assert.Equal(1, power.RestartNowCalls);
-        Assert.Equal("progress", ReadFile(Path.Combine(Remote(), "save.dat")));
+        Assert.Single(files.Copies);
+        Assert.Contains(GameSavesCoordinator.UploadRetryDelay, clock.Delays);
+        Assert.True(clock.UtcNow >= start + GameSavesCoordinator.RestartCountdown);
+        Assert.DoesNotContain(statuses, s => s.State is GameSavesState.SkippedEmpty or GameSavesState.Uploaded);
+        Assert.Equal(GameSavesState.WaitingForSaves, coordinator.Status.State);
+        Assert.True(coordinator.Status.WaitingForSaves);
+        Assert.Equal(0, power.RestartNowCalls);
+        Assert.NotNull(pending.Stored);
+        Assert.False(pending.Stored.UploadCompleted);
+        Assert.False(pending.Stored.UploadSkipped);
+        Assert.False(Directory.Exists(_local));
+    }
+
+    [Fact]
+    public async Task CancellationDuringSlowCopyStopsTickLoop()
+    {
+        using var cts = new CancellationTokenSource();
+        var delayStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var delayGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var copyGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var clock = new VirtualGameSavesClock
+        {
+            DelayOverride = (_, token) =>
+            {
+                delayStarted.TrySetResult();
+                return delayGate.Task.WaitAsync(token);
+            },
+        };
+        var files = new ControllableGameSavesFileStore
+        {
+            CopyOverride = (_, destination, token) => destination == Remote()
+                ? copyGate.Task.WaitAsync(token)
+                : Task.CompletedTask,
+        };
+        var power = new FakeGameSavesPowerController();
+        var statuses = new List<GameSavesStatus>();
+        var coordinator = CreateCoordinator(files, clock, power, statuses: statuses);
+        Assert.True(await coordinator.EnterSessionAsync(Settings(), new GameSavesSession("client-1", false)));
+        File.WriteAllText(Path.Combine(_local, "save.dat"), "progress");
+
+        var exit = coordinator.ExitSessionAsync(restartAfterSession: true, cts.Token);
+
+        Assert.Same(delayStarted.Task, await Task.WhenAny(delayStarted.Task, exit));
+        Assert.False(exit.IsCompleted);
+        var statusesBeforeCancel = statuses.Count;
+        Assert.Contains(statuses, s => s.State == GameSavesState.Uploading && s.WaitingForSaves);
+
+        cts.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => exit);
+        await Task.Yield();
+        Assert.Equal(statusesBeforeCancel, statuses.Count);
+        Assert.Equal(0, power.RestartNowCalls);
+        Assert.False(copyGate.Task.IsCompleted);
     }
 
     [Fact]
@@ -501,6 +540,7 @@ public sealed class GameSavesRecoveryTests : IDisposable
         File.WriteAllText(Path.Combine(_local, "nested", "stale.bin"), "old");
         File.WriteAllText(Path.Combine(_local, "save.dat"), "old");
         await store.CreateOrClearAsync(_local);
+        Assert.True(await store.DirectoryExistsAsync(_local));
         Assert.False(await store.HasEntriesAsync(_local));
         File.WriteAllText(Path.Combine(_local, "save.dat"), "local");
 

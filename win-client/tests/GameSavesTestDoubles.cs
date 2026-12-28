@@ -15,10 +15,16 @@ internal sealed class VirtualGameSavesClock : IGameSavesClock
 
     public int? CancelAfterDelays { get; set; }
 
+    public Func<TimeSpan, CancellationToken, Task>? DelayOverride { get; set; }
+
     public void Advance(TimeSpan duration) => UtcNow += duration;
 
     public Task DelayAsync(TimeSpan duration, CancellationToken cancellationToken = default)
     {
+        if (DelayOverride is { } overrideDelay)
+        {
+            return overrideDelay(duration, cancellationToken);
+        }
         cancellationToken.ThrowIfCancellationRequested();
         if (CancelAfterDelays is { } limit && Delays.Count >= limit)
         {
@@ -101,6 +107,9 @@ internal sealed class ControllableGameSavesFileStore : IGameSavesFileStore
     // Виртуальные часы не должны тикать, пока тест ждёт поток пула на мгновенной проверке папки.
     public Task<bool> HasEntriesAsync(string directory, CancellationToken cancellationToken = default) =>
         Task.FromResult(_inner.HasEntriesAsync(directory, cancellationToken).GetAwaiter().GetResult());
+
+    public Task<bool> DirectoryExistsAsync(string directory, CancellationToken cancellationToken = default) =>
+        Task.FromResult(_inner.DirectoryExistsAsync(directory, cancellationToken).GetAwaiter().GetResult());
 
     public async Task CopyAsync(string source, string destination, CancellationToken cancellationToken = default)
     {
