@@ -46,5 +46,7 @@ public sealed class V2WindowsCommandExecutorTests
             RestartCalls++;
             return new CommandExecutionResult(true, "Restart scheduled");
         }
+
+        public CommandExecutionResult RestartNow() => ScheduleRestart();
     }
 }

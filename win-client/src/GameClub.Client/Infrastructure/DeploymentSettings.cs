@@ -30,6 +30,11 @@ public static class DeploymentSettings
         "GameClubGrpcAddress",
         DefaultGrpcAddress);
 
+    public static string GameSavesShare =>
+        ReadRuntimeOverride("GAMECLUB_GAME_SAVES_SHARE")
+        ?? ReadFileSetting("GameSavesShare")
+        ?? @"\\nas\game-saves";
+
     public static Uri? V2EventsHttpAddress
     {
         get
@@ -104,7 +109,7 @@ public static class DeploymentSettings
             }
             var key = line[..separator].Trim();
             var value = line[(separator + 1)..].Trim();
-            if (!new[] { "ServerAddress", "GrpcAddress", "V2EventsHttpAddress", "V2SnapshotPublicKeys" }
+            if (!new[] { "ServerAddress", "GrpcAddress", "V2EventsHttpAddress", "V2SnapshotPublicKeys", "GameSavesShare" }
                 .Contains(key, StringComparer.OrdinalIgnoreCase) || !settings.TryAdd(key, value))
             {
                 throw new InvalidOperationException($"server.ini: unknown or repeated key {key}");

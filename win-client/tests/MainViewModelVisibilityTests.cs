@@ -823,6 +823,8 @@ public sealed class MainViewModelVisibilityTests
             _onRestart();
             return new CommandExecutionResult(true, "restart scheduled");
         }
+
+        public CommandExecutionResult RestartNow() => ScheduleRestart();
     }
 
     private class StopRecordingBackendProxy : DispatchProxy

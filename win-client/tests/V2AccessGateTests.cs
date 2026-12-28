@@ -182,6 +182,8 @@ public sealed class V2AccessGateTests
             Scheduled.TrySetResult();
             return new(true, "restart");
         }
+
+        public CommandExecutionResult RestartNow() => ScheduleRestart();
     }
 
     private sealed class TransferGateway(V2LocalSessionLedger source) : IV2SessionTransferGateway

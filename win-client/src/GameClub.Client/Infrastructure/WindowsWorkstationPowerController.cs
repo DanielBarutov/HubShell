@@ -5,7 +5,13 @@ namespace GameClub.Client.Infrastructure;
 
 public sealed class WindowsWorkstationPowerController : IWorkstationPowerController
 {
-    public CommandExecutionResult ScheduleRestart()
+    public CommandExecutionResult ScheduleRestart() =>
+        RunShutdown("/r /t 5 /d p:0:0", "Перезапуск Windows запланирован через 5 секунд");
+
+    public CommandExecutionResult RestartNow() =>
+        RunShutdown("/r /t 0 /d p:0:0", "Перезапуск Windows запущен");
+
+    private static CommandExecutionResult RunShutdown(string arguments, string successMessage)
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -17,7 +23,7 @@ public sealed class WindowsWorkstationPowerController : IWorkstationPowerControl
             using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
             {
                 FileName = "shutdown.exe",
-                Arguments = "/r /t 5 /d p:0:0",
+                Arguments = arguments,
                 UseShellExecute = false,
                 CreateNoWindow = true,
             });
@@ -25,7 +31,7 @@ public sealed class WindowsWorkstationPowerController : IWorkstationPowerControl
             {
                 return new CommandExecutionResult(false, "Windows не подтвердила перезапуск");
             }
-            return new CommandExecutionResult(true, "Перезапуск Windows запланирован через 5 секунд");
+            return new CommandExecutionResult(true, successMessage);
         }
         catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException)
         {
