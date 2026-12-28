@@ -122,6 +122,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
     private string _windowsRestrictionsStatus = string.Empty;
     private GameSavesSettingsSnapshot? _gameSavesSettings;
     private string _gameSavesStatus = string.Empty;
+    private bool _gameSavesExitStarted;
 
     public MainViewModel(
         ClientSessionCoordinator session,
@@ -3043,6 +3044,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         var settings = _gameSavesSettings;
         if (_gameSavesCoordinator is null || settings is not { Enabled: true })
             return;
+        _gameSavesExitStarted = false;
         try
         {
             await _gameSavesCoordinator.EnterSessionAsync(
@@ -3640,9 +3642,35 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
 
         PublishPortalState();
 
-        if (_lockdownPolicy.RestartAfterSession)
+        var restartAfterSession = _lockdownPolicy.RestartAfterSession;
+        if (restartAfterSession && !_gameSavesExitStarted)
         {
-            _powerController?.ScheduleRestart();
+            if (_gameSavesCoordinator is { ActiveSettings: { Enabled: true }, ActiveSession: not null })
+            {
+                _gameSavesExitStarted = true;
+                TrackBackgroundTask(RunGameSavesExitAsync(restartAfterSession));
+            }
+            else
+            {
+                _powerController?.ScheduleRestart();
+            }
+        }
+    }
+
+    private async Task RunGameSavesExitAsync(bool restartAfterSession)
+    {
+        var coordinator = _gameSavesCoordinator!;
+        try
+        {
+            await coordinator.ExitSessionAsync(restartAfterSession, _lifetime.Token);
+            ApplyGameSavesStatus(coordinator.Status);
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
+        {
+        }
+        catch (Exception)
+        {
+            ApplyGameSavesStatus(new GameSavesStatus(GameSavesState.Error, "Ошибка переноса сохранений"));
         }
     }
 }

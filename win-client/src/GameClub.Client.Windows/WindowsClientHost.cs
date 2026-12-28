@@ -41,6 +41,7 @@ public sealed class WindowsClientHost : IClientHost
     private string? _updateStateFaultDetail;
     private bool _releaseAllowed;
     private readonly V2LocalLedgerCoordinator _v2Ledger;
+    private readonly GameSavesCoordinator? _gameSavesCoordinator;
     private readonly GameProcessCatalog _gameCatalog = new();
     private readonly ClientUpdateStateStore _updateState = new(AppContext.BaseDirectory);
 
@@ -113,7 +114,7 @@ public sealed class WindowsClientHost : IClientHost
             v2ServerEventsEndpoint = new Uri(eventsAddress, "/api/events/server");
         }
         var v2Login = new V2OfflineLoginCoordinator(backend, v2Ledger);
-        var gameSaves = new GameSavesCoordinator(
+        var gameSaves = _gameSavesCoordinator = new GameSavesCoordinator(
             new SystemGameSavesFileStore(),
             new SystemGameProcessController(),
             new JsonPendingGameSavesStore(),
@@ -305,6 +306,8 @@ public sealed class WindowsClientHost : IClientHost
             () => ViewModel.AccessMode == AccessMode.User,
             catalog: _gameCatalog).RunAsync(ViewModel.LifetimeToken));
         ViewModel.TrackBackgroundTask(ActivateEnrollmentAsync());
+        if (_gameSavesCoordinator is not null)
+            ViewModel.TrackBackgroundTask(_gameSavesCoordinator.ResumePendingAsync(ViewModel.LifetimeToken));
     }
 
     public async ValueTask DisposeAsync()
