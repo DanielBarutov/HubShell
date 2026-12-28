@@ -98,8 +98,9 @@ internal sealed class ControllableGameSavesFileStore : IGameSavesFileStore
         return _inner.CreateOrClearAsync(directory, cancellationToken);
     }
 
+    // Виртуальные часы не должны тикать, пока тест ждёт поток пула на мгновенной проверке папки.
     public Task<bool> HasEntriesAsync(string directory, CancellationToken cancellationToken = default) =>
-        _inner.HasEntriesAsync(directory, cancellationToken);
+        Task.FromResult(_inner.HasEntriesAsync(directory, cancellationToken).GetAwaiter().GetResult());
 
     public async Task CopyAsync(string source, string destination, CancellationToken cancellationToken = default)
     {
@@ -114,7 +115,8 @@ internal sealed class ControllableGameSavesFileStore : IGameSavesFileStore
         {
             throw new IOException($"SMB недоступен: {source} -> {destination}");
         }
-        await _inner.CopyAsync(source, destination, cancellationToken);
+        // Виртуальные часы тикают синхронно; реальная асинхронность адаптера проверяется отдельно.
+        _inner.CopyAsync(source, destination, cancellationToken).GetAwaiter().GetResult();
     }
 }
 

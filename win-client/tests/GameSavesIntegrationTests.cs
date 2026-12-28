@@ -2,6 +2,7 @@ using System.Reflection;
 using GameClub.Client.Application;
 using GameClub.Client.Application.Ports;
 using GameClub.Client.Domain;
+using GameClub.Client.Infrastructure;
 using GameClub.Client.Presentation;
 using Xunit;
 
@@ -211,6 +212,76 @@ public sealed class GameSavesIntegrationTests
         }
         finally
         {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    /// <summary>
+    /// Проверяет, что при выключенных настройках подготовка входа всё равно ждёт
+    /// завершения выгрузки предыдущей сессии в координаторе.
+    /// </summary>
+    public async Task PrepareForSessionWaitsForPendingUploadWhenGameSavesDisabled()
+    {
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var local = Path.Combine(root, "local");
+        var share = Path.Combine(root, "share");
+        Directory.CreateDirectory(local);
+        Directory.CreateDirectory(share);
+        var uploadStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseUpload = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var realStore = new SystemGameSavesFileStore();
+        var files = new ControllableGameSavesFileStore
+        {
+            CopyOverride = async (source, destination, token) =>
+            {
+                if (destination == GameSavesPaths.BuildRemotePath(share, "GTA6", "42"))
+                {
+                    uploadStarted.SetResult();
+                    await releaseUpload.Task;
+                }
+                await realStore.CopyAsync(source, destination, token);
+            },
+        };
+        var coordinator = new GameSavesCoordinator(
+            files,
+            new FakeGameProcessController(),
+            new InMemoryPendingGameSavesStore(),
+            new VirtualGameSavesClock(),
+            new FakeGameSavesPowerController(),
+            share);
+        var ledger = V2LocalSessionLedger.Create(1, Guid.NewGuid(), Guid.NewGuid(),
+            "device-01", null, 0, 0, 0, [], []);
+        Assert.True(await coordinator.EnterSessionAsync(
+            new GameSavesSettingsSnapshot(true, "GTA6", local, [], 1),
+            new GameSavesSession("42", false)));
+        File.WriteAllText(Path.Combine(local, "save.dat"), "progress");
+
+        try
+        {
+            var exit = coordinator.ExitSessionAsync(restartAfterSession: false);
+            Assert.Same(uploadStarted.Task, await Task.WhenAny(uploadStarted.Task, Task.Delay(TimeSpan.FromSeconds(5))));
+
+            await using var vm = new MainViewModel(
+                new ClientSessionCoordinator(CreateBackend()),
+                new StubCredentials(),
+                gameSavesCoordinator: coordinator);
+            var prepare = (Task<bool>)typeof(MainViewModel)
+                .GetMethod("PrepareGameSavesForSessionAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(vm, [ledger, CancellationToken.None])!;
+
+            Assert.False(prepare.IsCompleted);
+            Assert.Equal("progress", File.ReadAllText(Path.Combine(local, "save.dat")));
+
+            releaseUpload.SetResult();
+            await exit;
+            Assert.True(await prepare);
+            Assert.Equal("progress", File.ReadAllText(
+                Path.Combine(GameSavesPaths.BuildRemotePath(share, "GTA6", "42"), "save.dat")));
+        }
+        finally
+        {
+            releaseUpload.TrySetResult();
             Directory.Delete(root, recursive: true);
         }
     }

@@ -47,6 +47,8 @@ public sealed class GameSavesCoordinatorTests : IDisposable
         Assert.True(await coordinator.EnterSessionAsync(Settings(), new GameSavesSession("new-client", false)));
 
         Assert.Empty(Directory.EnumerateFileSystemEntries(_local));
+        Assert.Equal(GameSavesState.Idle, coordinator.Status.State);
+        Assert.Contains("шаре", coordinator.Status.Message);
     }
 
     [Fact]

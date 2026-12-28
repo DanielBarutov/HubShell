@@ -54,6 +54,115 @@ public sealed class GameSavesRecoveryTests : IDisposable
     }
 
     [Fact]
+    public async Task FailedUploadWithoutDeadlineRetriesAfterFiveSeconds()
+    {
+        var clock = new VirtualGameSavesClock();
+        var files = new ControllableGameSavesFileStore();
+        var attempts = 0;
+        var power = new FakeGameSavesPowerController();
+        var statuses = new List<GameSavesStatus>();
+        var pending = new InMemoryPendingGameSavesStore();
+        var coordinator = CreateCoordinator(files, clock, power, pending, statuses);
+        Assert.True(await coordinator.EnterSessionAsync(Settings(), new GameSavesSession("client-1", false)));
+        File.WriteAllText(Path.Combine(_local, "save.dat"), "progress");
+        files.FailOn = path => path == Remote() && ++attempts == 1;
+
+        await coordinator.ExitSessionAsync(restartAfterSession: false);
+
+        Assert.Equal(2, attempts);
+        Assert.Contains(GameSavesCoordinator.UploadRetryDelay, clock.Delays);
+        Assert.Contains(statuses, s => s.State == GameSavesState.WaitingForSaves && s.WaitingForSaves);
+        Assert.Equal(GameSavesState.Uploaded, coordinator.Status.State);
+        Assert.Equal(0, power.RestartNowCalls);
+        Assert.Null(pending.Stored);
+        Assert.Equal("progress", ReadFile(Path.Combine(Remote(), "save.dat")));
+    }
+
+    [Fact]
+    public async Task DirectoryNotFoundDuringUploadRetriesWithoutUploadedOrRestart()
+    {
+        var clock = new VirtualGameSavesClock();
+        var realStore = new SystemGameSavesFileStore();
+        var power = new FakeGameSavesPowerController();
+        var statuses = new List<GameSavesStatus>();
+        var attempts = 0;
+        var statusesAtRetry = new List<GameSavesStatus>();
+        var restartsAtRetry = -1;
+        var clockAtRetry = default(DateTimeOffset);
+        var files = new ControllableGameSavesFileStore
+        {
+            CopyOverride = async (source, destination, token) =>
+            {
+                if (destination == Remote())
+                {
+                    attempts++;
+                    if (attempts == 1)
+                    {
+                        throw new DirectoryNotFoundException($"Источник исчез: {source}");
+                    }
+                    statusesAtRetry.AddRange(statuses);
+                    restartsAtRetry = power.RestartNowCalls;
+                    clockAtRetry = clock.UtcNow;
+                }
+                await realStore.CopyAsync(source, destination, token);
+            },
+        };
+        var coordinator = CreateCoordinator(files, clock, power, statuses: statuses);
+        Assert.True(await coordinator.EnterSessionAsync(Settings(), new GameSavesSession("client-1", false)));
+        File.WriteAllText(Path.Combine(_local, "save.dat"), "progress");
+        var start = clock.UtcNow;
+
+        await coordinator.ExitSessionAsync(restartAfterSession: true);
+
+        Assert.Equal(2, attempts);
+        Assert.Equal(0, restartsAtRetry);
+        Assert.Equal(start + GameSavesCoordinator.UploadRetryDelay, clockAtRetry);
+        Assert.DoesNotContain(statusesAtRetry, s => s.State == GameSavesState.Uploaded);
+        Assert.Contains(statusesAtRetry, s => s.State == GameSavesState.WaitingForSaves && s.WaitingForSaves);
+        Assert.Equal(1, power.RestartNowCalls);
+        Assert.Equal("progress", ReadFile(Path.Combine(Remote(), "save.dat")));
+    }
+
+    [Fact]
+    public async Task CountdownTicksWhileCopyBlocksSynchronouslyOnWorkerThread()
+    {
+        using var blocker = new ManualResetEventSlim(false);
+        var clock = new VirtualGameSavesClock();
+        var realStore = new SystemGameSavesFileStore();
+        var files = new ControllableGameSavesFileStore
+        {
+            CopyOverride = (source, destination, token) => Task.Run(() =>
+            {
+                if (destination == Remote())
+                {
+                    blocker.Wait();
+                }
+                return realStore.CopyAsync(source, destination, token);
+            }, token),
+        };
+        var power = new FakeGameSavesPowerController();
+        var statuses = new List<GameSavesStatus>();
+        var coordinator = CreateCoordinator(files, clock, power, statuses: statuses);
+        Assert.True(await coordinator.EnterSessionAsync(Settings(), new GameSavesSession("client-1", false)));
+        File.WriteAllText(Path.Combine(_local, "save.dat"), "progress");
+        var start = clock.UtcNow;
+
+        var exit = coordinator.ExitSessionAsync(restartAfterSession: true);
+
+        Assert.False(exit.IsCompleted);
+        Assert.Equal(start + GameSavesCoordinator.RestartCountdown, clock.UtcNow);
+        Assert.Equal(0, power.RestartNowCalls);
+        Assert.Contains(statuses, s => s.State == GameSavesState.WaitingForSaves
+            && s.CountdownSeconds == 0 && s.WaitingForSaves);
+
+        blocker.Set();
+
+        await exit;
+        Assert.Equal(1, power.RestartNowCalls);
+        Assert.Equal("progress", ReadFile(Path.Combine(Remote(), "save.dat")));
+    }
+
+    [Fact]
     public async Task CountdownHoldsWhenUploadFailsAndResumesOnSuccess()
     {
         var clock = new VirtualGameSavesClock();

@@ -24,6 +24,12 @@ public sealed class GameSavesPathsTests : IDisposable
     [InlineData("//nas/share")]
     [InlineData(@"\\nas\share\..\..")]
     [InlineData(@"\\nas")]
+    [InlineData(@"\\?\UNC\nas\share")]
+    [InlineData(@"\\?\C:\")]
+    [InlineData(@"\\?\C:\Games")]
+    [InlineData(@"\\.\C:\")]
+    [InlineData("//?/UNC/nas/share")]
+    [InlineData("//./C:/")]
     [InlineData("Games\\saves")]
     [InlineData("")]
     [InlineData(" ")]
@@ -32,9 +38,11 @@ public sealed class GameSavesPathsTests : IDisposable
 
     [Theory]
     [InlineData(@"C:\Games\saves")]
+    [InlineData(@"C:\Games\Saves")]
     [InlineData("C:/Games/saves")]
     [InlineData(@"C:\Games\..\Games\saves")]
     [InlineData("/tmp/game-saves")]
+    [InlineData("/tmp/saves")]
     [InlineData("/tmp/../tmp/games")]
     [InlineData(@"\\nas\share\folder")]
     [InlineData("//nas/share/Games/../saves")]
@@ -52,9 +60,15 @@ public sealed class GameSavesPathsTests : IDisposable
 
         Assert.False(await store.HasEntriesAsync(Path.Combine(_root, "missing")));
         Assert.False(await store.HasEntriesAsync(invalid));
-        await Assert.ThrowsAsync<PathTooLongException>(() => store.HasEntriesAsync(tooLong));
-        await store.CopyAsync(Path.Combine(_root, "missing"), Path.Combine(_root, "dest"));
+        var hasEntriesFaulted = store.HasEntriesAsync(tooLong);
+        await Assert.ThrowsAsync<PathTooLongException>(() => hasEntriesFaulted);
+        Assert.True(hasEntriesFaulted.IsFaulted);
+        var copyMissing = store.CopyAsync(Path.Combine(_root, "missing"), Path.Combine(_root, "dest"));
+        await Assert.ThrowsAsync<DirectoryNotFoundException>(() => copyMissing);
+        Assert.True(copyMissing.IsFaulted);
         Assert.False(Directory.Exists(Path.Combine(_root, "dest")));
-        await Assert.ThrowsAsync<PathTooLongException>(() => store.CopyAsync(tooLong, Path.Combine(_root, "dest")));
+        var copyTooLong = store.CopyAsync(tooLong, Path.Combine(_root, "dest"));
+        await Assert.ThrowsAsync<PathTooLongException>(() => copyTooLong);
+        Assert.True(copyTooLong.IsFaulted);
     }
 }
