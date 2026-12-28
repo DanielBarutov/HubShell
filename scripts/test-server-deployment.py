@@ -360,6 +360,19 @@ class LiveFixture(unittest.TestCase):
         self.server.run = self.compose_run
         self.server.backup = self.backup
         self.server.docker_inspect_image = self.inspect_image
+        self.server.proxy_control = self.proxy_control
+
+    def proxy_stat_csv(self, rows):
+        return "# pxname,svname,scur,status,weight\n" + "\n".join(rows) + "\n"
+
+    def proxy_control(self, command):
+        if command == "show stat":
+            return self.proxy_stat_csv([
+                f"{backend},slot-{slot},0,UP,{100 if slot == 'a' else 0}"
+                for backend in ("http_slots", "frontend_slots", "grpc_slots", "steam_slots")
+                for slot in ("a", "b")
+            ])
+        return ""
 
     def tearDown(self):
         self.temporary.cleanup()
@@ -464,7 +477,7 @@ class LiveDeploymentTests(LiveFixture):
         self.assertEqual(
             self.actions[11],
             (
-                "run", "--rm", "--no-deps", "--entrypoint", "sh", "edge-proxy",
+                "run", "--rm", "--no-deps", "--user", "root", "--entrypoint", "sh", "edge-proxy",
                 "-c", "printf '%s' 'a' > /etc/haproxy/live/active",
             ),
         )
@@ -763,8 +776,50 @@ class LiveDeploymentTests(LiveFixture):
                 self.assertFalse((self.root / "live-state" / "live-state.json").exists())
                 self.assertFalse((self.root / "live-stage.json").exists())
 
-    def proxy_stat_csv(self, rows):
-        return "# pxname,svname,scur,status,weight\n" + "\n".join(rows) + "\n"
+    def test_prepare_live_waits_for_confirmed_proxy_routes_before_smoke(self):
+        default_control = self.server.proxy_control
+        down = self.proxy_stat_csv([
+            f"{backend},slot-{slot},0,DOWN,{100 if slot == 'a' else 0}"
+            for backend in ("http_slots", "frontend_slots", "grpc_slots", "steam_slots")
+            for slot in ("a", "b")
+        ])
+        stats_calls = []
+        responses = iter([down, down, default_control("show stat")])
+        self.server.proxy_control = lambda command: (
+            (stats_calls.append(command), next(responses))[1] if command == "show stat" else ""
+        )
+        clock = [0.0]
+        smoke_at = []
+        with (
+            patch("server_deployment.time.monotonic", side_effect=lambda: clock[0]),
+            patch("server_deployment.time.sleep", side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds)),
+            patch.object(self, "smoke", side_effect=lambda: smoke_at.append(len(stats_calls))),
+        ):
+            self.prepare(counts=[b"0\n", b"0\n"])
+        self.assertEqual(smoke_at, [3])
+        self.assertTrue((self.root / "live-state" / "live-state.json").exists())
+        self.assertTrue((self.root / "live-stage.json").exists())
+
+    def test_prepare_live_aborts_without_smoke_when_proxy_routes_never_confirm(self):
+        slot_a = self.server._slot_services("a")
+        down = self.proxy_stat_csv([
+            f"{backend},slot-{slot},0,DOWN,{100 if slot == 'a' else 0}"
+            for backend in ("http_slots", "frontend_slots", "grpc_slots", "steam_slots")
+            for slot in ("a", "b")
+        ])
+        self.server.proxy_control = lambda command: down if command == "show stat" else ""
+        clock = [0.0]
+        with (
+            patch("server_deployment.time.monotonic", side_effect=lambda: clock[0]),
+            patch("server_deployment.time.sleep", side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds)) as sleep,
+        ):
+            with self.assertRaisesRegex(MaintenanceBlocked, "Маршруты live-прокси не подтверждены"):
+                self.prepare(counts=[b"0\n", b"0\n"])
+        self.assertGreater(sleep.call_count, 0)
+        self.assertNotIn(("smoke",), self.actions)
+        self.assertEqual(self.actions[-1], ("stop", "--timeout", "30", "edge-proxy", *slot_a))
+        self.assertFalse((self.root / "live-state" / "live-state.json").exists())
+        self.assertFalse((self.root / "live-stage.json").exists())
 
     def test_proxy_switch_sets_weights_and_verifies_routes_before_activating(self):
         commands = []
@@ -789,7 +844,7 @@ class LiveDeploymentTests(LiveFixture):
         )
         self.assertEqual(
             self.actions[-1],
-            ("exec", "-T", "edge-proxy", "sh", "-c", "printf '%s' 'b' > /etc/haproxy/live/active"),
+            ("exec", "-T", "--user", "root", "edge-proxy", "sh", "-c", "printf '%s' 'b' > /etc/haproxy/live/active"),
         )
 
     def test_proxy_switch_rejects_bad_response_or_unconfirmed_routes(self):
@@ -1045,7 +1100,7 @@ class LiveSwitchTests(LiveFixture):
         sets = [c for c in self.proxy_commands if c.startswith("set server")]
         self.assertEqual(self.proxy_commands[0], "show stat")
         self.assertEqual(sets[:8], self.weights("b"))
-        self.assertIn(("exec", "-T", "edge-proxy", "sh", "-c", "printf '%s' 'b' > /etc/haproxy/live/active"), actions)
+        self.assertIn(("exec", "-T", "--user", "root", "edge-proxy", "sh", "-c", "printf '%s' 'b' > /etc/haproxy/live/active"), actions)
         stops = [a for a in actions if a[0] == "stop"]
         self.assertEqual(stops[0], ("stop", "--timeout", "120", *self.server._slot_services("a", SLOT_BACKGROUND)))
         self.assertFalse(any("backend-http-a" in a for a in stops))
@@ -1340,7 +1395,7 @@ class LiveSwitchTests(LiveFixture):
         self.assertEqual(sets[8:16], self.weights("a"))
         self.assertEqual(self.proxy_weights["http_slots", "slot-a"], 100)
         self.assertNotIn(
-            ("exec", "-T", "edge-proxy", "sh", "-c", "printf '%s' 'b' > /etc/haproxy/live/active"),
+            ("exec", "-T", "--user", "root", "edge-proxy", "sh", "-c", "printf '%s' 'b' > /etc/haproxy/live/active"),
             self.actions,
         )
         self.assertEqual([a for a in self.actions if a[0] == "start"],
