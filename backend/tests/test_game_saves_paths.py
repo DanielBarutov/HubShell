@@ -66,3 +66,29 @@ def test_printable_length_and_absolute_checks_preserved(path):
     """Проверяет, что существующие проверки длины, непечатных символов и абсолютности работают."""
     with pytest.raises(ValueError):
         validate_local_path(path)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        r"\\?\UNC\nas\share",
+        "\\\\?\\C:\\",
+        r"\\?\C:\Games",
+        "\\\\.\\C:\\",
+        "//?/C:/",
+        "//./C:/",
+    ],
+)
+def test_windows_extended_and_device_paths_rejected(path):
+    """Проверяет, что расширенные и device-префиксы Windows не принимаются за UNC."""
+    with pytest.raises(ValueError):
+        validate_local_path(path)
+    with pytest.raises(ValueError):
+        GameSavesSettings(True, "GTA6", path, ("GTA6.exe",))
+
+
+@pytest.mark.parametrize("path", [r"\\nas\share\folder", r"C:\Games\Saves", "/tmp/saves"])
+def test_ordinary_unc_drive_and_posix_paths_accepted(path):
+    """Проверяет, что обычные UNC, дисковые и POSIX-пути по-прежнему принимаются."""
+    validate_local_path(path)
+    assert GameSavesSettings(True, "GTA6", path, ("GTA6.exe",)).local_path == path

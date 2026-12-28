@@ -31,6 +31,9 @@ def validate_local_path(value: str) -> None:
     if len(value) > MAX_LOCAL_PATH_LENGTH:
         raise ValueError("local_path is too long")
     if value.startswith(("\\\\", "//")):
+        # Расширенные и device-префиксы Windows не являются UNC и обходят проверку корня.
+        if re.match(r"^[\\/]{2}[?.][\\/]", value):
+            raise ValueError("local_path must not use Windows extended or device paths")
         normalized = ntpath.normpath(value)
         # нормализация сворачивает .. прямо в корень шары: \\nas\share\folder\.. -> \\nas\share
         parts = [part for part in re.split(r"[\\/]+", normalized[2:]) if part]

@@ -74,24 +74,27 @@ class PostgresGameSavesRepository:
         }
         async with open_session(self._engine_provider) as session:
             async with begin_session(session):
-                # ON CONFLICT DO NOTHING + FOR UPDATE сериализует и первый insert, и обновления.
-                await session.execute(
+                # RETURNING отличает первый insert от гонки, FOR UPDATE сериализует обновления.
+                inserted = await session.execute(
                     pg_insert(GameSavesSettingsModel)
                     .values(id=SETTINGS_ID, revision=1, **values)
                     .on_conflict_do_nothing(index_elements=[GameSavesSettingsModel.id])
+                    .returning(GameSavesSettingsModel)
                 )
-                result = await session.execute(
-                    select(GameSavesSettingsModel)
-                    .where(GameSavesSettingsModel.id == SETTINGS_ID)
-                    .with_for_update()
-                )
-                model = result.scalar_one()
-                existing = model.to_domain()
-                if existing.data_equal(settings):
-                    return existing
+                model = inserted.scalar_one_or_none()
+                if model is None:
+                    result = await session.execute(
+                        select(GameSavesSettingsModel)
+                        .where(GameSavesSettingsModel.id == SETTINGS_ID)
+                        .with_for_update()
+                    )
+                    model = result.scalar_one()
+                    existing = model.to_domain()
+                    if existing.data_equal(settings):
+                        return existing
+                    for field, value in values.items():
+                        setattr(model, field, value)
+                    model.revision = existing.revision + 1
                 if audit_event is not None:
                     session.add(AuditEventModel.from_domain(audit_event))
-                for field, value in values.items():
-                    setattr(model, field, value)
-                model.revision = existing.revision + 1
                 return model.to_domain()
