@@ -113,4 +113,82 @@ describe("Настройки игровых сохранений", () => {
     expect(await screen.findByText("Настройки сохранены")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Сохранить настройки" })).toBeEnabled();
   });
+
+  it("отправляет пустой список процессов, когда заполнены только пустые строки", async () => {
+    `
+    Проверяет, что пустые строки, пробелы и табуляции в списке процессов
+    отбрасываются: на сервер уходит [], а форма показывает ответ сервера.
+    `
+    const { api, update } = setup();
+    render(<GameSavesSettings api={api} />);
+    await screen.findByLabelText("Папка игры на SMB");
+
+    fireEvent.change(screen.getByLabelText("Процессы игры и лаунчера"), {
+      target: { value: "\n   \n\t\n  " },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить настройки" }));
+
+    expect(await screen.findByText("Настройки сохранены")).toBeInTheDocument();
+    expect(update).toHaveBeenCalledWith({ ...settings, process_names: [] });
+    expect(screen.getByLabelText("Процессы игры и лаунчера")).toHaveValue("");
+  });
+
+  it("не теряет введённые значения при ошибке 400 и позволяет повторить сохранение", async () => {
+    `
+    Проверяет, что отказ сервера при сохранении показывает его текст,
+    сохраняет все введённые значения в форме и не мешает повторной попытке.
+    `
+    const { api, update } = setup();
+    update.mockRejectedValueOnce(new ApiError(400, "Некорректный SMB-путь"));
+    render(<GameSavesSettings api={api} />);
+    await screen.findByLabelText("Папка игры на SMB");
+
+    fireEvent.change(screen.getByLabelText("Папка игры на SMB"), { target: { value: "  GTA6-new  " } });
+    fireEvent.change(screen.getByLabelText("Локальный путь сохранений"), { target: { value: " C:\\Saves\\new " } });
+    fireEvent.change(screen.getByLabelText("Процессы игры и лаунчера"), { target: { value: "  GTA6.exe  \n  \n Launcher.exe " } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить настройки" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Некорректный SMB-путь");
+    expect(screen.queryByText("Настройки сохранены")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Папка игры на SMB")).toHaveValue("  GTA6-new  ");
+    expect(screen.getByLabelText("Локальный путь сохранений")).toHaveValue(" C:\\Saves\\new ");
+    expect(screen.getByLabelText("Процессы игры и лаунчера")).toHaveValue("  GTA6.exe  \n  \n Launcher.exe ");
+
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить настройки" }));
+
+    expect(await screen.findByText("Настройки сохранены")).toBeInTheDocument();
+    expect(update).toHaveBeenLastCalledWith({
+      ...settings,
+      smb_folder: "GTA6-new",
+      local_path: "C:\\Saves\\new",
+      process_names: ["GTA6.exe", "Launcher.exe"],
+    });
+  });
+
+  it("показывает сохранённые значения после повторной загрузки", async () => {
+    `
+    Проверяет, что после успешного сохранения и повторного чтения настроек
+    с сервера форма отображает именно сохранённые значения.
+    `
+    const { api, get, update } = setup();
+    let saved!: BackendGameSavesSettings;
+    update.mockImplementationOnce(async (payload) => {
+      saved = { ...payload, revision: settings.revision + 1, updated_at: "2026-12-28T11:00:00Z" };
+      return saved;
+    });
+
+    const view = render(<GameSavesSettings api={api} />);
+    await screen.findByLabelText("Папка игры на SMB");
+    fireEvent.change(screen.getByLabelText("Папка игры на SMB"), { target: { value: "GTA6-new" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить настройки" }));
+    expect(await screen.findByText("Настройки сохранены")).toBeInTheDocument();
+    view.unmount();
+
+    get.mockResolvedValueOnce(saved);
+    render(<GameSavesSettings api={api} />);
+
+    expect(await screen.findByLabelText("Папка игры на SMB")).toHaveValue("GTA6-new");
+    expect(screen.getByLabelText("Локальный путь сохранений")).toHaveValue("C:\\Games\\GTA6\\saves");
+    expect(screen.getByLabelText("Процессы игры и лаунчера")).toHaveValue("GTA6.exe\nvodka-launcher.exe");
+  });
 });
