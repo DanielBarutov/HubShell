@@ -142,24 +142,31 @@ def run_delivery(api, server, dockhand, bundle: dict, job: Path, timeout: float)
         raise
 
 
+MIRROR_FORMAT = (
+    '{{range .Mounts}}{{if eq .Destination "/var/lib/hubshell/client-releases"}}'
+    "{{.Source}}{{end}}{{end}}"
+)
+
+
 def mirror_directory() -> Path:
-    result = subprocess.run(
-        [
-            "docker",
-            "inspect",
-            "hubshell-backend-http-1",
-            "--format",
-            '{{range .Mounts}}{{if eq .Destination "/var/lib/hubshell/client-releases"}}'
-            "{{.Source}}{{end}}{{end}}",
-        ],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    path = Path(result.stdout.strip())
-    if not path.is_absolute() or not path.is_dir() or path.is_symlink():
-        raise ValueError("Run CD on the Docker host with access to the release volume mountpoint")
-    return path
+    for name in (
+        "hubshell-backend-http-1",
+        "hubshell-backend-http-a-1",
+        "hubshell-backend-http-b-1",
+    ):
+        try:
+            result = subprocess.run(
+                ["docker", "inspect", name, "--format", MIRROR_FORMAT],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+        except (subprocess.CalledProcessError, OSError):
+            continue
+        path = Path(result.stdout.strip())
+        if path.is_absolute() and path.is_dir() and not path.is_symlink():
+            return path
+    raise ValueError("Run CD on the Docker host with access to the release volume mountpoint")
 
 
 def checkout_release(repository: Path, commit: str) -> None:
