@@ -14,6 +14,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
     private readonly AccessGateCoordinator _accessGate;
     private readonly IAccessCredentialVerifier _accessCredentials;
     private readonly IWorkstationPowerController? _powerController;
+    private readonly GameSavesCoordinator? _gameSavesCoordinator;
     private readonly IClientPortalGateway _clientPortal;
     private readonly IV2ClientPortalGateway? _v2ClientPortal;
     private bool _minuteBonusBusy;
@@ -138,9 +139,11 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         IV2ClientPortalGateway? v2ClientPortal = null,
         IV2SessionTransferGateway? v2TransferGateway = null,
         Func<string?>? sessionStartBlocker = null,
-        Func<bool>? prepareMaintenanceDesktop = null)
+        Func<bool>? prepareMaintenanceDesktop = null,
+        GameSavesCoordinator? gameSavesCoordinator = null)
     {
         _session = session;
+        _gameSavesCoordinator = gameSavesCoordinator;
         _sessionStartBlocker = sessionStartBlocker;
         _prepareMaintenanceDesktop = prepareMaintenanceDesktop;
         _accessCredentials = accessCredentials;

@@ -113,6 +113,13 @@ public sealed class WindowsClientHost : IClientHost
             v2ServerEventsEndpoint = new Uri(eventsAddress, "/api/events/server");
         }
         var v2Login = new V2OfflineLoginCoordinator(backend, v2Ledger);
+        var gameSaves = new GameSavesCoordinator(
+            new SystemGameSavesFileStore(),
+            new SystemGameProcessController(),
+            new JsonPendingGameSavesStore(),
+            new SystemGameSavesClock(),
+            _powerController,
+            DeploymentSettings.GameSavesShare);
         IOfflineSnapshotSignatureVerifier v2Verifier =
             DeploymentSettings.ServerAddress is not null && string.IsNullOrWhiteSpace(DeploymentSettings.ConfiguredSnapshotKeys)
                 ? (_bootstrapVerifier = new BootstrapSnapshotVerifier())
@@ -132,7 +139,8 @@ public sealed class WindowsClientHost : IClientHost
             v2SignatureVerifier: v2Verifier,
             v2GuestSession: backend,
             sessionStartBlocker: () => _restrictions.EntryBlock,
-            prepareMaintenanceDesktop: () => !ViewModel!.HasActiveGameSession && _restrictions.PrepareMaintenanceDesktop());
+            prepareMaintenanceDesktop: () => !ViewModel!.HasActiveGameSession && _restrictions.PrepareMaintenanceDesktop(),
+            gameSavesCoordinator: gameSaves);
         _accessWasLocked = ViewModel.IsAccessLocked;
         ViewModel.PropertyChanged += OnAccessChanged;
         if (v2ServerEventsEndpoint is not null)
