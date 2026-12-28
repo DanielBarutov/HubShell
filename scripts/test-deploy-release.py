@@ -338,6 +338,32 @@ class DeployReleaseTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 mirror_directory()
 
+    def test_mirror_falls_back_to_live_slots_when_legacy_container_is_missing(self):
+        missing = subprocess.CalledProcessError(1, ["docker", "inspect"])
+        link = self.job / "linked-mirror"
+        link.symlink_to(self.job)
+        for slot, result, expected in (
+            ("a-1", subprocess.CompletedProcess([], 0, stdout=str(self.job) + "\n"), self.job),
+            ("b-1", subprocess.CompletedProcess([], 0, stdout=str(self.job) + "\n"), self.job),
+            ("b-1", subprocess.CompletedProcess([], 0, stdout=str(link) + "\n"), None),
+        ):
+            with self.subTest(slot=slot, path=result.stdout.strip()):
+                outputs = [missing, missing, missing]
+                outputs[{"a-1": 1, "b-1": 2}[slot]] = result
+                with patch("subprocess.run", side_effect=outputs) as run:
+                    if expected is None:
+                        with self.assertRaisesRegex(ValueError, "Run CD on the Docker host"):
+                            mirror_directory()
+                    else:
+                        self.assertEqual(mirror_directory(), expected)
+                    names = [call.args[0][2] for call in run.call_args_list]
+                candidates = [
+                    "hubshell-backend-http-1",
+                    "hubshell-backend-http-a-1",
+                    "hubshell-backend-http-b-1",
+                ]
+                self.assertEqual(names, candidates[: 2 if slot == "a-1" else 3])
+
     def test_checkout_fetches_only_signed_commit_from_approved_origin(self):
         calls = []
         head = "b" * 40
