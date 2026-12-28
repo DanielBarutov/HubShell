@@ -19,6 +19,7 @@ public sealed partial class GameSavesCoordinator
             return;
         }
         _processing = true;
+        Task? uploadTask = null;
         try
         {
             var pending = _pending ?? await _pendingStore.LoadAsync(cancellationToken);
@@ -40,10 +41,10 @@ public sealed partial class GameSavesCoordinator
             _uploadSkipped = pending.UploadSkipped;
             _nextRetryAt = _clock.UtcNow;
             var deadline = pending.RestartDeadline;
-            Task? uploadTask = null;
             var waitingAfterDeadlinePublished = false;
             while (true)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var now = _clock.UtcNow;
                 var remaining = RemainingSeconds(deadline, now);
                 var countdownActive = deadline is { } target && now < target;
@@ -55,10 +56,11 @@ public sealed partial class GameSavesCoordinator
                         if (countdownActive)
                         {
                             Publish(GameSavesState.Uploading, "Выгрузка сохранений", remaining, true);
-                            if (await Task.WhenAny(
-                                    uploadTask,
-                                    _clock.DelayAsync(NextStep(deadline), cancellationToken)) != uploadTask)
+                            var delayTask = _clock.DelayAsync(NextStep(deadline), cancellationToken);
+                            if (await Task.WhenAny(uploadTask, delayTask) != uploadTask)
                             {
+                                // При отмене delayTask пробрасывает OperationCanceledException вместо нового тика.
+                                await delayTask;
                                 continue;
                             }
                         }
@@ -152,6 +154,12 @@ public sealed partial class GameSavesCoordinator
         }
         finally
         {
+            // Отмена может прервать цикл раньше uploadTask; наблюдаем его возможный отложенный отказ.
+            if (uploadTask is not null)
+            {
+                _ = uploadTask.ContinueWith(static task => _ = task.Exception,
+                    TaskContinuationOptions.OnlyOnFaulted);
+            }
             _processing = false;
         }
     }
@@ -178,6 +186,11 @@ public sealed partial class GameSavesCoordinator
     {
         var local = pending.Settings.LocalPath;
         var remote = GameSavesPaths.BuildRemotePath(pending.ShareRoot, pending.Settings.SmbFolder, pending.ClientId);
+        // Исчезновение папки — потеря источника, а не пустая папка: разрешать рестарт нельзя.
+        if (!await _files.DirectoryExistsAsync(local, cancellationToken))
+        {
+            throw new DirectoryNotFoundException($"Локальная папка сохранений исчезла: {local}");
+        }
         if (!await _files.HasEntriesAsync(local, cancellationToken))
         {
             _uploadSkipped = true;

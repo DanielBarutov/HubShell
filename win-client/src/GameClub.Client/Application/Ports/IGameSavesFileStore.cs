@@ -6,5 +6,7 @@ public interface IGameSavesFileStore
 
     Task<bool> HasEntriesAsync(string directory, CancellationToken cancellationToken = default);
 
+    Task<bool> DirectoryExistsAsync(string directory, CancellationToken cancellationToken = default);
+
     Task CopyAsync(string source, string destination, CancellationToken cancellationToken = default);
 }

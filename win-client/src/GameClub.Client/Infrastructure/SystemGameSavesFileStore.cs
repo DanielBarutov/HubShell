@@ -36,6 +36,22 @@ public sealed class SystemGameSavesFileStore : IGameSavesFileStore
             }
         }, cancellationToken);
 
+    public Task<bool> DirectoryExistsAsync(string directory, CancellationToken cancellationToken = default) =>
+        Task.Run(() =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                // Начало перечисления открывает каталог: пустая папка существует, а ошибки доступа не маскируются.
+                using var enumerator = Directory.EnumerateFileSystemEntries(directory).GetEnumerator();
+                return true;
+            }
+            catch (Exception error) when (error is DirectoryNotFoundException or FileNotFoundException)
+            {
+                return false;
+            }
+        }, cancellationToken);
+
     public Task CopyAsync(string source, string destination, CancellationToken cancellationToken = default) =>
         Task.Run(() =>
         {
