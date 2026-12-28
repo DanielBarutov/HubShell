@@ -1,0 +1,190 @@
+using GameClub.Client.Application.Ports;
+using GameClub.Client.Domain;
+
+namespace GameClub.Client.Application;
+
+public sealed partial class GameSavesCoordinator
+{
+    public static readonly TimeSpan RestartCountdown = TimeSpan.FromSeconds(30);
+    public static readonly TimeSpan UploadRetryDelay = TimeSpan.FromSeconds(5);
+    public static readonly TimeSpan ProcessExitTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan TickStep = TimeSpan.FromSeconds(1);
+
+    private readonly IGameSavesFileStore _files;
+    private readonly IGameProcessController _processes;
+    private readonly IPendingGameSavesStore _pendingStore;
+    private readonly IGameSavesClock _clock;
+    private readonly IWorkstationPowerController _power;
+    private readonly string _shareRoot;
+    private readonly Action<GameSavesStatus>? _onStatus;
+
+    private GameSavesSettingsSnapshot? _activeSettings;
+    private GameSavesSession? _activeSession;
+
+    public GameSavesCoordinator(
+        IGameSavesFileStore files,
+        IGameProcessController processes,
+        IPendingGameSavesStore pendingStore,
+        IGameSavesClock clock,
+        IWorkstationPowerController power,
+        string? shareRoot = null,
+        Action<GameSavesStatus>? onStatus = null)
+    {
+        _files = files;
+        _processes = processes;
+        _pendingStore = pendingStore;
+        _clock = clock;
+        _power = power;
+        _shareRoot = string.IsNullOrWhiteSpace(shareRoot) ? GameSavesPaths.DefaultShareRoot : shareRoot;
+        _onStatus = onStatus;
+        Status = new GameSavesStatus(GameSavesState.Idle, "Перенос сохранений не активен");
+    }
+
+    public GameSavesStatus Status { get; private set; }
+
+    public GameSavesSettingsSnapshot? ActiveSettings => _activeSettings;
+
+    public GameSavesSession? ActiveSession => _activeSession;
+
+    public async Task EnterSessionAsync(
+        GameSavesSettingsSnapshot settings,
+        GameSavesSession session,
+        CancellationToken cancellationToken = default)
+    {
+        _activeSettings = settings.Enabled
+            ? settings with { ProcessNames = settings.ProcessNames.ToArray() }
+            : null;
+        _activeSession = settings.Enabled ? session : null;
+        if (_activeSettings is null)
+        {
+            Publish(GameSavesState.Idle, "Перенос сохранений выключен");
+            return;
+        }
+
+        try
+        {
+            GameSavesPaths.ValidateLocalPath(settings.LocalPath);
+            await _files.CreateOrClearAsync(settings.LocalPath, cancellationToken);
+            if (IsGuest(session))
+            {
+                Publish(GameSavesState.Idle, "Для гостя сохранения не восстанавливаются");
+                return;
+            }
+
+            Publish(GameSavesState.Restoring, "Восстановление сохранений");
+            await _files.CopyAsync(RemotePath(settings.SmbFolder, session.ClientId!), settings.LocalPath, cancellationToken);
+            Publish(GameSavesState.Idle, "Сохранения загружены");
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            Publish(GameSavesState.SavesNotLoaded, "Сохранения не загружены");
+        }
+    }
+
+    public async Task ExitSessionAsync(bool restartAfterSession, CancellationToken cancellationToken = default)
+    {
+        var settings = _activeSettings;
+        var session = _activeSession;
+        if (settings is null || session is null)
+        {
+            return;
+        }
+        if (settings.ProcessNames.Count > 0 && !await StopProcessesAsync(settings.ProcessNames, cancellationToken))
+        {
+            return;
+        }
+
+        if (IsGuest(session))
+        {
+            if (restartAfterSession)
+            {
+                await RunCountdownOnlyAsync(_clock.UtcNow + RestartCountdown, cancellationToken);
+            }
+            else
+            {
+                Publish(GameSavesState.Idle, "Сохранения гостя не выгружаются");
+            }
+            return;
+        }
+
+        try
+        {
+            GameSavesPaths.ValidateLocalPath(settings.LocalPath);
+            // Проверяем путь до сохранения задачи: некорректный путь не должен уйти в бесконечные повторы.
+            RemotePath(settings.SmbFolder, session.ClientId!);
+            var deadline = restartAfterSession ? _clock.UtcNow + RestartCountdown : (DateTimeOffset?)null;
+            _pending = new GameSavesPendingUpload(settings, session.ClientId!, deadline, _shareRoot);
+            await _pendingStore.SaveAsync(_pending, cancellationToken);
+        }
+        catch (Exception error) when (error is ArgumentException or IOException or UnauthorizedAccessException)
+        {
+            Publish(GameSavesState.Error, "Не удалось подготовить выгрузку сохранений");
+            return;
+        }
+
+        await ProcessPendingAsync(cancellationToken);
+    }
+
+    public async Task<bool> ResumePendingAsync(CancellationToken cancellationToken = default)
+    {
+        if (_pending is null)
+        {
+            _pending = await _pendingStore.LoadAsync(cancellationToken);
+        }
+        if (_pending is null)
+        {
+            return false;
+        }
+        await ProcessPendingAsync(cancellationToken);
+        return true;
+    }
+
+    private async Task<bool> StopProcessesAsync(IReadOnlyList<string> processNames, CancellationToken cancellationToken)
+    {
+        Publish(GameSavesState.WaitingForProcesses, "Ожидание завершения игровых процессов");
+        try
+        {
+            foreach (var name in processNames)
+            {
+                await _processes.TerminateAsync(name, cancellationToken);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            Publish(GameSavesState.Error, "Не удалось завершить игровые процессы, сохранения не выгружены");
+            return false;
+        }
+
+        var deadline = _clock.UtcNow + ProcessExitTimeout;
+        while (await _processes.AnyRunningAsync(processNames, cancellationToken))
+        {
+            if (_clock.UtcNow >= deadline)
+            {
+                Publish(GameSavesState.Error, "Игровые процессы не завершились, сохранения не выгружены");
+                return false;
+            }
+            await _clock.DelayAsync(TickStep, cancellationToken);
+        }
+        return true;
+    }
+
+    private static bool IsGuest(GameSavesSession session) =>
+        session.IsGuest || string.IsNullOrWhiteSpace(session.ClientId);
+
+    private string RemotePath(string smbFolder, string clientId) =>
+        GameSavesPaths.BuildRemotePath(_shareRoot, smbFolder, clientId);
+
+    private void Publish(GameSavesState state, string message, int? countdown = null, bool waiting = false)
+    {
+        Status = new GameSavesStatus(state, message, countdown, waiting);
+        _onStatus?.Invoke(Status);
+    }
+}
