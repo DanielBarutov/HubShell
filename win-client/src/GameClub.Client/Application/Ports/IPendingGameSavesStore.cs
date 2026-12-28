@@ -9,4 +9,10 @@ public interface IPendingGameSavesStore
     Task SaveAsync(GameSavesPendingUpload pending, CancellationToken cancellationToken = default);
 
     Task ClearAsync(CancellationToken cancellationToken = default);
+
+    Task<GameSavesActiveSession?> LoadActiveAsync(CancellationToken cancellationToken = default);
+
+    Task SaveActiveAsync(GameSavesActiveSession active, CancellationToken cancellationToken = default);
+
+    Task ClearActiveAsync(CancellationToken cancellationToken = default);
 }

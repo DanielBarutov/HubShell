@@ -69,6 +69,35 @@ public sealed partial class GameSavesCoordinator
         GameSavesSession session,
         CancellationToken cancellationToken)
     {
+        var entered = await EnterSessionInnerAsync(settings, session, cancellationToken);
+        if (!entered || _activeSettings is null || _activeSession is null)
+        {
+            if (!entered)
+            {
+                _activeSettings = null;
+                _activeSession = null;
+            }
+            await ClearActiveSnapshotAsync(cancellationToken);
+            return entered;
+        }
+        try
+        {
+            await _pendingStore.SaveActiveAsync(
+                new GameSavesActiveSession(_activeSettings, _activeSession.ClientId, _activeSession.IsGuest),
+                cancellationToken);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            // Вспомогательный файл не должен блокировать вход в сессию.
+        }
+        return true;
+    }
+
+    private async Task<bool> EnterSessionInnerAsync(
+        GameSavesSettingsSnapshot settings,
+        GameSavesSession session,
+        CancellationToken cancellationToken)
+    {
         _activeSettings = settings.Enabled
             ? settings with { ProcessNames = settings.ProcessNames.ToArray() }
             : null;
@@ -169,6 +198,7 @@ public sealed partial class GameSavesCoordinator
         {
             return;
         }
+        await ClearActiveSnapshotAsync(cancellationToken);
         if (settings.ProcessNames.Count > 0 && !await StopProcessesAsync(settings.ProcessNames, cancellationToken))
         {
             return;
@@ -230,6 +260,40 @@ public sealed partial class GameSavesCoordinator
         }
         await ProcessPendingAsync(cancellationToken);
         return true;
+    }
+
+    public async Task<bool> RestoreActiveSessionAsync(
+        GameSavesSession expectedSession,
+        CancellationToken cancellationToken = default)
+    {
+        var active = await _pendingStore.LoadActiveAsync(cancellationToken);
+        if (active is null)
+        {
+            return false;
+        }
+        if (active.Settings is not { Enabled: true } || active.Settings.ProcessNames is null
+            || active.IsGuest != expectedSession.IsGuest
+            || !string.Equals(active.ClientId, expectedSession.ClientId, StringComparison.Ordinal))
+        {
+            await ClearActiveSnapshotAsync(cancellationToken);
+            return false;
+        }
+        _activeSettings = active.Settings with { ProcessNames = active.Settings.ProcessNames.ToArray() };
+        _activeSession = new GameSavesSession(active.ClientId, active.IsGuest);
+        Publish(GameSavesState.Idle, "Сохранения активны");
+        return true;
+    }
+
+    private async Task ClearActiveSnapshotAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _pendingStore.ClearActiveAsync(cancellationToken);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            // Вспомогательный файл не должен блокировать вход или выход из сессии.
+        }
     }
 
     private async Task<bool> StopProcessesAsync(IReadOnlyList<string> processNames, CancellationToken cancellationToken)

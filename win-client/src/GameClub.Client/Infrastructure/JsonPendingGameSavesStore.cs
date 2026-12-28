@@ -18,24 +18,45 @@ public sealed class JsonPendingGameSavesStore : IPendingGameSavesStore
     };
 
     private readonly string _path;
+    private readonly string _activePath;
 
-    public JsonPendingGameSavesStore(string? path = null) => _path = path ?? DefaultPath;
-
-    public async Task<GameSavesPendingUpload?> LoadAsync(CancellationToken cancellationToken = default)
+    public JsonPendingGameSavesStore(string? path = null)
     {
-        if (!File.Exists(_path))
+        _path = path ?? DefaultPath;
+        _activePath = Path.Combine(Path.GetDirectoryName(_path) ?? string.Empty, "game-saves-active.json");
+    }
+
+    public Task<GameSavesPendingUpload?> LoadAsync(CancellationToken cancellationToken = default) =>
+        ReadJsonAsync<GameSavesPendingUpload>(_path, cancellationToken);
+
+    public Task SaveAsync(GameSavesPendingUpload pending, CancellationToken cancellationToken = default) =>
+        WriteJsonAsync(_path, pending, cancellationToken);
+
+    public Task ClearAsync(CancellationToken cancellationToken = default) => Delete(_path);
+
+    public Task<GameSavesActiveSession?> LoadActiveAsync(CancellationToken cancellationToken = default) =>
+        ReadJsonAsync<GameSavesActiveSession>(_activePath, cancellationToken);
+
+    public Task SaveActiveAsync(GameSavesActiveSession active, CancellationToken cancellationToken = default) =>
+        WriteJsonAsync(_activePath, active, cancellationToken);
+
+    public Task ClearActiveAsync(CancellationToken cancellationToken = default) => Delete(_activePath);
+
+    private static async Task<T?> ReadJsonAsync<T>(string path, CancellationToken cancellationToken) where T : class
+    {
+        if (!File.Exists(path))
         {
             return null;
         }
         try
         {
-            var json = await File.ReadAllTextAsync(_path, cancellationToken);
-            return JsonSerializer.Deserialize<GameSavesPendingUpload>(json, Options);
+            var json = await File.ReadAllTextAsync(path, cancellationToken);
+            return JsonSerializer.Deserialize<T>(json, Options);
         }
         catch (JsonException)
         {
-            // A torn pending file is unrecoverable; clear it so restart is not blocked.
-            await ClearAsync(cancellationToken);
+            // A torn state file is unrecoverable; clear it so restart is not blocked.
+            await Delete(path);
             return null;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -44,23 +65,23 @@ public sealed class JsonPendingGameSavesStore : IPendingGameSavesStore
         }
     }
 
-    public async Task SaveAsync(GameSavesPendingUpload pending, CancellationToken cancellationToken = default)
+    private static async Task WriteJsonAsync<T>(string path, T value, CancellationToken cancellationToken)
     {
-        var directory = Path.GetDirectoryName(_path);
+        var directory = Path.GetDirectoryName(path);
         if (!string.IsNullOrEmpty(directory))
         {
             Directory.CreateDirectory(directory);
         }
-        var temporary = _path + ".tmp";
-        await File.WriteAllTextAsync(temporary, JsonSerializer.Serialize(pending, Options), cancellationToken);
-        File.Move(temporary, _path, overwrite: true);
+        var temporary = path + ".tmp";
+        await File.WriteAllTextAsync(temporary, JsonSerializer.Serialize(value, Options), cancellationToken);
+        File.Move(temporary, path, overwrite: true);
     }
 
-    public Task ClearAsync(CancellationToken cancellationToken = default)
+    private static Task Delete(string path)
     {
-        if (File.Exists(_path))
+        if (File.Exists(path))
         {
-            File.Delete(_path);
+            File.Delete(path);
         }
         return Task.CompletedTask;
     }

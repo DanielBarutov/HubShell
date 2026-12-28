@@ -1019,6 +1019,16 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
                 return;
             }
             await RetryPendingV2PackagePurchaseAsync(cancellationToken);
+            if (_gameSavesCoordinator is not null)
+            {
+                _gameSavesExitStarted = false;
+                await _gameSavesCoordinator.RestoreActiveSessionAsync(
+                    new GameSavesSession(
+                        result.Ledger.IsGuest ? null : result.Ledger.ClientId.ToString(),
+                        result.Ledger.IsGuest),
+                    cancellationToken);
+                ApplyGameSavesStatus(_gameSavesCoordinator.Status);
+            }
             _accessGate.OpenUserSession("Сессия восстановлена после перезапуска");
             PublishSessionState();
             PublishAccessState();
