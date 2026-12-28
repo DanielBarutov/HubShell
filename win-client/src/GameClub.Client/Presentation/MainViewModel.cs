@@ -1106,7 +1106,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
                 else
                 {
                     await _v2Ledger!.InitializeNextSessionAsync(ledger, _lifetime.Token);
-                    await PrepareGameSavesForSessionAsync(ledger, _lifetime.Token);
+                    if (!await TryPrepareGameSavesForSessionAsync(ledger, _lifetime.Token))
+                        return;
                     OpenV2Session(ledger, "Гостевая сессия открыта");
                 }
             }
@@ -2947,7 +2948,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
             var portalSnapshot = _v2ClientPortal is null
                 ? null
                 : await _v2ClientPortal.RefreshAsync(DeviceId!, cancellationToken: _lifetime.Token);
-            await PrepareGameSavesForSessionAsync(result.Ledger!, _lifetime.Token);
+            if (!await TryPrepareGameSavesForSessionAsync(result.Ledger!, _lifetime.Token))
+                return false;
             OpenV2Session(result.Ledger!, "Сессия открыта");
             ClientLog.Info("auth", "v2 login succeeded");
             if (portalSnapshot is not null)
@@ -3016,7 +3018,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
             var portalSnapshot = _v2ClientPortal is null
                 ? null
                 : await _v2ClientPortal.RefreshAsync(DeviceId!, cancellationToken: _lifetime.Token);
-            await PrepareGameSavesForSessionAsync(ledger, _lifetime.Token);
+            if (!await TryPrepareGameSavesForSessionAsync(ledger, _lifetime.Token))
+                return false;
             OpenV2Session(ledger, "Аккаунт создан, сессия открыта");
             if (portalSnapshot is not null)
             {
@@ -3038,16 +3041,39 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         }
     }
 
-    private async Task PrepareGameSavesForSessionAsync(
+    private const string GameSavesPrepareErrorMessage = "Не удалось подготовить папку сохранений. Повторите вход.";
+
+    private async Task<bool> TryPrepareGameSavesForSessionAsync(
+        V2LocalSessionLedger ledger, CancellationToken cancellationToken = default)
+    {
+        if (!await PrepareGameSavesForSessionAsync(ledger, cancellationToken))
+        {
+            _portalMessage = GameSavesPrepareErrorMessage;
+            OnPropertyChanged(nameof(AccessMessage));
+            try
+            {
+                await StopV2OnServerAsync(ledger, cancellationToken);
+            }
+            catch (Exception error)
+            {
+                ClientLog.Exception("v2.session", error, "stop after game saves prepare failure");
+            }
+            return false;
+        }
+        return true;
+    }
+
+    private async Task<bool> PrepareGameSavesForSessionAsync(
         V2LocalSessionLedger ledger, CancellationToken cancellationToken = default)
     {
         var settings = _gameSavesSettings;
         if (_gameSavesCoordinator is null || settings is not { Enabled: true })
-            return;
+            return true;
         _gameSavesExitStarted = false;
+        bool canEnter;
         try
         {
-            await _gameSavesCoordinator.EnterSessionAsync(
+            canEnter = await _gameSavesCoordinator.EnterSessionAsync(
                 settings,
                 new GameSavesSession(ledger.IsGuest ? null : ledger.ClientId.ToString(), ledger.IsGuest),
                 cancellationToken);
@@ -3055,8 +3081,10 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         catch (Exception)
         {
             // Сбои и отмена переноса сохранений не должны блокировать вход в сессию.
+            canEnter = true;
         }
         ApplyGameSavesStatus(_gameSavesCoordinator.Status);
+        return canEnter;
     }
 
     private void OpenV2Session(V2LocalSessionLedger ledger, string message)

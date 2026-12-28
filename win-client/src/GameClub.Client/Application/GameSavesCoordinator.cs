@@ -46,7 +46,7 @@ public sealed partial class GameSavesCoordinator
 
     public GameSavesSession? ActiveSession => _activeSession;
 
-    public async Task EnterSessionAsync(
+    public async Task<bool> EnterSessionAsync(
         GameSavesSettingsSnapshot settings,
         GameSavesSession session,
         CancellationToken cancellationToken = default)
@@ -58,22 +58,37 @@ public sealed partial class GameSavesCoordinator
         if (_activeSettings is null)
         {
             Publish(GameSavesState.Idle, "Перенос сохранений выключен");
-            return;
+            return true;
         }
 
         try
         {
             GameSavesPaths.ValidateLocalPath(settings.LocalPath);
-            await _files.CreateOrClearAsync(settings.LocalPath, cancellationToken);
-            if (IsGuest(session))
-            {
-                Publish(GameSavesState.Idle, "Для гостя сохранения не восстанавливаются");
-                return;
-            }
+        }
+        catch (ArgumentException)
+        {
+            Publish(GameSavesState.SavesNotLoaded, "Сохранения не загружены");
+            return true;
+        }
 
+        if (!await EnsureEmptyLocalAsync(settings.LocalPath, cancellationToken))
+        {
+            Publish(GameSavesState.Error, "Не удалось очистить папку сохранений");
+            return false;
+        }
+
+        if (IsGuest(session))
+        {
+            Publish(GameSavesState.Idle, "Для гостя сохранения не восстанавливаются");
+            return true;
+        }
+
+        try
+        {
             Publish(GameSavesState.Restoring, "Восстановление сохранений");
             await _files.CopyAsync(RemotePath(settings.SmbFolder, session.ClientId!), settings.LocalPath, cancellationToken);
             Publish(GameSavesState.Idle, "Сохранения загружены");
+            return true;
         }
         catch (OperationCanceledException)
         {
@@ -81,8 +96,38 @@ public sealed partial class GameSavesCoordinator
         }
         catch (Exception)
         {
+            if (!await EnsureEmptyLocalAsync(settings.LocalPath, cancellationToken))
+            {
+                Publish(GameSavesState.Error, "Не удалось очистить папку сохранений");
+                return false;
+            }
             Publish(GameSavesState.SavesNotLoaded, "Сохранения не загружены");
+            return true;
         }
+    }
+
+    private async Task<bool> EnsureEmptyLocalAsync(string localPath, CancellationToken cancellationToken)
+    {
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            try
+            {
+                await _files.CreateOrClearAsync(localPath, cancellationToken);
+                if (!await _files.HasEntriesAsync(localPath, cancellationToken))
+                {
+                    return true;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception)
+            {
+                // Повторная очистка — последняя попытка перед отказом во входе.
+            }
+        }
+        return false;
     }
 
     public async Task ExitSessionAsync(bool restartAfterSession, CancellationToken cancellationToken = default)
