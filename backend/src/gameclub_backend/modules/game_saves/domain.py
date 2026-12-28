@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import dataclasses
 import datetime
+import ntpath
+import posixpath
 import re
 
 MAX_SMB_FOLDER_LENGTH = 128
@@ -29,16 +31,21 @@ def validate_local_path(value: str) -> None:
     if len(value) > MAX_LOCAL_PATH_LENGTH:
         raise ValueError("local_path is too long")
     if value.startswith(("\\\\", "//")):
-        parts = [part for part in re.split(r"[\\/]+", value[2:]) if part]
+        normalized = ntpath.normpath(value)
+        # нормализация сворачивает .. прямо в корень шары: \\nas\share\folder\.. -> \\nas\share
+        parts = [part for part in re.split(r"[\\/]+", normalized[2:]) if part]
         if len(parts) < 3:
             raise ValueError("local_path must not be a UNC root")
         return
     if _WINDOWS_DRIVE.match(value):
-        if not any(part for part in re.split(r"[\\/]+", value[3:])):
+        normalized = ntpath.normpath(value)
+        drive, tail = ntpath.splitdrive(normalized)
+        if not drive or not tail.strip("\\/"):
             raise ValueError("local_path must not be a drive root")
         return
     if value.startswith("/"):
-        if not value.strip("/"):
+        normalized = posixpath.normpath(value)
+        if not normalized.strip("/"):
             raise ValueError("local_path must not be the filesystem root")
         return
     raise ValueError("local_path must be absolute")
