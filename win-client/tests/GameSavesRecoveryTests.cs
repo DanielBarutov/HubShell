@@ -204,6 +204,112 @@ public sealed class GameSavesRecoveryTests : IDisposable
     }
 
     [Fact]
+    public async Task EnterWaitsForPendingSessionUploadBeforeClearingLocalFolder()
+    {
+        var uploadStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseUpload = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var realStore = new SystemGameSavesFileStore();
+        var files = new ControllableGameSavesFileStore
+        {
+            CopyOverride = async (source, destination, _) =>
+            {
+                if (destination == Remote("client-1"))
+                {
+                    uploadStarted.SetResult();
+                    await releaseUpload.Task;
+                }
+                await realStore.CopyAsync(source, destination);
+            },
+        };
+        var pending = new InMemoryPendingGameSavesStore();
+        var statuses = new List<GameSavesStatus>();
+        var coordinator = CreateCoordinator(files, pending: pending, statuses: statuses);
+        Assert.True(await coordinator.EnterSessionAsync(Settings(), new GameSavesSession("client-1", false)));
+        files.Copies.Clear();
+        File.WriteAllText(Path.Combine(_local, "save.dat"), "progress-A");
+        var remoteB = Remote("client-2");
+        Directory.CreateDirectory(remoteB);
+        File.WriteAllText(Path.Combine(remoteB, "save-B.dat"), "server-B");
+
+        var exitA = coordinator.ExitSessionAsync(restartAfterSession: false);
+        Assert.Same(uploadStarted.Task, await Task.WhenAny(uploadStarted.Task, Task.Delay(TimeSpan.FromSeconds(5))));
+
+        var enterB = coordinator.EnterSessionAsync(Settings(), new GameSavesSession("client-2", false));
+
+        Assert.False(enterB.IsCompleted);
+        Assert.Equal("progress-A", ReadFile(Path.Combine(_local, "save.dat")));
+        Assert.False(File.Exists(Path.Combine(Remote("client-1"), "save.dat")));
+        Assert.Single(files.Copies);
+        Assert.Contains(statuses, s => s.State == GameSavesState.Uploading && s.WaitingForSaves);
+
+        releaseUpload.SetResult();
+
+        await exitA;
+        Assert.True(await enterB);
+        Assert.Equal("progress-A", ReadFile(Path.Combine(Remote("client-1"), "save.dat")));
+        Assert.False(File.Exists(Path.Combine(_local, "save.dat")));
+        Assert.Equal("server-B", ReadFile(Path.Combine(_local, "save-B.dat")));
+        Assert.Null(pending.Stored);
+    }
+
+    [Fact]
+    public async Task EnterWaitsForPendingUploadDuringResumeAfterRestart()
+    {
+        var pendingStore = new JsonPendingGameSavesStore(_pendingFile);
+        var clock = new VirtualGameSavesClock();
+        var setupFiles = new ControllableGameSavesFileStore { FailOn = _ => true };
+        clock.CancelAfterDelays = 3;
+        var first = CreateCoordinator(setupFiles, clock, pending: pendingStore);
+        Assert.True(await first.EnterSessionAsync(Settings(), new GameSavesSession("client-1", false)));
+        File.WriteAllText(Path.Combine(_local, "save.dat"), "progress-A");
+        await Assert.ThrowsAsync<OperationCanceledException>(() => first.ExitSessionAsync(restartAfterSession: true));
+        Assert.True(File.Exists(_pendingFile));
+
+        var uploadStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseUpload = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var realStore = new SystemGameSavesFileStore();
+        var files = new ControllableGameSavesFileStore
+        {
+            CopyOverride = async (source, destination, _) =>
+            {
+                if (destination == Remote("client-1"))
+                {
+                    uploadStarted.SetResult();
+                    await releaseUpload.Task;
+                }
+                await realStore.CopyAsync(source, destination);
+            },
+        };
+        clock.CancelAfterDelays = null;
+        var power = new FakeGameSavesPowerController();
+        var statuses = new List<GameSavesStatus>();
+        var restarted = CreateCoordinator(files, clock, power, pendingStore, statuses);
+        var remoteB = Remote("client-2");
+        Directory.CreateDirectory(remoteB);
+        File.WriteAllText(Path.Combine(remoteB, "save-B.dat"), "server-B");
+
+        var resume = restarted.ResumePendingAsync();
+        Assert.Same(uploadStarted.Task, await Task.WhenAny(uploadStarted.Task, Task.Delay(TimeSpan.FromSeconds(5))));
+
+        var enterB = restarted.EnterSessionAsync(Settings(), new GameSavesSession("client-2", false));
+
+        Assert.False(enterB.IsCompleted);
+        Assert.Equal("progress-A", ReadFile(Path.Combine(_local, "save.dat")));
+        Assert.False(File.Exists(Path.Combine(Remote("client-1"), "save.dat")));
+        Assert.Single(files.Copies);
+
+        releaseUpload.SetResult();
+
+        await resume;
+        Assert.True(await enterB);
+        Assert.Equal("progress-A", ReadFile(Path.Combine(Remote("client-1"), "save.dat")));
+        Assert.False(File.Exists(Path.Combine(_local, "save.dat")));
+        Assert.Equal("server-B", ReadFile(Path.Combine(_local, "save-B.dat")));
+        Assert.False(File.Exists(_pendingFile));
+        Assert.Equal(1, power.RestartNowCalls);
+    }
+
+    [Fact]
     public async Task CorruptPendingFileIsRemovedAndDoesNotBlockStartup()
     {
         await File.WriteAllTextAsync(_pendingFile, "{broken");
@@ -354,7 +460,8 @@ public sealed class GameSavesRecoveryTests : IDisposable
 
     private GameSavesSettingsSnapshot Settings() => new(true, "GTA6", _local, ["GTA6.exe"], 1);
 
-    private string Remote() => GameSavesPaths.BuildRemotePath(_share, "GTA6", "client-1");
+    private string Remote(string clientId = "client-1") =>
+        GameSavesPaths.BuildRemotePath(_share, "GTA6", clientId);
 
     private static string ReadFile(string path) => File.ReadAllText(path);
 }
