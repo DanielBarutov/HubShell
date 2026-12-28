@@ -1,5 +1,9 @@
 # Verification matrix
 
+### 2026-12-28 — TASK-104: перенос игровых сохранений через SMB
+
+Проверено на Linux. Backend: `uv run --directory ./backend ruff check .` — чисто; `pytest tests/test_game_saves*.py` — 80 passed + 3 unit-теста аудита первого INSERT, 1 PostgreSQL-тест пропущен (нет `GAMECLUB_TEST_POSTGRES_DSN`); `ruff format --check .` падает только на 4 прежних посторонних файлах. Frontend: `npm --prefix ./frontend test -- src/features/settings/GameSavesSettings.test.tsx src/api/gameSaves.test.ts` — 13 passed; `npm --prefix ./frontend run build` — успешно. Win-client: `dotnet build win-client/GameClub.Client.sln --configuration Debug` — 0 ошибок/предупреждений; полный `dotnet test` — 673 + 2 passed, GameSaves-фильтр 69 passed. Покрыты: валидация настроек и путей (включая нормализацию и `\\?\`/`\\.\`), права 401/403, аудит, revision, гонка одинаковых PUT, 400 `invalid_argument` на ошибку тела, heartbeat; очистка/копирование при входе, ошибки SMB и частичного копирования, гонка входа с незавершённой выгрузкой, завершение процессов, пустая папка поверх SMB, повторы 5 с, медленное копирование с отсчётом, отмена после дедлайна, перезагрузка после успеха, pending и активный снимок после перезапуска, отмена переноса, `RestartAfterSession=false`. Bughunter: 5 раундов (11 → 9 → 4 → 2 замечания) → `APPROVED`. Не проверены: реальные Windows/SMB-шара, процессы и перезагрузка на двух ПК, путь VODKA, живой PostgreSQL и ручной пилот; Linux-тесты и сборка поведение Windows не доказывают.
+
 ### 2026-12-28 — TASK-89: ACL Desktop — самовосстановление при применении
 
 Проверено на Linux: `dotnet test win-client/tests/GameClub.Client.Tests.csproj
