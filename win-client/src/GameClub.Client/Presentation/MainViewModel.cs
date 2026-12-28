@@ -1105,6 +1105,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
                 else
                 {
                     await _v2Ledger!.InitializeNextSessionAsync(ledger, _lifetime.Token);
+                    await PrepareGameSavesForSessionAsync(ledger, _lifetime.Token);
                     OpenV2Session(ledger, "Гостевая сессия открыта");
                 }
             }
@@ -2945,6 +2946,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
             var portalSnapshot = _v2ClientPortal is null
                 ? null
                 : await _v2ClientPortal.RefreshAsync(DeviceId!, cancellationToken: _lifetime.Token);
+            await PrepareGameSavesForSessionAsync(result.Ledger!, _lifetime.Token);
             OpenV2Session(result.Ledger!, "Сессия открыта");
             ClientLog.Info("auth", "v2 login succeeded");
             if (portalSnapshot is not null)
@@ -3013,6 +3015,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
             var portalSnapshot = _v2ClientPortal is null
                 ? null
                 : await _v2ClientPortal.RefreshAsync(DeviceId!, cancellationToken: _lifetime.Token);
+            await PrepareGameSavesForSessionAsync(ledger, _lifetime.Token);
             OpenV2Session(ledger, "Аккаунт создан, сессия открыта");
             if (portalSnapshot is not null)
             {
@@ -3032,6 +3035,26 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
             OnPropertyChanged(nameof(AccessMessage));
             return false;
         }
+    }
+
+    private async Task PrepareGameSavesForSessionAsync(
+        V2LocalSessionLedger ledger, CancellationToken cancellationToken = default)
+    {
+        var settings = _gameSavesSettings;
+        if (_gameSavesCoordinator is null || settings is not { Enabled: true })
+            return;
+        try
+        {
+            await _gameSavesCoordinator.EnterSessionAsync(
+                settings,
+                new GameSavesSession(ledger.IsGuest ? null : ledger.ClientId.ToString(), ledger.IsGuest),
+                cancellationToken);
+        }
+        catch (Exception)
+        {
+            // Сбои и отмена переноса сохранений не должны блокировать вход в сессию.
+        }
+        ApplyGameSavesStatus(_gameSavesCoordinator.Status);
     }
 
     private void OpenV2Session(V2LocalSessionLedger ledger, string message)

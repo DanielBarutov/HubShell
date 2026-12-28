@@ -187,7 +187,10 @@ public sealed partial class MainViewModel
         {
             await ConsumeV2DueMinutesAsync();
             if (_activeV2Ledger is { Status: V2LocalSessionStatus.Active } current && !_isV2MinuteBillingPaused)
+            {
+                await PrepareGameSavesForSessionAsync(current, _lifetime.Token);
                 OpenV2Session(current, "Перенос не выполнен. Сессия на этом ПК восстановлена.");
+            }
         }
         PublishAccessState();
     }
@@ -251,6 +254,7 @@ public sealed partial class MainViewModel
 
         _awaitedTargetTransfer = null;
         _isV2TransferPending = false;
+        await PrepareGameSavesForSessionAsync(_activeV2Ledger!, token);
         OpenV2Session(_activeV2Ledger!, "Сессия перенесена на этот ПК");
     }
 
