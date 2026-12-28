@@ -17,6 +17,8 @@ public sealed partial class GameSavesCoordinator
     private readonly IWorkstationPowerController _power;
     private readonly string _shareRoot;
     private readonly Action<GameSavesStatus>? _onStatus;
+    // Сессии и выгрузка используют общую локальную папку: вход не должен её очищать до завершения выгрузки.
+    private readonly SemaphoreSlim _sessionGate = new(1, 1);
 
     private GameSavesSettingsSnapshot? _activeSettings;
     private GameSavesSession? _activeSession;
@@ -50,6 +52,22 @@ public sealed partial class GameSavesCoordinator
         GameSavesSettingsSnapshot settings,
         GameSavesSession session,
         CancellationToken cancellationToken = default)
+    {
+        await _sessionGate.WaitAsync(cancellationToken);
+        try
+        {
+            return await EnterSessionCoreAsync(settings, session, cancellationToken);
+        }
+        finally
+        {
+            _sessionGate.Release();
+        }
+    }
+
+    private async Task<bool> EnterSessionCoreAsync(
+        GameSavesSettingsSnapshot settings,
+        GameSavesSession session,
+        CancellationToken cancellationToken)
     {
         _activeSettings = settings.Enabled
             ? settings with { ProcessNames = settings.ProcessNames.ToArray() }
@@ -132,6 +150,19 @@ public sealed partial class GameSavesCoordinator
 
     public async Task ExitSessionAsync(bool restartAfterSession, CancellationToken cancellationToken = default)
     {
+        await _sessionGate.WaitAsync(cancellationToken);
+        try
+        {
+            await ExitSessionCoreAsync(restartAfterSession, cancellationToken);
+        }
+        finally
+        {
+            _sessionGate.Release();
+        }
+    }
+
+    private async Task ExitSessionCoreAsync(bool restartAfterSession, CancellationToken cancellationToken)
+    {
         var settings = _activeSettings;
         var session = _activeSession;
         if (settings is null || session is null)
@@ -175,6 +206,19 @@ public sealed partial class GameSavesCoordinator
     }
 
     public async Task<bool> ResumePendingAsync(CancellationToken cancellationToken = default)
+    {
+        await _sessionGate.WaitAsync(cancellationToken);
+        try
+        {
+            return await ResumePendingCoreAsync(cancellationToken);
+        }
+        finally
+        {
+            _sessionGate.Release();
+        }
+    }
+
+    private async Task<bool> ResumePendingCoreAsync(CancellationToken cancellationToken)
     {
         if (_pending is null)
         {
