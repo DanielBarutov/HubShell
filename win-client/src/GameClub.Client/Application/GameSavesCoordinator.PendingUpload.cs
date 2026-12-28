@@ -36,28 +36,59 @@ public sealed partial class GameSavesCoordinator
             }
 
             _pending = pending;
-            _uploadCompleted = false;
-            _uploadSkipped = false;
+            _uploadCompleted = pending.UploadCompleted;
+            _uploadSkipped = pending.UploadSkipped;
             _nextRetryAt = _clock.UtcNow;
             var deadline = pending.RestartDeadline;
+            Task? uploadTask = null;
+            var waitingAfterDeadlinePublished = false;
             while (true)
             {
                 var now = _clock.UtcNow;
                 var remaining = RemainingSeconds(deadline, now);
-                if (_uploadCompleted)
+                var countdownActive = deadline is { } target && now < target;
+
+                if (uploadTask is not null)
                 {
-                    PublishCompleted(remaining);
-                }
-                else if (now >= _nextRetryAt)
-                {
-                    _uploadSkipped = false;
-                    Publish(GameSavesState.Uploading, "Выгрузка сохранений", remaining, true);
+                    if (!uploadTask.IsCompleted)
+                    {
+                        if (countdownActive)
+                        {
+                            Publish(GameSavesState.Uploading, "Выгрузка сохранений", remaining, true);
+                            if (await Task.WhenAny(
+                                    uploadTask,
+                                    _clock.DelayAsync(NextStep(deadline), cancellationToken)) != uploadTask)
+                            {
+                                continue;
+                            }
+                        }
+                        else if (!waitingAfterDeadlinePublished)
+                        {
+                            Publish(
+                                GameSavesState.WaitingForSaves,
+                                "ПК ждёт выгрузки сохранений, перезагрузка отложена",
+                                remaining,
+                                true);
+                            waitingAfterDeadlinePublished = true;
+                        }
+                    }
+
                     try
                     {
-                        await UploadOrSkipAsync(pending, remaining, cancellationToken);
+                        await uploadTask;
                         _uploadCompleted = true;
-                        await _pendingStore.ClearAsync(cancellationToken);
-                        _pending = null;
+                        pending = pending with { UploadCompleted = true, UploadSkipped = _uploadSkipped };
+                        _pending = pending;
+                        if (deadline is null)
+                        {
+                            await _pendingStore.ClearAsync(cancellationToken);
+                            _pending = null;
+                        }
+                        else
+                        {
+                            await _pendingStore.SaveAsync(pending, cancellationToken);
+                        }
+                        PublishCompleted(RemainingSeconds(deadline, _clock.UtcNow));
                     }
                     catch (OperationCanceledException)
                     {
@@ -72,6 +103,40 @@ public sealed partial class GameSavesCoordinator
                             RemainingSeconds(deadline, _clock.UtcNow),
                             true);
                     }
+
+                    uploadTask = null;
+                    waitingAfterDeadlinePublished = false;
+                    continue;
+                }
+
+                if (_uploadCompleted)
+                {
+                    if (deadline is null || _clock.UtcNow >= deadline.Value)
+                    {
+                        if (deadline is not null)
+                        {
+                            var result = _power.RestartNow();
+                            await _pendingStore.ClearAsync(cancellationToken);
+                            _pending = null;
+                            if (result.Success)
+                            {
+                                PublishCompleted(0);
+                            }
+                            else
+                            {
+                                Publish(GameSavesState.Error, result.Message, 0);
+                            }
+                        }
+                        break;
+                    }
+                    PublishCompleted(remaining);
+                }
+                else if (deadline is null || now >= _nextRetryAt)
+                {
+                    _uploadSkipped = false;
+                    Publish(GameSavesState.Uploading, "Выгрузка сохранений", remaining, true);
+                    uploadTask = UploadOrSkipAsync(pending, cancellationToken);
+                    continue;
                 }
                 else
                 {
@@ -82,25 +147,7 @@ public sealed partial class GameSavesCoordinator
                         true);
                 }
 
-                var countdownDone = deadline is null || _clock.UtcNow >= deadline.Value;
-                if (_uploadCompleted && countdownDone)
-                {
-                    break;
-                }
                 await _clock.DelayAsync(NextStep(deadline), cancellationToken);
-            }
-
-            if (deadline is not null)
-            {
-                var result = _power.RestartNow();
-                if (result.Success)
-                {
-                    PublishCompleted(0);
-                }
-                else
-                {
-                    Publish(GameSavesState.Error, result.Message, 0);
-                }
             }
         }
         finally
@@ -127,25 +174,17 @@ public sealed partial class GameSavesCoordinator
             remaining);
     }
 
-    private async Task UploadOrSkipAsync(GameSavesPendingUpload pending, int? remaining, CancellationToken cancellationToken)
+    private async Task UploadOrSkipAsync(GameSavesPendingUpload pending, CancellationToken cancellationToken)
     {
         var local = pending.Settings.LocalPath;
         var remote = GameSavesPaths.BuildRemotePath(pending.ShareRoot, pending.Settings.SmbFolder, pending.ClientId);
         if (!await _files.HasEntriesAsync(local, cancellationToken))
         {
             _uploadSkipped = true;
-            var hasRemote = await _files.HasEntriesAsync(remote, cancellationToken);
-            Publish(
-                GameSavesState.SkippedEmpty,
-                hasRemote
-                    ? "Локальная папка пуста, сохранения на шаре не затронуты"
-                    : "Локальная папка пуста, выгрузка пропущена",
-                remaining);
             return;
         }
 
         await _files.CopyAsync(local, remote, cancellationToken);
-        Publish(GameSavesState.Uploaded, "Сохранения выгружены", RemainingSeconds(pending.RestartDeadline, _clock.UtcNow));
     }
 
     private async Task RunCountdownOnlyAsync(DateTimeOffset deadline, CancellationToken cancellationToken)

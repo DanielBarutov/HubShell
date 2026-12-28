@@ -4,4 +4,6 @@ public sealed record GameSavesPendingUpload(
     GameSavesSettingsSnapshot Settings,
     string ClientId,
     DateTimeOffset? RestartDeadline,
-    string ShareRoot);
+    string ShareRoot,
+    bool UploadCompleted = false,
+    bool UploadSkipped = false);
