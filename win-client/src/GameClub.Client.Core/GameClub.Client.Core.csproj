@@ -18,7 +18,10 @@
     <Compile Include="..\GameClub.Client\Infrastructure\DeviceEnrollmentPendingException.cs" Link="Infrastructure\DeviceEnrollmentPendingException.cs" />
     <Compile Include="..\GameClub.Client\Infrastructure\EndpointPolicy.cs" Link="Infrastructure\EndpointPolicy.cs" />
     <Compile Include="..\GameClub.Client\Infrastructure\EnvironmentAccessCredentialVerifier.cs" Link="Infrastructure\EnvironmentAccessCredentialVerifier.cs" />
+    <Compile Include="..\GameClub.Client\Infrastructure\JsonPendingGameSavesStore.cs" Link="Infrastructure\JsonPendingGameSavesStore.cs" />
     <Compile Include="..\GameClub.Client\Infrastructure\PasswordHashVerifier.cs" Link="Infrastructure\PasswordHashVerifier.cs" />
+    <Compile Include="..\GameClub.Client\Infrastructure\SystemGameSavesClock.cs" Link="Infrastructure\SystemGameSavesClock.cs" />
+    <Compile Include="..\GameClub.Client\Infrastructure\SystemGameSavesFileStore.cs" Link="Infrastructure\SystemGameSavesFileStore.cs" />
     <Compile Include="..\GameClub.Client\Presentation\ClientPortalHistoryFormatter.cs" Link="Presentation\ClientPortalHistoryFormatter.cs" />
     <Compile Include="..\GameClub.Client\Presentation\MainViewModel.Transfer.cs" Link="Presentation\MainViewModel.Transfer.cs" />
     <Compile Include="..\GameClub.Client\Presentation\MainViewModel.cs" Link="Presentation\MainViewModel.cs" />
