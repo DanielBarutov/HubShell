@@ -188,7 +188,6 @@ public sealed partial class MainViewModel
             await ConsumeV2DueMinutesAsync();
             if (_activeV2Ledger is { Status: V2LocalSessionStatus.Active } current && !_isV2MinuteBillingPaused)
             {
-                await PrepareGameSavesForSessionAsync(current, _lifetime.Token);
                 OpenV2Session(current, "Перенос не выполнен. Сессия на этом ПК восстановлена.");
             }
         }

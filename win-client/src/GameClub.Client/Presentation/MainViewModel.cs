@@ -3643,17 +3643,17 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         PublishPortalState();
 
         var restartAfterSession = _lockdownPolicy.RestartAfterSession;
-        if (restartAfterSession && !_gameSavesExitStarted)
+        if (_gameSavesCoordinator is { ActiveSettings: { Enabled: true }, ActiveSession: not null })
         {
-            if (_gameSavesCoordinator is { ActiveSettings: { Enabled: true }, ActiveSession: not null })
+            if (!_gameSavesExitStarted)
             {
                 _gameSavesExitStarted = true;
                 TrackBackgroundTask(RunGameSavesExitAsync(restartAfterSession));
             }
-            else
-            {
-                _powerController?.ScheduleRestart();
-            }
+        }
+        else if (restartAfterSession)
+        {
+            _powerController?.ScheduleRestart();
         }
     }
 

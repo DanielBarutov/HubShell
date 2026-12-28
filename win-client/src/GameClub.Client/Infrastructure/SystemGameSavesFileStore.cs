@@ -1,4 +1,5 @@
 using GameClub.Client.Application.Ports;
+using GameClub.Client.Domain;
 
 namespace GameClub.Client.Infrastructure;
 
@@ -6,6 +7,7 @@ public sealed class SystemGameSavesFileStore : IGameSavesFileStore
 {
     public Task CreateOrClearAsync(string directory, CancellationToken cancellationToken = default)
     {
+        GameSavesPaths.ValidateLocalPath(directory);
         Directory.CreateDirectory(directory);
         foreach (var file in Directory.EnumerateFiles(directory))
         {
@@ -23,13 +25,23 @@ public sealed class SystemGameSavesFileStore : IGameSavesFileStore
     public Task<bool> HasEntriesAsync(string directory, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        return Task.FromResult(Directory.Exists(directory)
-            && Directory.EnumerateFileSystemEntries(directory).Any());
+        try
+        {
+            return Task.FromResult(Directory.EnumerateFileSystemEntries(directory).Any());
+        }
+        catch (Exception error) when (error is DirectoryNotFoundException or FileNotFoundException)
+        {
+            return Task.FromResult(false);
+        }
     }
 
     public Task CopyAsync(string source, string destination, CancellationToken cancellationToken = default)
     {
-        if (!Directory.Exists(source))
+        try
+        {
+            _ = Directory.EnumerateFileSystemEntries(source).Any();
+        }
+        catch (Exception error) when (error is DirectoryNotFoundException)
         {
             return Task.CompletedTask;
         }

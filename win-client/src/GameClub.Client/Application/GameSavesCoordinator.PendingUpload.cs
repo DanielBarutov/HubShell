@@ -7,6 +7,7 @@ public sealed partial class GameSavesCoordinator
     private GameSavesPendingUpload? _pending;
     private DateTimeOffset _nextRetryAt;
     private bool _uploadCompleted;
+    private bool _uploadSkipped;
     private bool _processing;
 
     public GameSavesPendingUpload? Pending => _pending;
@@ -36,6 +37,7 @@ public sealed partial class GameSavesCoordinator
 
             _pending = pending;
             _uploadCompleted = false;
+            _uploadSkipped = false;
             _nextRetryAt = _clock.UtcNow;
             var deadline = pending.RestartDeadline;
             while (true)
@@ -44,13 +46,11 @@ public sealed partial class GameSavesCoordinator
                 var remaining = RemainingSeconds(deadline, now);
                 if (_uploadCompleted)
                 {
-                    Publish(
-                        GameSavesState.Uploaded,
-                        remaining is > 0 ? $"Сохранения выгружены, перезагрузка через {remaining} с" : "Сохранения выгружены",
-                        remaining);
+                    PublishCompleted(remaining);
                 }
                 else if (now >= _nextRetryAt)
                 {
+                    _uploadSkipped = false;
                     Publish(GameSavesState.Uploading, "Выгрузка сохранений", remaining, true);
                     try
                     {
@@ -93,10 +93,14 @@ public sealed partial class GameSavesCoordinator
             if (deadline is not null)
             {
                 var result = _power.RestartNow();
-                Publish(
-                    result.Success ? GameSavesState.Uploaded : GameSavesState.Error,
-                    result.Success ? "Сохранения выгружены, перезагрузка" : result.Message,
-                    0);
+                if (result.Success)
+                {
+                    PublishCompleted(0);
+                }
+                else
+                {
+                    Publish(GameSavesState.Error, result.Message, 0);
+                }
             }
         }
         finally
@@ -105,12 +109,31 @@ public sealed partial class GameSavesCoordinator
         }
     }
 
+    private void PublishCompleted(int? remaining)
+    {
+        if (_uploadSkipped)
+        {
+            Publish(
+                GameSavesState.SkippedEmpty,
+                remaining is > 0
+                    ? $"Локальная папка пуста, перезагрузка через {remaining} с"
+                    : "Локальная папка пуста, выгрузка пропущена",
+                remaining);
+            return;
+        }
+        Publish(
+            GameSavesState.Uploaded,
+            remaining is > 0 ? $"Сохранения выгружены, перезагрузка через {remaining} с" : "Сохранения выгружены",
+            remaining);
+    }
+
     private async Task UploadOrSkipAsync(GameSavesPendingUpload pending, int? remaining, CancellationToken cancellationToken)
     {
         var local = pending.Settings.LocalPath;
         var remote = GameSavesPaths.BuildRemotePath(pending.ShareRoot, pending.Settings.SmbFolder, pending.ClientId);
         if (!await _files.HasEntriesAsync(local, cancellationToken))
         {
+            _uploadSkipped = true;
             var hasRemote = await _files.HasEntriesAsync(remote, cancellationToken);
             Publish(
                 GameSavesState.SkippedEmpty,

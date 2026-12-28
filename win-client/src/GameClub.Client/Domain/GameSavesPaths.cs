@@ -17,14 +17,58 @@ public static class GameSavesPaths
 
     public static void ValidateLocalPath(string localPath)
     {
-        if (string.IsNullOrWhiteSpace(localPath) || !Path.IsPathFullyQualified(localPath))
+        if (string.IsNullOrWhiteSpace(localPath) || localPath.Contains('\0'))
         {
             throw new ArgumentException("Локальный путь сохранений должен быть абсолютным", nameof(localPath));
         }
-        var trimmed = Path.TrimEndingDirectorySeparator(localPath);
-        if (string.Equals(trimmed, Path.GetPathRoot(trimmed), StringComparison.Ordinal))
+
+        // Windows/UNC-пути нужно разбирать вручную: Path.GetFullPath на Linux не понимает их корни.
+        string[] rawSegments;
+        if (localPath.Length >= 3 && char.IsAsciiLetter(localPath[0]) && localPath[1] == ':'
+            && localPath[2] is '\\' or '/')
         {
-            throw new ArgumentException("Корень диска не может быть папкой сохранений", nameof(localPath));
+            rawSegments = localPath[3..].Split(['\\', '/']);
+        }
+        else if (localPath.StartsWith(@"\\") || localPath.StartsWith("//"))
+        {
+            var parts = localPath.Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length < 3)
+            {
+                throw new ArgumentException("UNC-корень не может быть папкой сохранений", nameof(localPath));
+            }
+            rawSegments = parts[2..];
+        }
+        else if (localPath[0] == '/')
+        {
+            rawSegments = localPath.Split('/');
+        }
+        else
+        {
+            throw new ArgumentException("Локальный путь сохранений должен быть абсолютным", nameof(localPath));
+        }
+
+        var segments = new List<string>();
+        foreach (var segment in rawSegments)
+        {
+            if (segment.Length == 0 || segment == ".")
+            {
+                continue;
+            }
+            if (segment == "..")
+            {
+                if (segments.Count > 0)
+                {
+                    segments.RemoveAt(segments.Count - 1);
+                }
+            }
+            else
+            {
+                segments.Add(segment);
+            }
+        }
+        if (segments.Count == 0)
+        {
+            throw new ArgumentException("Корень пути не может быть папкой сохранений", nameof(localPath));
         }
     }
 
