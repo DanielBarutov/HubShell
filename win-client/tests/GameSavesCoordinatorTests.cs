@@ -30,7 +30,7 @@ public sealed class GameSavesCoordinatorTests : IDisposable
         WriteFile(Path.Combine(remote, "nested", "profile.bin"), "profile");
 
         var coordinator = CreateCoordinator();
-        await coordinator.EnterSessionAsync(Settings(), new GameSavesSession("client-1", false));
+        Assert.True(await coordinator.EnterSessionAsync(Settings(), new GameSavesSession("client-1", false)));
 
         Assert.False(File.Exists(Path.Combine(_local, "old-player.bin")));
         Assert.Equal("fresh", ReadFile(Path.Combine(_local, "save.dat")));
@@ -44,7 +44,7 @@ public sealed class GameSavesCoordinatorTests : IDisposable
         var coordinator = CreateCoordinator();
         WriteFile(Path.Combine(_local, "previous.bin"), "stale");
 
-        await coordinator.EnterSessionAsync(Settings(), new GameSavesSession("new-client", false));
+        Assert.True(await coordinator.EnterSessionAsync(Settings(), new GameSavesSession("new-client", false)));
 
         Assert.Empty(Directory.EnumerateFileSystemEntries(_local));
     }
@@ -55,11 +55,48 @@ public sealed class GameSavesCoordinatorTests : IDisposable
         var files = new ControllableGameSavesFileStore { FailOn = path => path.StartsWith(_share) };
         var coordinator = CreateCoordinator(files: files);
 
-        await coordinator.EnterSessionAsync(Settings(), new GameSavesSession("client-1", false));
+        Assert.True(await coordinator.EnterSessionAsync(Settings(), new GameSavesSession("client-1", false)));
 
         Assert.Equal(GameSavesState.SavesNotLoaded, coordinator.Status.State);
         Assert.Contains("Сохранения не загружены", coordinator.Status.Message);
         Assert.Empty(Directory.EnumerateFileSystemEntries(_local));
+    }
+
+    [Fact]
+    public async Task EnterBlocksSessionWhenClearLeavesFilesAndThrows()
+    {
+        var files = new ControllableGameSavesFileStore
+        {
+            FailOnClear = directory =>
+            {
+                WriteFile(Path.Combine(directory, "locked.bin"), "locked");
+                return true;
+            },
+        };
+        var coordinator = CreateCoordinator(files: files);
+
+        Assert.False(await coordinator.EnterSessionAsync(Settings(), new GameSavesSession("client-1", false)));
+
+        Assert.Equal(2, files.ClearCalls);
+        Assert.Equal(GameSavesState.Error, coordinator.Status.State);
+        Assert.Contains("Не удалось очистить папку сохранений", coordinator.Status.Message);
+    }
+
+    [Fact]
+    public async Task EnterClearsPartiallyCopiedFilesWhenSmbFails()
+    {
+        var files = new ControllableGameSavesFileStore
+        {
+            FailOn = _ => true,
+            OnCopy = (_, destination) => WriteFile(Path.Combine(destination, "partial.dat"), "partial"),
+        };
+        var coordinator = CreateCoordinator(files: files);
+
+        Assert.True(await coordinator.EnterSessionAsync(Settings(), new GameSavesSession("client-1", false)));
+
+        Assert.Equal(2, files.ClearCalls);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(_local));
+        Assert.Equal(GameSavesState.SavesNotLoaded, coordinator.Status.State);
     }
 
     [Fact]
@@ -68,7 +105,7 @@ public sealed class GameSavesCoordinatorTests : IDisposable
         var processes = new FakeGameProcessController("GTA6.exe") { TicksUntilExit = 2 };
         var clock = new VirtualGameSavesClock();
         var coordinator = CreateCoordinator(processes: processes, clock: clock);
-        await coordinator.EnterSessionAsync(Settings(), new GameSavesSession("client-1", false));
+        Assert.True(await coordinator.EnterSessionAsync(Settings(), new GameSavesSession("client-1", false)));
         WriteFile(Path.Combine(_local, "save.dat"), "progress");
 
         await coordinator.ExitSessionAsync(restartAfterSession: false);
@@ -84,8 +121,8 @@ public sealed class GameSavesCoordinatorTests : IDisposable
     {
         var processes = new FakeGameProcessController("GTA6.exe");
         var coordinator = CreateCoordinator(processes: processes);
-        await coordinator.EnterSessionAsync(Settings(processes: ["GTA6.exe", "vodka-launcher.exe"]),
-            new GameSavesSession("client-1", false));
+        Assert.True(await coordinator.EnterSessionAsync(Settings(processes: ["GTA6.exe", "vodka-launcher.exe"]),
+            new GameSavesSession("client-1", false)));
         WriteFile(Path.Combine(_local, "save.dat"), "progress");
 
         await coordinator.ExitSessionAsync(restartAfterSession: false);
@@ -100,7 +137,7 @@ public sealed class GameSavesCoordinatorTests : IDisposable
         var processes = new FakeGameProcessController("GTA6.exe") { NeverExit = true };
         var power = new FakeGameSavesPowerController();
         var coordinator = CreateCoordinator(processes: processes, power: power);
-        await coordinator.EnterSessionAsync(Settings(), new GameSavesSession("client-1", false));
+        Assert.True(await coordinator.EnterSessionAsync(Settings(), new GameSavesSession("client-1", false)));
         WriteFile(Path.Combine(_local, "save.dat"), "progress");
 
         await coordinator.ExitSessionAsync(restartAfterSession: true);
@@ -117,7 +154,7 @@ public sealed class GameSavesCoordinatorTests : IDisposable
         var clock = new VirtualGameSavesClock();
         var power = new FakeGameSavesPowerController();
         var coordinator = CreateCoordinator(files: files, clock: clock, power: power);
-        await coordinator.EnterSessionAsync(Settings(), new GameSavesSession("client-1", false));
+        Assert.True(await coordinator.EnterSessionAsync(Settings(), new GameSavesSession("client-1", false)));
         WriteFile(Path.Combine(_local, "save.dat"), "progress");
         files.FailOn = path => path.StartsWith(_share);
         clock.CancelAfterDelays = 34;
@@ -140,7 +177,7 @@ public sealed class GameSavesCoordinatorTests : IDisposable
         WriteFile(Path.Combine(remote, "save.dat"), "existing");
         var files = new ControllableGameSavesFileStore();
         var coordinator = CreateCoordinator(files: files);
-        await coordinator.EnterSessionAsync(Settings(), new GameSavesSession("client-1", false));
+        Assert.True(await coordinator.EnterSessionAsync(Settings(), new GameSavesSession("client-1", false)));
         Directory.Delete(_local, recursive: true);
         Directory.CreateDirectory(_local);
         files.Copies.Clear();
@@ -160,7 +197,7 @@ public sealed class GameSavesCoordinatorTests : IDisposable
         var processes = new FakeGameProcessController("GTA6.exe", "new-game.exe");
         var files = new ControllableGameSavesFileStore();
         var coordinator = CreateCoordinator(processes: processes, files: files);
-        await coordinator.EnterSessionAsync(entered, new GameSavesSession("client-1", false));
+        Assert.True(await coordinator.EnterSessionAsync(entered, new GameSavesSession("client-1", false)));
         mutableProcesses.Add("new-game.exe");
         var newerSettings = Settings(revision: 7, localPath: Path.Combine(_root, "new-local"));
         Assert.NotEqual(entered.Revision, newerSettings.Revision);
@@ -181,7 +218,7 @@ public sealed class GameSavesCoordinatorTests : IDisposable
         var files = new ControllableGameSavesFileStore();
         var coordinator = CreateCoordinator(files: files);
 
-        await coordinator.EnterSessionAsync(Settings(), new GameSavesSession(null, true));
+        Assert.True(await coordinator.EnterSessionAsync(Settings(), new GameSavesSession(null, true)));
         Assert.Empty(Directory.EnumerateFileSystemEntries(_local));
         Assert.Empty(files.Copies);
 

@@ -81,9 +81,9 @@ public sealed class GameSavesIntegrationTests
             new InMemoryPendingGameSavesStore(),
             new VirtualGameSavesClock(),
             power);
-        await coordinator.EnterSessionAsync(
+        Assert.True(await coordinator.EnterSessionAsync(
             new GameSavesSettingsSnapshot(false, "saves", "local", Array.Empty<string>(), 1),
-            new GameSavesSession("42", false));
+            new GameSavesSession("42", false)));
 
         var vmPower = new FakeGameSavesPowerController();
         await using var vm = new MainViewModel(
@@ -123,9 +123,9 @@ public sealed class GameSavesIntegrationTests
                 new VirtualGameSavesClock(),
                 coordinatorPower,
                 share);
-            await coordinator.EnterSessionAsync(
+            Assert.True(await coordinator.EnterSessionAsync(
                 new GameSavesSettingsSnapshot(true, "saves", local, Array.Empty<string>(), 1),
-                new GameSavesSession("42", false));
+                new GameSavesSession("42", false)));
             Assert.NotNull(coordinator.ActiveSettings);
             Assert.NotNull(coordinator.ActiveSession);
             File.WriteAllText(Path.Combine(local, "save.dat"), "progress");
@@ -178,9 +178,9 @@ public sealed class GameSavesIntegrationTests
                 new VirtualGameSavesClock(),
                 coordinatorPower,
                 share);
-            await coordinator.EnterSessionAsync(
+            Assert.True(await coordinator.EnterSessionAsync(
                 new GameSavesSettingsSnapshot(true, "saves", local, Array.Empty<string>(), 1),
-                new GameSavesSession("42", false));
+                new GameSavesSession("42", false)));
             Assert.NotNull(coordinator.ActiveSettings);
             Assert.NotNull(coordinator.ActiveSession);
             File.WriteAllText(Path.Combine(local, "save.dat"), "progress");

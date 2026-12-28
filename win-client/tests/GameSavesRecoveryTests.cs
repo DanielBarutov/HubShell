@@ -36,7 +36,7 @@ public sealed class GameSavesRecoveryTests : IDisposable
         var statuses = new List<GameSavesStatus>();
         var pending = new InMemoryPendingGameSavesStore();
         var coordinator = CreateCoordinator(files, clock, power, pending, statuses);
-        await coordinator.EnterSessionAsync(Settings(), new GameSavesSession("client-1", false));
+        Assert.True(await coordinator.EnterSessionAsync(Settings(), new GameSavesSession("client-1", false)));
         File.WriteAllText(Path.Combine(_local, "save.dat"), "progress");
         var start = clock.UtcNow;
 
@@ -62,7 +62,7 @@ public sealed class GameSavesRecoveryTests : IDisposable
         var power = new FakeGameSavesPowerController();
         var statuses = new List<GameSavesStatus>();
         var coordinator = CreateCoordinator(files, clock, power, new InMemoryPendingGameSavesStore(), statuses);
-        await coordinator.EnterSessionAsync(Settings(), new GameSavesSession("client-1", false));
+        Assert.True(await coordinator.EnterSessionAsync(Settings(), new GameSavesSession("client-1", false)));
         File.WriteAllText(Path.Combine(_local, "save.dat"), "progress");
         files.FailOn = path => path == remote && ++attempts <= 7;
         var start = clock.UtcNow;
@@ -89,7 +89,7 @@ public sealed class GameSavesRecoveryTests : IDisposable
         clock.CancelAfterDelays = 3;
         var firstPower = new FakeGameSavesPowerController();
         var first = CreateCoordinator(files, clock, firstPower, pendingStore);
-        await first.EnterSessionAsync(Settings(), new GameSavesSession("client-1", false));
+        Assert.True(await first.EnterSessionAsync(Settings(), new GameSavesSession("client-1", false)));
         File.WriteAllText(Path.Combine(_local, "save.dat"), "progress");
 
         await Assert.ThrowsAsync<OperationCanceledException>(() => first.ExitSessionAsync(restartAfterSession: true));
@@ -133,7 +133,7 @@ public sealed class GameSavesRecoveryTests : IDisposable
         var power = new FakeGameSavesPowerController();
         var pending = new InMemoryPendingGameSavesStore();
         var coordinator = CreateCoordinator(clock: clock, power: power, pending: pending);
-        await coordinator.EnterSessionAsync(Settings(), new GameSavesSession("client-1", false));
+        Assert.True(await coordinator.EnterSessionAsync(Settings(), new GameSavesSession("client-1", false)));
         File.WriteAllText(Path.Combine(_local, "save.dat"), "progress");
 
         await coordinator.ExitSessionAsync(restartAfterSession: false);
@@ -152,7 +152,7 @@ public sealed class GameSavesRecoveryTests : IDisposable
         var power = new FakeGameSavesPowerController();
         var statuses = new List<GameSavesStatus>();
         var coordinator = CreateCoordinator(files, clock, power, new InMemoryPendingGameSavesStore(), statuses);
-        await coordinator.EnterSessionAsync(Settings(), new GameSavesSession("client-1", false));
+        Assert.True(await coordinator.EnterSessionAsync(Settings(), new GameSavesSession("client-1", false)));
         files.Copies.Clear();
         Directory.CreateDirectory(Remote());
         File.WriteAllText(Path.Combine(Remote(), "existing.bin"), "server");
@@ -176,7 +176,7 @@ public sealed class GameSavesRecoveryTests : IDisposable
         var pending = new InMemoryPendingGameSavesStore();
         var power = new FakeGameSavesPowerController();
         var coordinator = CreateCoordinator(files, clock, power, pending);
-        await coordinator.EnterSessionAsync(Settings(), new GameSavesSession(null, true));
+        Assert.True(await coordinator.EnterSessionAsync(Settings(), new GameSavesSession(null, true)));
         File.WriteAllText(Path.Combine(_local, "guest.bin"), "guest");
 
         var start = clock.UtcNow;

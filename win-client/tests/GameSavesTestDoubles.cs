@@ -78,12 +78,23 @@ internal sealed class ControllableGameSavesFileStore : IGameSavesFileStore
 
     public List<string> Copies { get; } = [];
 
+    public int ClearCalls { get; private set; }
+
     public Func<string, bool>? FailOn { get; set; }
+
+    public Func<string, bool>? FailOnClear { get; set; }
 
     public Action<string, string>? OnCopy { get; set; }
 
-    public Task CreateOrClearAsync(string directory, CancellationToken cancellationToken = default) =>
-        _inner.CreateOrClearAsync(directory, cancellationToken);
+    public Task CreateOrClearAsync(string directory, CancellationToken cancellationToken = default)
+    {
+        ClearCalls++;
+        if (FailOnClear?.Invoke(directory) == true)
+        {
+            throw new IOException($"Не удалось очистить: {directory}");
+        }
+        return _inner.CreateOrClearAsync(directory, cancellationToken);
+    }
 
     public Task<bool> HasEntriesAsync(string directory, CancellationToken cancellationToken = default) =>
         _inner.HasEntriesAsync(directory, cancellationToken);
@@ -91,11 +102,11 @@ internal sealed class ControllableGameSavesFileStore : IGameSavesFileStore
     public async Task CopyAsync(string source, string destination, CancellationToken cancellationToken = default)
     {
         Copies.Add($"{source} -> {destination}");
+        OnCopy?.Invoke(source, destination);
         if (FailOn?.Invoke(source) == true || FailOn?.Invoke(destination) == true)
         {
             throw new IOException($"SMB недоступен: {source} -> {destination}");
         }
-        OnCopy?.Invoke(source, destination);
         await _inner.CopyAsync(source, destination, cancellationToken);
     }
 }
