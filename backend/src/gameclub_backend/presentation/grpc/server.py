@@ -126,6 +126,7 @@ def create_server(
             current_services.reservations,
             current_services.notifications,
             current_services.loyalty,
+            current_services.game_saves,
         ),
         server,
     )

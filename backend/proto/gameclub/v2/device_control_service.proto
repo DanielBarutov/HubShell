@@ -70,6 +70,16 @@ message DeviceHeartbeatResponse {
   bool maintenance_lift_enabled = 14;
   // Active operator-defined Windows processes for loyalty game_time facts.
   repeated CustomGameProcess custom_game_processes = 15;
+  // Absent on legacy servers; absence is treated as disabled by V2 clients.
+  GameSavesSettings game_saves = 16;
+}
+
+message GameSavesSettings {
+  bool enabled = 1;
+  string smb_folder = 2;
+  string local_path = 3;
+  repeated string process_names = 4;
+  uint64 revision = 5;
 }
 
 message CustomGameProcess {

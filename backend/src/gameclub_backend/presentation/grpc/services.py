@@ -37,6 +37,7 @@ from gameclub_backend.modules.eventing_v2.application.guest_access import V2Gues
 from gameclub_backend.modules.eventing_v2.application.login import V2OfflineLoginService
 from gameclub_backend.modules.eventing_v2.application.transfer_commit import V2TransferCommitService
 from gameclub_backend.modules.eventing_v2.application.transfer_start import V2TransferStartService
+from gameclub_backend.modules.game_saves.application.ports import GameSavesSettingsProvider
 from gameclub_backend.modules.notifications.application.service import NotificationRuleService
 from gameclub_backend.modules.reservations.application.ports import ReservationEntryLookup
 from gameclub_backend.modules.sessions.application.v2_transfer import (
@@ -747,6 +748,7 @@ class DeviceControlGrpcService(device_control_service_pb2_grpc.DeviceControlServ
         reservations: ReservationEntryLookup | None = None,
         notifications: NotificationRuleService | None = None,
         game_processes: DeviceGameProcessesProvider | None = None,
+        game_saves: GameSavesSettingsProvider | None = None,
     ) -> None:
         self._service = service
         self._token_service = token_service
@@ -754,6 +756,7 @@ class DeviceControlGrpcService(device_control_service_pb2_grpc.DeviceControlServ
         self._reservations = reservations
         self._notifications = notifications
         self._game_processes = game_processes
+        self._game_saves = game_saves
 
     async def GetHealth(
         self,
@@ -898,7 +901,15 @@ class DeviceControlGrpcService(device_control_service_pb2_grpc.DeviceControlServ
             if self._game_processes is not None
             else ()
         )
+        saves = await self._game_saves.current_settings() if self._game_saves is not None else None
         return device_control_service_pb2.DeviceHeartbeatResponse(
+            game_saves=device_control_service_pb2.GameSavesSettings(
+                enabled=saves.enabled if saves is not None else False,
+                smb_folder=saves.smb_folder if saves is not None else "",
+                local_path=saves.local_path if saves is not None else "",
+                process_names=list(saves.process_names) if saves is not None else [],
+                revision=saves.revision if saves is not None else 0,
+            ),
             windows_restrictions=device_control_service_pb2.WindowsRestrictions(
                 version=workstation.windows_restrictions.version(
                     workstation.group_id,
