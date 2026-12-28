@@ -77,7 +77,8 @@ public sealed partial class GameSavesCoordinator
 
                     try
                     {
-                        await uploadTask;
+                        // Ожидание отменяется вместе с клиентом: заблокированный SMB-вызов не держит закрытие.
+                        await uploadTask.WaitAsync(cancellationToken);
                         _uploadCompleted = true;
                         pending = pending with { UploadCompleted = true, UploadSkipped = _uploadSkipped };
                         _pending = pending;
@@ -187,11 +188,12 @@ public sealed partial class GameSavesCoordinator
         var local = pending.Settings.LocalPath;
         var remote = GameSavesPaths.BuildRemotePath(pending.ShareRoot, pending.Settings.SmbFolder, pending.ClientId);
         // Исчезновение папки — потеря источника, а не пустая папка: разрешать рестарт нельзя.
-        if (!await _files.DirectoryExistsAsync(local, cancellationToken))
+        var state = await _files.InspectAsync(local, cancellationToken);
+        if (state == GameSavesDirectoryState.Missing)
         {
             throw new DirectoryNotFoundException($"Локальная папка сохранений исчезла: {local}");
         }
-        if (!await _files.HasEntriesAsync(local, cancellationToken))
+        if (state == GameSavesDirectoryState.Empty)
         {
             _uploadSkipped = true;
             return;

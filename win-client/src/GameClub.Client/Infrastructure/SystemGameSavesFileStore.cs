@@ -52,6 +52,24 @@ public sealed class SystemGameSavesFileStore : IGameSavesFileStore
             }
         }, cancellationToken);
 
+    public Task<GameSavesDirectoryState> InspectAsync(string directory, CancellationToken cancellationToken = default) =>
+        Task.Run(() =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                // Одно перечисление фиксирует существование папки и наличие записей без окна для гонки.
+                using var enumerator = Directory.EnumerateFileSystemEntries(directory).GetEnumerator();
+                return enumerator.MoveNext()
+                    ? GameSavesDirectoryState.HasEntries
+                    : GameSavesDirectoryState.Empty;
+            }
+            catch (Exception error) when (error is DirectoryNotFoundException or FileNotFoundException)
+            {
+                return GameSavesDirectoryState.Missing;
+            }
+        }, cancellationToken);
+
     public Task CopyAsync(string source, string destination, CancellationToken cancellationToken = default) =>
         Task.Run(() =>
         {
