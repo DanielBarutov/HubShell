@@ -291,10 +291,11 @@ services:
       retries: 12
       start_period: 10s
     restart: unless-stopped
-    networks: {default: {}}
+    networks: {default: {}, operator-proxy-a: {ipv4_address: 172.30.252.6}}
 
   steam-guest-server-b:
     <<: *steam-guest-a
+    networks: {default: {}, operator-proxy-b: {ipv4_address: 172.30.253.6}}
 
   steam-guest-worker-a: &steam-guest-worker-a
     image: ${HUBSHELL_STEAM_GUEST_IMAGE:?Set immutable image reference from images.env}

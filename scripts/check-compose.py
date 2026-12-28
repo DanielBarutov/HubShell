@@ -303,7 +303,6 @@ def main() -> None:
         for key in ("image", "pull_policy", "depends_on", "healthcheck", "restart"):
             assert steam.get(key) == base_steam.get(key), (suffix, key)
         assert steam["environment"] == steam_env, suffix
-        assert steam["networks"] == {"default": {}}
         worker = live["services"][f"steam-guest-worker-{suffix}"]
         for key in ("image", "pull_policy", "depends_on", "healthcheck", "restart"):
             assert worker.get(key) == base_steam.get(key), (suffix, key)
@@ -328,9 +327,11 @@ def main() -> None:
         "frontend-a": ("operator-proxy-a", "172.30.252.2"),
         "backend-http-a": ("operator-proxy-a", "172.30.252.3"),
         "backend-grpc-a": ("operator-proxy-a", "172.30.252.5"),
+        "steam-guest-server-a": ("operator-proxy-a", "172.30.252.6"),
         "frontend-b": ("operator-proxy-b", "172.30.253.2"),
         "backend-http-b": ("operator-proxy-b", "172.30.253.3"),
         "backend-grpc-b": ("operator-proxy-b", "172.30.253.5"),
+        "steam-guest-server-b": ("operator-proxy-b", "172.30.253.6"),
     }
     for name, (net, ip) in static_ips.items():
         nets = live["services"][name]["networks"]
@@ -371,13 +372,27 @@ def main() -> None:
         assert section in proxy_cfg, section
     assert "stats socket 172.30.254.2:8404" in proxy_cfg
     assert "__W_A__" in proxy_cfg and "__W_B__" in proxy_cfg
+    assert "resolvers" not in proxy_cfg and "init-addr none" not in proxy_cfg
+    for backend, a_addr, b_addr in (
+        ("http_slots", "172.30.252.3:8100", "172.30.253.3:8100"),
+        ("frontend_slots", "172.30.252.2:80", "172.30.253.2:80"),
+        ("grpc_slots", "172.30.252.5:51051", "172.30.253.5:51051"),
+        ("steam_slots", "172.30.252.6:8200", "172.30.253.6:8200"),
+    ):
+        section = proxy_cfg.split(f"backend {backend}\n", 1)[1].split("\n\n", 1)[0]
+        assert f"server slot-a {a_addr} check weight __W_A__" in section, backend
+        assert f"server slot-b {b_addr} check weight __W_B__" in section, backend
     assert "option forwardfor if-none" not in proxy_cfg
     for section in ("frontend public_http", "frontend public_frontend", "frontend public_steam"):
         assert f"{section}\n" in proxy_cfg
         assert "option forwardfor\n" in proxy_cfg.split(f"{section}\n", 1)[1].split("\n\n", 1)[0], section
     entrypoint = root / "deploy/live/entrypoint.sh"
     assert os.access(entrypoint, os.X_OK)
-    assert "invalid live slot" in entrypoint.read_text()
+    entrypoint_text = entrypoint.read_text()
+    assert "invalid live slot" in entrypoint_text
+    assert "/usr/local/etc/haproxy/haproxy.cfg.template" in entrypoint_text
+    assert "> /tmp/haproxy.cfg" in entrypoint_text
+    assert "-f /tmp/haproxy.cfg" in entrypoint_text
     print(
         "Local/deploy Compose: services, dependencies, digest images, "
         "ports and named volumes verified."
