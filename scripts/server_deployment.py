@@ -713,6 +713,16 @@ class ComposeServer:
                 "--wait", "--wait-timeout", "180", "edge-proxy", *slot_a,
             )
             self._slot_ready("a", release_id)
+            deadline = time.monotonic() + 30
+            while True:
+                try:
+                    self._proxy_verify_active("a")
+                    break
+                except MaintenanceBlocked:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise
+                    time.sleep(min(1.0, remaining))
             smoke()
         except Exception:
             self.run("stop", "--timeout", "30", "edge-proxy", *slot_a)
