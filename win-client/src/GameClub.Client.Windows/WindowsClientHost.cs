@@ -119,7 +119,8 @@ public sealed class WindowsClientHost : IClientHost
             new JsonPendingGameSavesStore(),
             new SystemGameSavesClock(),
             _powerController,
-            DeploymentSettings.GameSavesShare);
+            DeploymentSettings.GameSavesShare,
+            onStatus: status => ViewModel?.ApplyGameSavesStatus(status));
         IOfflineSnapshotSignatureVerifier v2Verifier =
             DeploymentSettings.ServerAddress is not null && string.IsNullOrWhiteSpace(DeploymentSettings.ConfiguredSnapshotKeys)
                 ? (_bootstrapVerifier = new BootstrapSnapshotVerifier())

@@ -120,6 +120,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
     private bool _windowsLiftActive;
     private bool _windowsLayoutSaveVisible;
     private string _windowsRestrictionsStatus = string.Empty;
+    private GameSavesSettingsSnapshot? _gameSavesSettings;
+    private string _gameSavesStatus = string.Empty;
 
     public MainViewModel(
         ClientSessionCoordinator session,
@@ -222,6 +224,37 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
     public bool IsWindowsLiftActive => _windowsLiftActive;
     public bool IsWindowsLayoutSaveVisible => _windowsLayoutSaveVisible;
     public string WindowsRestrictionsStatus => _windowsRestrictionsStatus;
+    public GameSavesSettingsSnapshot? GameSavesSettings => _gameSavesSettings;
+    public string GameSavesStatus => _gameSavesStatus;
+    public bool IsGameSavesStatusVisible => !string.IsNullOrWhiteSpace(_gameSavesStatus);
+
+    public void ApplyGameSavesStatus(GameSavesStatus status)
+    {
+        var text = status.State switch
+        {
+            GameSavesState.Idle => string.Empty,
+            GameSavesState.Restoring => "Восстановление сохранений",
+            GameSavesState.SavesNotLoaded => "Не удалось загрузить сохранения",
+            GameSavesState.WaitingForProcesses => "Ожидание завершения игровых процессов",
+            GameSavesState.Uploading => "Выгрузка сохранений",
+            GameSavesState.Uploaded => "Сохранения выгружены",
+            GameSavesState.SkippedEmpty => "Папка сохранений пуста, выгрузка пропущена",
+            GameSavesState.WaitingForSaves => "Ожидание выгрузки сохранений",
+            GameSavesState.Error => "Ошибка переноса сохранений",
+            _ => string.Empty,
+        };
+        if (!string.IsNullOrEmpty(text) && status.CountdownSeconds is > 0)
+        {
+            text += $", перезагрузка через {status.CountdownSeconds} с";
+        }
+        if (_gameSavesStatus == text)
+        {
+            return;
+        }
+        _gameSavesStatus = text;
+        OnPropertyChanged(nameof(GameSavesStatus));
+        OnPropertyChanged(nameof(IsGameSavesStatusVisible));
+    }
 
     public void ApplyWindowsRestrictionsState(
         bool liftAvailable, bool liftActive, bool layoutAvailable, string status)
@@ -2642,7 +2675,11 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
                 onWindowsRestrictionsReceived,
                 readStartupUpdateReason,
                 onCustomGameProcessesReceived,
-                onGameSavesReceived);
+                snapshot =>
+                {
+                    _gameSavesSettings = snapshot;
+                    onGameSavesReceived?.Invoke(snapshot);
+                });
 
     public void ApplyHeartbeatConnectionState(ClientConnectionState state)
     {
