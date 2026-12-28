@@ -120,6 +120,52 @@ public sealed class GameSavesRecoveryTests : IDisposable
     }
 
     [Fact]
+    public async Task LocalFolderDisappearingDuringInspectionWaitsWithoutSkippedEmptyOrRestart()
+    {
+        var clock = new VirtualGameSavesClock { CancelAfterDelays = 40 };
+        var power = new FakeGameSavesPowerController();
+        var statuses = new List<GameSavesStatus>();
+        var pending = new InMemoryPendingGameSavesStore();
+        var inspects = 0;
+        var files = new ControllableGameSavesFileStore
+        {
+            InspectOverride = directory =>
+            {
+                if (directory == _local)
+                {
+                    inspects++;
+                    // Источник исчезает в момент единственной проверки состояния.
+                    if (Directory.Exists(_local))
+                    {
+                        Directory.Delete(_local, recursive: true);
+                    }
+                }
+                return null;
+            },
+        };
+        var coordinator = CreateCoordinator(files, clock, power, pending, statuses);
+        Assert.True(await coordinator.EnterSessionAsync(Settings(), new GameSavesSession("client-1", false)));
+        files.Copies.Clear();
+        File.WriteAllText(Path.Combine(_local, "save.dat"), "progress");
+        var start = clock.UtcNow;
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() => coordinator.ExitSessionAsync(restartAfterSession: true));
+
+        Assert.True(inspects >= 1);
+        Assert.Empty(files.Copies);
+        Assert.Contains(GameSavesCoordinator.UploadRetryDelay, clock.Delays);
+        Assert.True(clock.UtcNow >= start + GameSavesCoordinator.RestartCountdown);
+        Assert.DoesNotContain(statuses, s => s.State is GameSavesState.SkippedEmpty or GameSavesState.Uploaded);
+        Assert.Equal(GameSavesState.WaitingForSaves, coordinator.Status.State);
+        Assert.True(coordinator.Status.WaitingForSaves);
+        Assert.Equal(0, power.RestartNowCalls);
+        Assert.NotNull(pending.Stored);
+        Assert.False(pending.Stored.UploadCompleted);
+        Assert.False(pending.Stored.UploadSkipped);
+        Assert.False(Directory.Exists(_local));
+    }
+
+    [Fact]
     public async Task CancellationDuringSlowCopyStopsTickLoop()
     {
         using var cts = new CancellationTokenSource();
@@ -273,6 +319,56 @@ public sealed class GameSavesRecoveryTests : IDisposable
         Assert.Null(pending.Stored);
         Assert.Single(files.Copies);
         Assert.Contains(statuses, s => s.State == GameSavesState.Uploaded && !s.WaitingForSaves);
+    }
+
+    [Fact]
+    public async Task CancellationAfterDeadlineStopsWaitingForBlockedUploadAndKeepsPendingFile()
+    {
+        using var cts = new CancellationTokenSource();
+        var copyStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var copyGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var deadlineReached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var clock = new VirtualGameSavesClock();
+        var files = new ControllableGameSavesFileStore
+        {
+            CopyOverride = async (_, destination, _) =>
+            {
+                if (destination == Remote())
+                {
+                    copyStarted.TrySetResult();
+                    await copyGate.Task;
+                }
+            },
+        };
+        var pending = new JsonPendingGameSavesStore(_pendingFile);
+        var power = new FakeGameSavesPowerController();
+        var statuses = new List<GameSavesStatus>();
+        var coordinator = new GameSavesCoordinator(files, new FakeGameProcessController(), pending,
+            clock, power, _share, status =>
+            {
+                statuses.Add(status);
+                if (status.State == GameSavesState.WaitingForSaves && status.CountdownSeconds == 0)
+                {
+                    deadlineReached.TrySetResult();
+                }
+            });
+        Assert.True(await coordinator.EnterSessionAsync(Settings(), new GameSavesSession("client-1", false)));
+        File.WriteAllText(Path.Combine(_local, "save.dat"), "progress");
+
+        var exit = coordinator.ExitSessionAsync(restartAfterSession: true, cts.Token);
+
+        Assert.Same(copyStarted.Task, await Task.WhenAny(copyStarted.Task, Task.Delay(TimeSpan.FromSeconds(5))));
+        Assert.Same(deadlineReached.Task, await Task.WhenAny(deadlineReached.Task, Task.Delay(TimeSpan.FromSeconds(5))));
+        Assert.False(exit.IsCompleted);
+        Assert.Equal(0, power.RestartNowCalls);
+
+        cts.Cancel();
+
+        Assert.Same(exit, await Task.WhenAny(exit, Task.Delay(TimeSpan.FromSeconds(5))));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => exit);
+        Assert.Equal(0, power.RestartNowCalls);
+        Assert.True(File.Exists(_pendingFile));
+        Assert.False(copyGate.Task.IsCompleted);
     }
 
     [Fact]
@@ -542,7 +638,9 @@ public sealed class GameSavesRecoveryTests : IDisposable
         await store.CreateOrClearAsync(_local);
         Assert.True(await store.DirectoryExistsAsync(_local));
         Assert.False(await store.HasEntriesAsync(_local));
+        Assert.Equal(GameSavesDirectoryState.Empty, await store.InspectAsync(_local));
         File.WriteAllText(Path.Combine(_local, "save.dat"), "local");
+        Assert.Equal(GameSavesDirectoryState.HasEntries, await store.InspectAsync(_local));
 
         var remote = Remote();
         Directory.CreateDirectory(Path.Combine(remote, "nested"));
@@ -556,6 +654,9 @@ public sealed class GameSavesRecoveryTests : IDisposable
         await store.CopyAsync(_local, remote);
         Assert.Equal("new", ReadFile(Path.Combine(remote, "save.dat")));
         Assert.False(await store.HasEntriesAsync(Path.Combine(_share, "missing")));
+        Assert.Equal(GameSavesDirectoryState.Missing, await store.InspectAsync(Path.Combine(_share, "missing")));
+        Directory.Delete(_local, recursive: true);
+        Assert.Equal(GameSavesDirectoryState.Missing, await store.InspectAsync(_local));
     }
 
     [Fact]

@@ -92,6 +92,8 @@ internal sealed class ControllableGameSavesFileStore : IGameSavesFileStore
 
     public Action<string, string>? OnCopy { get; set; }
 
+    public Func<string, GameSavesDirectoryState?>? InspectOverride { get; set; }
+
     public Func<string, string, CancellationToken, Task>? CopyOverride { get; set; }
 
     public Task CreateOrClearAsync(string directory, CancellationToken cancellationToken = default)
@@ -110,6 +112,17 @@ internal sealed class ControllableGameSavesFileStore : IGameSavesFileStore
 
     public Task<bool> DirectoryExistsAsync(string directory, CancellationToken cancellationToken = default) =>
         Task.FromResult(_inner.DirectoryExistsAsync(directory, cancellationToken).GetAwaiter().GetResult());
+
+    public Task<GameSavesDirectoryState> InspectAsync(string directory, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (InspectOverride?.Invoke(directory) is { } state)
+        {
+            return Task.FromResult(state);
+        }
+        // Виртуальные часы не должны тикать, пока тест ждёт поток пула на мгновенной проверке папки.
+        return Task.FromResult(_inner.InspectAsync(directory, cancellationToken).GetAwaiter().GetResult());
+    }
 
     public async Task CopyAsync(string source, string destination, CancellationToken cancellationToken = default)
     {
