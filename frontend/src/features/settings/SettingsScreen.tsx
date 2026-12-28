@@ -15,6 +15,7 @@ import { PanelHeader } from "../../shared/components/PanelHeader";
 import type { Workstation } from "../../types";
 import { BonusProgramSettings } from "./BonusProgramSettings";
 import { ClientUpdateStatus } from "./ClientUpdateStatus";
+import { GameSavesSettings } from "./GameSavesSettings";
 import { LoyaltyPromotionsSettings } from "./LoyaltyPromotionsSettings";
 import { RightPanel } from "../../shared/components/RightPanel";
 import { ClientGroupEditor, NotificationRuleEditor } from "./SettingsResourceEditors";
@@ -166,6 +167,7 @@ const settingsTabs = [
   { id: "bonus", label: "Бонусы", liveOnly: true },
   { id: "loyalty", label: "Задания", liveOnly: true },
   { id: "updates", label: "Обновления", liveOnly: true },
+  { id: "game-saves", label: "Игровые сохранения", liveOnly: true },
 ] as const;
 
 function LiveSettingsLayout({
@@ -425,6 +427,9 @@ function LiveSettingsLayout({
       </div>
       <div id="settings-panel-updates" role="tabpanel" aria-labelledby="settings-tab-updates" hidden={activeTab !== "updates"} tabIndex={0}>
         {api && activeTab === "updates" && <ClientUpdateStatus api={api} pcs={pcs} />}
+      </div>
+      <div id="settings-panel-game-saves" role="tabpanel" aria-labelledby="settings-tab-game-saves" hidden={activeTab !== "game-saves"} tabIndex={0}>
+        {api && activeTab === "game-saves" && <GameSavesSettings api={api} />}
       </div>
       </>}
     </>

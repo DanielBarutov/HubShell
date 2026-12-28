@@ -65,6 +65,7 @@ import type {
   LoyaltyProcessPayload,
   LoyaltyPromotionPayload,
   BackendClientLoyalty,
+  BackendGameSavesSettings,
 } from "./types";
 
 export class ApiError extends Error {
@@ -1113,6 +1114,17 @@ export class GameClubApi {
 
   async getClientLoyalty(clientId: string): Promise<BackendClientLoyalty> {
     return this.request<BackendClientLoyalty>(`/clients/${encodeURIComponent(clientId)}/loyalty`);
+  }
+
+  async getGameSavesSettings(): Promise<BackendGameSavesSettings> {
+    return this.request<BackendGameSavesSettings>("/game-saves/settings");
+  }
+
+  async updateGameSavesSettings(settings: BackendGameSavesSettings): Promise<BackendGameSavesSettings> {
+    return this.request<BackendGameSavesSettings>("/game-saves/settings", {
+      method: "PUT",
+      body: JSON.stringify(settings),
+    });
   }
 
   async saveCashShiftSchedule(registerId: string, payload: Omit<BackendCashShiftSchedule, "register_id">): Promise<BackendCashShiftSchedule> {

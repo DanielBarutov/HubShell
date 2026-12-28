@@ -1157,3 +1157,12 @@ export type BackendClientLoyalty = {
   promotions: BackendClientLoyaltyPromotion[];
   rewards: BackendClientLoyaltyReward[];
 };
+
+export type BackendGameSavesSettings = {
+  enabled: boolean;
+  smb_folder: string;
+  local_path: string;
+  process_names: string[];
+  revision: number;
+  updated_at: string;
+};
