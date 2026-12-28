@@ -15,7 +15,8 @@ public sealed record WorkstationHeartbeatSnapshot(
     string AccentColor = "",
     WindowsRestrictionsSnapshot? WindowsRestrictions = null,
     bool MaintenanceLiftEnabled = false,
-    IReadOnlyList<CustomGameProcessSnapshot>? CustomGameProcesses = null);
+    IReadOnlyList<CustomGameProcessSnapshot>? CustomGameProcesses = null,
+    GameSavesSettingsSnapshot? GameSaves = null);
 
 public sealed record CustomGameProcessSnapshot(
     string GameKey,

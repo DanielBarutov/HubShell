@@ -266,6 +266,14 @@ public sealed partial class V2GrpcBackendClient :
             CustomGameProcesses: response.CustomGameProcesses
                 .Select(item => new CustomGameProcessSnapshot(
                     item.GameKey, item.ProcessName, item.Active, item.Revision)).ToArray(),
+            GameSaves: response.GameSaves is { } saves
+                ? new GameSavesSettingsSnapshot(
+                    saves.Enabled,
+                    saves.SmbFolder,
+                    saves.LocalPath,
+                    saves.ProcessNames.ToArray(),
+                    saves.Revision > int.MaxValue ? int.MaxValue : (int)saves.Revision)
+                : new GameSavesSettingsSnapshot(false, "", "", [], 0),
             WindowsRestrictions: response.WindowsRestrictions is { } restrictions
                 && Guid.TryParseExact(restrictions.Version, "D", out var version)
                 ? new WindowsRestrictionsSnapshot(
