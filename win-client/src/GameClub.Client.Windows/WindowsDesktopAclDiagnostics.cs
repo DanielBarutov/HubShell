@@ -80,6 +80,19 @@ internal static class WindowsDesktopAclDiagnostics
     internal static string FormatFailure(DesktopAclFailure failure) =>
         $"reason={failure.Reason} {FormatCodes(failure.HResult, failure.Win32)}";
 
+    // Operator-facing copy only; logs and heartbeats keep using FormatFailure (safe codes).
+    internal static string DescribeFailure(string reason) => reason switch
+    {
+        "acl_changed" =>
+            "Права рабочего стола изменены вне HubShell: Desktop заперт внешним ACL. " +
+            "В обслуживании (PowerShell от администратора, с подтверждением менеджера и записью в журнал): " +
+            "остановите HubShell.Watchdog и HubShell, сбросьте права " +
+            "icacls \"$env:USERPROFILE\\Desktop\" /reset и icacls \"$env:PUBLIC\\Desktop\" /reset, " +
+            "удалите C:\\ProgramData\\HubShell\\desktop-acl.json, затем запустите HubShell.Watchdog. " +
+            "%LOCALAPPDATA%\\HubShell\\windows-restrictions.dat не удалять.",
+        _ => reason,
+    };
+
     internal static string FormatCodes(int hResult, int? win32)
     {
         var line = FormattableString.Invariant($"hresult=0x{(uint)hResult:X8}");

@@ -74,7 +74,7 @@ internal sealed class WindowsDesktopAclService
         if (state.Desktops.Length == 0)
             return;
         _failures.BeginAttempt();
-        ApplyRestricted(state);
+        state = ApplyRestricted(state);
         if (state.LiftUntil is not null)
             Save(state with { LiftUntil = null });
         LogSuccess("startup", "applied");
@@ -98,7 +98,7 @@ internal sealed class WindowsDesktopAclService
                         && DateTimeOffset.UtcNow >= _retryNotBefore)
                     {
                         _failures.BeginAttempt();
-                        ApplyRestricted(state);
+                        state = ApplyRestricted(state);
                         if (state.LiftUntil is not null)
                             Save(state with { LiftUntil = null });
                         _restrictionDirty = false;
@@ -285,6 +285,13 @@ internal sealed class WindowsDesktopAclService
             var state = Load();
             if (!request.ReadOnlyDesktop)
             {
+                if (state.Desktops.Length == 0)
+                    CaptureDesktops();
+                else
+                {
+                    using var token = ConsoleUserToken();
+                    EnsurePersonalDesktop(state, token);
+                }
                 RestoreDesktops(state, allowAdopt: true);
                 Save(new WindowsDesktopAclState([], null));
                 return Applied(operation);
@@ -304,7 +311,16 @@ internal sealed class WindowsDesktopAclService
                 if (state.Desktops.Length > 0)
                     Save(state);
             }
-            ApplyRestricted(state);
+            else
+            {
+                var captured = CaptureMissingPersonalDesktop(state);
+                if (captured is not null)
+                {
+                    state = state with { Desktops = [.. state.Desktops, captured] };
+                    Save(state);
+                }
+            }
+            state = ApplyRestricted(state);
             VerifyReadOnly();
             if (state.LiftUntil is not null)
             {
@@ -322,22 +338,34 @@ internal sealed class WindowsDesktopAclService
         }
     }
 
-    private WindowsDesktopAclState CaptureDesktops()
+    private static SafeAccessTokenHandle ConsoleUserToken()
     {
         var session = ClientWatchdogService.ConsoleSessionId
             ?? throw new Win32Exception(1008, "No interactive console session");
         if (!WTSQueryUserToken(session, out var raw))
             throw new Win32Exception(Marshal.GetLastWin32Error());
-        using var token = new SafeAccessTokenHandle(raw);
+        return new SafeAccessTokenHandle(raw);
+    }
+
+    private static bool DesktopWritable(SafeAccessTokenHandle token, string path) =>
+        !WindowsIdentity.RunImpersonated(token, () => WindowsDesktopAclPlatform.DesktopIsReadOnly(path));
+
+    private WindowsDesktopAclState CaptureDesktops()
+    {
+        using var token = ConsoleUserToken();
         using var identity = new WindowsIdentity(token.DangerousGetHandle());
         var user = identity.User ?? throw new Win32Exception(5, "Console user SID is unavailable");
         var entries = new List<DesktopAclEntry>();
-        foreach (var (path, stage) in DesktopPaths(token))
+        foreach (var (path, stage) in DesktopPaths(token, out var personal))
         {
             _stage = stage;
             _desktopPath = path;
             EnsureDesktop(path);
-            if (WindowsIdentity.RunImpersonated(token, () => WindowsDesktopAclPlatform.DesktopIsReadOnly(path)))
+            var decision = WindowsDesktopAclSddl.ClassifyCapture(path, personal,
+                DesktopWritable(token, path));
+            if (decision == DesktopAclCaptureDecision.Reject)
+                throw new InvalidOperationException("Desktop permissions were changed outside HubShell");
+            if (decision == DesktopAclCaptureDecision.SkipPublicReadOnly)
                 continue;
             entries.Add(WindowsDesktopAclPlatform.CaptureDesktopAcl(path, user));
         }
@@ -346,14 +374,56 @@ internal sealed class WindowsDesktopAclService
         return new(entries.ToArray(), null);
     }
 
+    private void EnsurePersonalDesktop(WindowsDesktopAclState state, SafeAccessTokenHandle token)
+    {
+        if (PersonalDesktopDecision(state, token, out _) == DesktopAclCaptureDecision.Reject)
+            throw new InvalidOperationException("Desktop permissions were changed outside HubShell");
+    }
+
+    private DesktopAclEntry? CaptureMissingPersonalDesktop(WindowsDesktopAclState state)
+    {
+        using var token = ConsoleUserToken();
+        DesktopPaths(token, out var personal);
+        // Check the saved path and the entry limit before touching the Desktop directory:
+        // a junction for a different console user must refuse acl_changed, not redirected_path.
+        if (state.Desktops.Any(entry => string.Equals(entry.Path, personal, StringComparison.OrdinalIgnoreCase)))
+            return null;
+        if (state.Desktops.Length >= 2)
+            // The saved state already tracks a different console user's personal Desktop.
+            // Dropping that snapshot would lose its restore point, so refuse without changing state.
+            throw new InvalidOperationException("Desktop permissions were changed outside HubShell");
+        var decision = PersonalDesktopDecision(state, token, out var path);
+        if (decision != DesktopAclCaptureDecision.Capture)
+            throw new InvalidOperationException("Desktop permissions were changed outside HubShell");
+        using var identity = new WindowsIdentity(token.DangerousGetHandle());
+        var user = identity.User ?? throw new Win32Exception(5, "Console user SID is unavailable");
+        return WindowsDesktopAclPlatform.CaptureDesktopAcl(path, user);
+    }
+
+    // null means the personal Desktop is already in the saved state: never duplicate its entry.
+    private DesktopAclCaptureDecision? PersonalDesktopDecision(WindowsDesktopAclState state,
+        SafeAccessTokenHandle token, out string path)
+    {
+        var paths = DesktopPaths(token, out var personal);
+        var last = paths[^1];
+        path = last.Path;
+        _stage = "desktop_acl";
+        _desktopPath = null;
+        if (state.Desktops.Any(entry => string.Equals(entry.Path, personal, StringComparison.OrdinalIgnoreCase)))
+            return null;
+        _stage = last.Stage;
+        _desktopPath = path;
+        EnsureDesktop(path);
+        var decision = WindowsDesktopAclSddl.ClassifyCapture(path, personal, DesktopWritable(token, path));
+        _stage = "desktop_acl";
+        _desktopPath = null;
+        return decision;
+    }
+
     private void VerifyReadOnly()
     {
-        var session = ClientWatchdogService.ConsoleSessionId
-            ?? throw new Win32Exception(1008, "No interactive console session");
-        if (!WTSQueryUserToken(session, out var raw))
-            throw new Win32Exception(Marshal.GetLastWin32Error());
-        using var token = new SafeAccessTokenHandle(raw);
-        foreach (var (path, stage) in DesktopPaths(token))
+        using var token = ConsoleUserToken();
+        foreach (var (path, stage) in DesktopPaths(token, out _))
         {
             _stage = stage;
             _desktopPath = path;
@@ -379,12 +449,12 @@ internal sealed class WindowsDesktopAclService
         _log(line, EventLogEntryType.Warning);
     }
 
-    private static (string Path, string Stage)[] DesktopPaths(SafeAccessTokenHandle token)
+    private static (string Path, string Stage)[] DesktopPaths(SafeAccessTokenHandle token, out string personal)
     {
         var common = Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory);
         if (string.IsNullOrWhiteSpace(common))
             throw new DirectoryNotFoundException("Windows desktop path is unavailable");
-        var personal = UserDesktop(token);
+        personal = UserDesktop(token);
         return string.Equals(common, personal, StringComparison.OrdinalIgnoreCase)
             ? [(common, "public_desktop_acl")]
             : [(common, "public_desktop_acl"), (personal, "user_desktop_acl")];
@@ -420,15 +490,54 @@ internal sealed class WindowsDesktopAclService
         _desktopPath = path;
     }
 
-    private void ApplyRestricted(WindowsDesktopAclState state)
+    private WindowsDesktopAclState ApplyRestricted(WindowsDesktopAclState state)
     {
-        foreach (var entry in state.Desktops)
+        // Keep the console token/SID lazy: known Original/Restricted ACLs must apply
+        // even before console logon or after logoff, with no interactive token available.
+        SafeAccessTokenHandle? token = null;
+        string? consoleSid = null;
+        SafeAccessTokenHandle GetToken() => token ??= ConsoleUserToken();
+        string? GetSid()
         {
-            SetDesktopStage(entry.Path);
-            WindowsDesktopAclPlatform.SetDesktopAcl(entry, apply: true);
+            if (consoleSid is null)
+            {
+                using var identity = new WindowsIdentity(GetToken().DangerousGetHandle());
+                consoleSid = identity.User?.Value;
+            }
+            return consoleSid;
+        }
+        var result = state;
+        try
+        {
+            for (var index = 0; index < state.Desktops.Length; index++)
+            {
+                var entry = state.Desktops[index];
+                SetDesktopStage(entry.Path);
+                var beforeAdoption = result;
+                WindowsDesktopAclPlatform.SetDesktopAcl(entry, apply: true,
+                    desktopWritable: () => DesktopWritable(GetToken(), entry.Path),
+                    consoleSid: GetSid,
+                    onAdopt: adopted =>
+                    {
+                        var desktops = (DesktopAclEntry[])result.Desktops.Clone();
+                        desktops[index] = adopted;
+                        result = result with { Desktops = desktops };
+                        Save(result);
+                    },
+                    onAdoptRollback: () =>
+                    {
+                        result = beforeAdoption;
+                        Save(result);
+                    });
+            }
+        }
+        finally
+        {
+            token?.Dispose();
         }
         _stage = "desktop_acl";
         _desktopPath = null;
+        return result;
     }
 
     private void RestoreDesktops(WindowsDesktopAclState state, bool allowAdopt = false)
@@ -447,12 +556,8 @@ internal sealed class WindowsDesktopAclService
 
     private static bool DesktopWritableByConsoleUser(string path)
     {
-        var session = ClientWatchdogService.ConsoleSessionId
-            ?? throw new Win32Exception(1008, "No interactive console session");
-        if (!WTSQueryUserToken(session, out var raw))
-            throw new Win32Exception(Marshal.GetLastWin32Error());
-        using var token = new SafeAccessTokenHandle(raw);
-        return !WindowsIdentity.RunImpersonated(token, () => WindowsDesktopAclPlatform.DesktopIsReadOnly(path));
+        using var token = ConsoleUserToken();
+        return DesktopWritable(token, path);
     }
 
     private static bool ClientIsRunning() =>
@@ -554,15 +659,15 @@ internal sealed class WindowsDesktopAclService
                 stream.Write(JsonSerializer.SerializeToUtf8Bytes(state, WindowsDesktopAclProtocol.Json));
                 stream.Flush(flushToDisk: true);
             }
+            // The temp file was created with SecureFile(); File.Move keeps that ACL.
             File.Move(temporary, _statePath, overwrite: true);
-            new FileInfo(_statePath).SetAccessControl(security);
+            _state = state;
         }
         finally
         {
             if (File.Exists(temporary))
                 File.Delete(temporary);
         }
-        _state = state;
     }
 
     private static DirectorySecurity SecureDirectory()
@@ -604,7 +709,7 @@ internal sealed class WindowsDesktopAclService
                     if (state.Desktops.Length == 0 || state.LiftUntil is null)
                         return;
                     _failures.BeginAttempt();
-                    ApplyRestricted(state);
+                    state = ApplyRestricted(state);
                     Save(state with { LiftUntil = null });
                     LogSuccess("stop", "applied");
                 }

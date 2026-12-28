@@ -10,6 +10,21 @@ internal enum DesktopAclRestoreDecision
     Reject,
 }
 
+internal enum DesktopAclApplyDecision
+{
+    NoChange,
+    ApplyRestricted,
+    AdoptCurrent,
+    Reject,
+}
+
+internal enum DesktopAclCaptureDecision
+{
+    Capture,
+    SkipPublicReadOnly,
+    Reject,
+}
+
 // Pure SDDL builder shared by the Windows host and the Linux tests: no Windows API here.
 internal static class WindowsDesktopAclSddl
 {
@@ -26,6 +41,30 @@ internal static class WindowsDesktopAclSddl
         return desktopWritable
             ? DesktopAclRestoreDecision.AdoptCurrent
             : DesktopAclRestoreDecision.Reject;
+    }
+
+    internal static DesktopAclApplyDecision ClassifyApply(
+        string current, string original, string restricted, bool desktopWritable)
+    {
+        if (Equivalent(current, restricted))
+            return DesktopAclApplyDecision.NoChange;
+        if (Equivalent(current, original))
+            return DesktopAclApplyDecision.ApplyRestricted;
+        return desktopWritable
+            ? DesktopAclApplyDecision.AdoptCurrent
+            : DesktopAclApplyDecision.Reject;
+    }
+
+    // A read-only public Desktop is left alone; a read-only personal Desktop (including
+    // the case where personal and public paths coincide) is a foreign restriction we cannot lift.
+    internal static DesktopAclCaptureDecision ClassifyCapture(
+        string path, string personalDesktop, bool desktopWritable)
+    {
+        if (desktopWritable)
+            return DesktopAclCaptureDecision.Capture;
+        return string.Equals(path, personalDesktop, StringComparison.OrdinalIgnoreCase)
+            ? DesktopAclCaptureDecision.Reject
+            : DesktopAclCaptureDecision.SkipPublicReadOnly;
     }
 
     // The Deny ACE must precede every explicit Allow in the DACL, otherwise an Allow
@@ -56,15 +95,27 @@ internal static class WindowsDesktopAclSddl
             if (sddl[index] != '(')
                 throw new InvalidOperationException("Desktop DACL is missing or unsupported");
             var depth = 0;
+            var inLiteral = false;
             var end = index;
             for (; end < sddl.Length; end++)
             {
-                if (sddl[end] == '(')
+                var current = sddl[end];
+                if (inLiteral)
+                {
+                    if (current == '\\')
+                        end++;
+                    else if (current == '"')
+                        inLiteral = false;
+                    continue;
+                }
+                if (current == '"')
+                    inLiteral = true;
+                else if (current == '(')
                     depth++;
-                else if (sddl[end] == ')' && --depth == 0)
+                else if (current == ')' && --depth == 0)
                     break;
             }
-            if (depth != 0)
+            if (depth != 0 || inLiteral)
                 throw new InvalidOperationException("Desktop DACL is missing or unsupported");
             aces.Add(sddl[index..(end + 1)]);
             index = end + 1;
@@ -172,6 +223,10 @@ internal static class WindowsDesktopAclSddl
 
     private static bool EquivalentAce(string left, string right)
     {
+        // Conditional and other extended ACEs have extra fields: keep them equal verbatim
+        // (case-insensitive) while still normalizing rights on ordinary 6-field ACEs.
+        if (string.Equals(left, right, StringComparison.OrdinalIgnoreCase))
+            return true;
         var leftFields = left[1..^1].Split(';');
         var rightFields = right[1..^1].Split(';');
         return leftFields.Length == 6

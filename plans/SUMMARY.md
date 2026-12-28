@@ -1,5 +1,23 @@
 # GameClub / HubShell — сводка проекта
 
+### 2026-12-28 — ACL Desktop: самовосстановление при применении (TASK-89)
+
+Применение ограничения (`read_only_desktop=true`) теперь симметрично
+самовосстанавливается: чужой writable ACL Desktop принимается за новый
+`Original`, `Restricted` пересчитывается с сохранением чужих ACE/Deny и
+применяется с откатом пары состояния при гонке; чужой read-only ACL, пустое
+состояние с read-only личным Desktop (включая personal==public) и смена
+личного Desktop при уже заполненном состоянии дают `acl_changed` без ложного
+`Ok=true, Active=false`. Read-only общий Desktop по контракту не меняется.
+Оператор в GUI видит человекочитаемый текст с регламентом сброса прав Desktop
+в обслуживании (подтверждение менеджера и запись в журнал); в heartbeat/логах
+остаётся безопасный код. Проверено на Linux: `dotnet test` — 604/604 (первый
+прогон с известным несвязанным флаком), `WindowsDesktopAcl` — 33/33, Release
+`GameClub.Client.Windows.sln` — 0 ошибок/предупреждений, `git diff --check`.
+Tester добавил регрессии, Bughunter — 5 раундов замечаний → `APPROVED`. Не
+проверены: реальные NTFS ACL/WTS/impersonation/junction/смена пользователя и
+повторный apply через Watchdog на Windows-ПК VIP-зоны, Event Log и GUI-подсказка.
+
 ### 2026-12-28 — вход после завершённой сервером V2-сессии (TASK-101)
 
 После конфликта `ALREADY_EXISTS` от `ResumePortal` аккаунтный ledger после

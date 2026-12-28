@@ -215,7 +215,8 @@ public sealed class WindowsClientHost : IClientHost
                         : _restrictions.EntryHardBlocked ? _restrictions.EntryBlock ?? ""
                         : ""
                     : failureReason is not null
-                        ? $"Не удалось применить или восстановить ограничения Windows: {failureReason}."
+                        ? $"Не удалось применить или восстановить ограничения Windows: " +
+                          $"{WindowsDesktopAclDiagnostics.DescribeFailure(failureReason)}."
                         : "Не удалось применить или восстановить ограничения Windows.");
             }
             if (ViewModel.DeviceId is { Length: > 0 } deviceId)

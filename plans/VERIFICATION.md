@@ -1,5 +1,29 @@
 # Verification matrix
 
+### 2026-12-28 — TASK-89: ACL Desktop — самовосстановление при применении
+
+Проверено на Linux: `dotnet test win-client/tests/GameClub.Client.Tests.csproj
+-p:Platform=x64` — 604/604 (в первом прогоне один раз упал несвязанный
+флак `V2AccessGateTests.OfflineMinuteUpdatesDisplayedNegativeBalanceFromLocalLedger`;
+в изоляции и при повторном прогоне прошёл), фильтр `WindowsDesktopAcl` —
+33/33; `dotnet build win-client/GameClub.Client.Windows.sln -c Release
+--no-restore -p:Platform=x64` — 0 ошибок/предупреждений (GUI + Watchdog);
+`git diff --check` чисто. Покрыто чистыми тестами: apply/restore-матрица
+(Original/Restricted/чужой writable → перезахват/чужой read-only → отказ),
+идемпотентность и сохранение чужих ACE/Deny при перезахвате, capture
+(общий read-only пропускается, личный/совпадающий путь → `acl_changed`),
+условные ACE со скобками в строковом литерале, человекочитаемый текст
+`acl_changed` при безопасном коде в логах. Tester добавил регрессии,
+Bughunter — 5 раундов замечаний (неполное состояние, гонка повторного чтения
+ACL, неполное перечисление, ленивый токен, дублирование записей, смена
+пользователя/junction, публикация файла состояния, условные ACE) → `APPROVED`.
+
+Не проверены: нативная Windows-проверка нового ПК VIP-зоны (реальные NTFS ACL,
+WTS-токен, impersonation, junction/смена пользователя, внешняя смена ACL во
+время сохранения, повторный apply через Watchdog, Event Log `HubShell.Watchdog`
+без `reason=acl_changed` и показ подсказки в GUI). Linux-тесты и сборка
+поведение ACL и службы на Windows не доказывают.
+
 ### 2026-12-28 — TASK-101: восстановление V2 ledger после завершённой сессии
 
 Проверено на Linux: `uv run --directory ./backend pytest

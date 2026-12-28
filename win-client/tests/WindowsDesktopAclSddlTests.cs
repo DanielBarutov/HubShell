@@ -121,4 +121,116 @@ public sealed class WindowsDesktopAclSddlTests
 
         Assert.Equal(restricted, WindowsDesktopAclSddl.Restricted(canonicalRestricted, ClientSid));
     }
+
+    [Fact]
+    public void ApplyDecisionMatrixCoversKnownResetsAndForeignAcls()
+    {
+        var restricted = WindowsDesktopAclSddl.Restricted(OriginalSddl, ClientSid);
+        var foreign = OriginalSddl.Replace("(A;OICI;0x1301bf;;;BU)", "(A;OICI;FW;;;BU)");
+
+        Assert.Equal(DesktopAclApplyDecision.ApplyRestricted,
+            WindowsDesktopAclSddl.ClassifyApply(OriginalSddl, OriginalSddl, restricted, desktopWritable: false));
+        // A known Original is applied as-is even when writable: no adoption/save callback for it.
+        Assert.Equal(DesktopAclApplyDecision.ApplyRestricted,
+            WindowsDesktopAclSddl.ClassifyApply(OriginalSddl, OriginalSddl, restricted, desktopWritable: true));
+        Assert.Equal(DesktopAclApplyDecision.NoChange,
+            WindowsDesktopAclSddl.ClassifyApply(restricted, OriginalSddl, restricted, desktopWritable: false));
+        Assert.Equal(DesktopAclApplyDecision.AdoptCurrent,
+            WindowsDesktopAclSddl.ClassifyApply(foreign, OriginalSddl, restricted, desktopWritable: true));
+        Assert.Equal(DesktopAclApplyDecision.Reject,
+            WindowsDesktopAclSddl.ClassifyApply(foreign, OriginalSddl, restricted, desktopWritable: false));
+    }
+
+    [Fact]
+    public void ApplyIsIdempotentAfterAdoptingForeignAcl()
+    {
+        var foreign = OriginalSddl.Replace("(A;OICI;0x1301bf;;;BU)", "(A;OICI;FW;;;BU)");
+        var adoptedRestricted = WindowsDesktopAclSddl.Restricted(foreign, ClientSid);
+
+        Assert.Equal(DesktopAclApplyDecision.AdoptCurrent,
+            WindowsDesktopAclSddl.ClassifyApply(foreign, OriginalSddl,
+                WindowsDesktopAclSddl.Restricted(OriginalSddl, ClientSid), desktopWritable: true));
+        Assert.Equal(DesktopAclApplyDecision.NoChange,
+            WindowsDesktopAclSddl.ClassifyApply(adoptedRestricted, foreign, adoptedRestricted, desktopWritable: false));
+        Assert.Equal(DesktopAclApplyDecision.ApplyRestricted,
+            WindowsDesktopAclSddl.ClassifyApply(foreign, foreign, adoptedRestricted, desktopWritable: false));
+    }
+
+    [Fact]
+    public void CaptureDecisionCoversWritablePublicAndPersonalDesktops()
+    {
+        const string publicDesktop = @"C:\Users\Public\Desktop";
+        const string personalDesktop = @"C:\Users\alice\Desktop";
+
+        Assert.Equal(DesktopAclCaptureDecision.Capture,
+            WindowsDesktopAclSddl.ClassifyCapture(personalDesktop, personalDesktop, desktopWritable: true));
+        Assert.Equal(DesktopAclCaptureDecision.SkipPublicReadOnly,
+            WindowsDesktopAclSddl.ClassifyCapture(publicDesktop, personalDesktop, desktopWritable: false));
+        Assert.Equal(DesktopAclCaptureDecision.Reject,
+            WindowsDesktopAclSddl.ClassifyCapture(personalDesktop, personalDesktop, desktopWritable: false));
+        Assert.Equal(DesktopAclCaptureDecision.Reject,
+            WindowsDesktopAclSddl.ClassifyCapture(publicDesktop, publicDesktop, desktopWritable: false));
+        Assert.Equal(DesktopAclCaptureDecision.Reject,
+            WindowsDesktopAclSddl.ClassifyCapture(@"C:\USERS\ALICE\Desktop", personalDesktop, desktopWritable: false));
+    }
+
+    [Fact]
+    /// <summary>
+    /// Проверяет, что при перезахвате чужого writable ACL сохраняются чужие ACE и запреты,
+    /// а собственный прежний запрет для того же SID и маски не дублируется.
+    /// </summary>
+    public void RestrictedPreservesForeignAcesAndDenyWhenAdoptingWritableAcl()
+    {
+        const string foreignSid = "S-1-5-21-1111111111-2222222222-3333333333-1002";
+        var ownDeny = $"(D;OICI;0x{WindowsDesktopAclSddl.DesktopWriteMask:x};;;{ClientSid})";
+        var foreignDeny = $"(D;OICI;0x{WindowsDesktopAclSddl.DesktopWriteMask:x};;;{foreignSid})";
+        var foreign = OriginalSddl.Replace("(A;OICI;0x1301bf;;;BU)", $"{foreignDeny}(A;OICI;FW;;;BU)");
+        var withOldOwnDeny = foreign.Replace("(A;OICI;FW;;;BU)", $"{ownDeny}(A;OICI;FW;;;BU)");
+        var expected = $"{OriginalSddl[..4]}{ownDeny}{foreignDeny}" +
+            "(A;OICI;FW;;;BU)" +
+            "(A;OICIID;FA;;;SY)" +
+            "(A;OICIID;FA;;;BA)" +
+            $"(A;OICIID;FA;;;{ClientSid})";
+
+        Assert.Equal(expected, WindowsDesktopAclSddl.Restricted(foreign, ClientSid));
+        Assert.Equal(expected, WindowsDesktopAclSddl.Restricted(withOldOwnDeny, ClientSid));
+    }
+
+    [Fact]
+    public void EquivalentAndRestrictedPreserveUnchangedConditionalAce()
+    {
+        const string conditional = "(A;;0x1301bf;;;BU;(Title==\"VIP\"))";
+        var withCondition = OriginalSddl.Replace("(A;OICI;0x1301bf;;;BU)", conditional);
+        var canonicalCase = withCondition.Replace("0x1301bf", "0x1301BF");
+        var restricted = WindowsDesktopAclSddl.Restricted(withCondition, ClientSid);
+
+        Assert.True(WindowsDesktopAclSddl.Equivalent(withCondition, canonicalCase));
+        Assert.True(WindowsDesktopAclSddl.Equivalent(restricted,
+            WindowsDesktopAclSddl.Restricted(canonicalCase, ClientSid)));
+        Assert.Contains(conditional, restricted, StringComparison.Ordinal);
+        Assert.False(WindowsDesktopAclSddl.Equivalent(withCondition,
+            withCondition.Replace("\"VIP\"", "\"VIP2\"")));
+        Assert.Equal(DesktopAclApplyDecision.NoChange,
+            WindowsDesktopAclSddl.ClassifyApply(restricted, withCondition, restricted, desktopWritable: false));
+        Assert.Equal(DesktopAclRestoreDecision.RestoreOriginal,
+            WindowsDesktopAclSddl.ClassifyRestore(restricted, withCondition, restricted, desktopWritable: false));
+    }
+
+    [Fact]
+    public void ConditionalAceWithParenthesisInStringLiteralIsParsedAndPreserved()
+    {
+        const string conditional = "(A;;0x1301bf;;;BU;(Title==\"VIP)\"))";
+        var withLiteral = OriginalSddl.Replace("(A;OICI;0x1301bf;;;BU)", conditional);
+        var restricted = WindowsDesktopAclSddl.Restricted(withLiteral, ClientSid);
+
+        Assert.True(WindowsDesktopAclSddl.Equivalent(withLiteral, withLiteral));
+        Assert.Equal(
+            $"{withLiteral[..4]}(D;OICI;0x{WindowsDesktopAclSddl.DesktopWriteMask:x};;;{ClientSid})" +
+            withLiteral[4..],
+            restricted);
+        Assert.Equal(DesktopAclApplyDecision.NoChange,
+            WindowsDesktopAclSddl.ClassifyApply(restricted, withLiteral, restricted, desktopWritable: false));
+        Assert.Equal(DesktopAclRestoreDecision.RestoreOriginal,
+            WindowsDesktopAclSddl.ClassifyRestore(restricted, withLiteral, restricted, desktopWritable: false));
+    }
 }

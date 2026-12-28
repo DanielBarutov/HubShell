@@ -207,6 +207,30 @@ public sealed class WindowsDesktopAclDiagnosticsTests
     }
 
     [Fact]
+    public void OperatorMessageExplainsAclChangedAndKeepsOtherCodesMinimal()
+    {
+        var message = WindowsDesktopAclDiagnostics.DescribeFailure("acl_changed");
+        Assert.NotEqual("acl_changed", message);
+        Assert.Contains("вне HubShell", message, StringComparison.Ordinal);
+        Assert.Contains("внешним ACL", message, StringComparison.Ordinal);
+        Assert.Contains("icacls \"$env:USERPROFILE\\Desktop\" /reset", message, StringComparison.Ordinal);
+        Assert.Contains("icacls \"$env:PUBLIC\\Desktop\" /reset", message, StringComparison.Ordinal);
+        Assert.Contains("подтверждением менеджера", message, StringComparison.Ordinal);
+        Assert.Contains("записью в журнал", message, StringComparison.Ordinal);
+        Assert.Contains("остановите HubShell.Watchdog и HubShell", message, StringComparison.Ordinal);
+        Assert.Contains("desktop-acl.json", message, StringComparison.Ordinal);
+        Assert.Contains("запустите HubShell.Watchdog", message, StringComparison.Ordinal);
+        Assert.Contains("windows-restrictions.dat не удалять", message, StringComparison.Ordinal);
+
+        Assert.Equal("access_denied", WindowsDesktopAclDiagnostics.DescribeFailure("access_denied"));
+
+        var safeLine = WindowsDesktopAclDiagnostics.FormatFailure(Failure("acl_changed"));
+        Assert.Equal("reason=acl_changed hresult=0x80070005 win32=5", safeLine);
+        Assert.DoesNotContain("icacls", safeLine, StringComparison.Ordinal);
+        Assert.DoesNotContain("внешним ACL", safeLine, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void BackoffFollowsFastAttemptsThenCapsAtThirtySeconds()
     {
         var now = Start;
