@@ -143,7 +143,7 @@ public sealed class GameSavesIntegrationTests
             Assert.Equal(0, vmPower.ScheduleCalls);
             Assert.Equal(0, vmPower.RestartNowCalls);
             Assert.Equal(1, coordinatorPower.RestartNowCalls);
-            Assert.Equal(1, pendingStore.SaveCalls);
+            Assert.Equal(2, pendingStore.SaveCalls);
             Assert.Equal(GameSavesState.Uploaded, coordinator.Status.State);
             Assert.Equal("progress", File.ReadAllText(Path.Combine(share, "saves", "42", "save.dat")));
             Assert.True(vm.IsGameSavesStatusVisible);

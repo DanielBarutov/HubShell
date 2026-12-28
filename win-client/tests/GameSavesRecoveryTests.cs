@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using GameClub.Client.Application;
 using GameClub.Client.Application.Ports;
 using GameClub.Client.Domain;
@@ -77,6 +78,95 @@ public sealed class GameSavesRecoveryTests : IDisposable
         Assert.Contains(statuses, s => s.State == GameSavesState.WaitingForSaves
             && s.CountdownSeconds == 0 && s.WaitingForSaves);
         Assert.Contains(statuses, s => s.State == GameSavesState.Uploaded && !s.WaitingForSaves);
+    }
+
+    [Fact]
+    public async Task UploadOutlivingCountdownTicksDownAndRebootsWhenCopyFinishes()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var clock = new VirtualGameSavesClock();
+        var files = new ControllableGameSavesFileStore
+        {
+            CopyOverride = async (_, destination, _) =>
+            {
+                if (destination == Remote())
+                {
+                    await gate.Task;
+                }
+            },
+        };
+        var pending = new InMemoryPendingGameSavesStore();
+        var power = new FakeGameSavesPowerController();
+        var statuses = new List<GameSavesStatus>();
+        var coordinator = CreateCoordinator(files, clock, power, pending, statuses);
+        Assert.True(await coordinator.EnterSessionAsync(Settings(), new GameSavesSession("client-1", false)));
+        files.Copies.Clear();
+        File.WriteAllText(Path.Combine(_local, "save.dat"), "progress");
+        var start = clock.UtcNow;
+
+        var exit = coordinator.ExitSessionAsync(restartAfterSession: true);
+
+        Assert.False(exit.IsCompleted);
+        Assert.Equal(start + GameSavesCoordinator.RestartCountdown, clock.UtcNow);
+        Assert.Equal(0, power.RestartNowCalls);
+        Assert.False(pending.Stored?.UploadCompleted ?? false);
+        Assert.Contains(statuses, s => s.State == GameSavesState.Uploading
+            && s.CountdownSeconds == 30 && s.WaitingForSaves);
+        Assert.Contains(statuses, s => s.State == GameSavesState.Uploading
+            && s.CountdownSeconds == 15 && s.WaitingForSaves);
+        Assert.Contains(statuses, s => s.State == GameSavesState.WaitingForSaves
+            && s.CountdownSeconds == 0 && s.WaitingForSaves);
+        Assert.Single(statuses, s => s.State == GameSavesState.WaitingForSaves && s.CountdownSeconds == 0);
+
+        gate.SetResult();
+
+        await exit;
+        Assert.Equal(1, power.RestartNowCalls);
+        Assert.Null(pending.Stored);
+        Assert.Single(files.Copies);
+        Assert.Contains(statuses, s => s.State == GameSavesState.Uploaded && !s.WaitingForSaves);
+    }
+
+    [Fact]
+    public async Task CompletedUploadSurvivesClientRestartWithoutRecopyAndKeepsRemainingCountdown()
+    {
+        var clock = new VirtualGameSavesClock();
+        var files = new ControllableGameSavesFileStore
+        {
+            OnCopy = (_, _) => clock.Advance(TimeSpan.FromSeconds(10)),
+        };
+        var pendingStore = new JsonPendingGameSavesStore(_pendingFile);
+        var firstPower = new FakeGameSavesPowerController();
+        var first = CreateCoordinator(files, clock, firstPower, pendingStore);
+        Assert.True(await first.EnterSessionAsync(Settings(), new GameSavesSession("client-1", false)));
+        File.WriteAllText(Path.Combine(_local, "save.dat"), "progress");
+        clock.CancelAfterDelays = 5;
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() => first.ExitSessionAsync(restartAfterSession: true));
+
+        Assert.Equal(0, firstPower.RestartNowCalls);
+        var saved = await pendingStore.LoadAsync();
+        Assert.NotNull(saved);
+        Assert.True(saved.UploadCompleted);
+        Assert.False(saved.UploadSkipped);
+
+        clock.CancelAfterDelays = null;
+        files.Copies.Clear();
+        var secondPower = new FakeGameSavesPowerController();
+        var statuses = new List<GameSavesStatus>();
+        var restarted = CreateCoordinator(files, clock, secondPower, pendingStore, statuses);
+        var resumedAt = clock.UtcNow;
+
+        Assert.True(await restarted.ResumePendingAsync());
+
+        var expectedRemaining = (int)(saved.RestartDeadline!.Value - resumedAt).TotalSeconds;
+        Assert.Equal(15, expectedRemaining);
+        Assert.Equal(resumedAt + TimeSpan.FromSeconds(expectedRemaining), clock.UtcNow);
+        Assert.Empty(files.Copies);
+        Assert.Equal(1, secondPower.RestartNowCalls);
+        Assert.False(File.Exists(_pendingFile));
+        Assert.Contains(statuses, s => s.CountdownSeconds == expectedRemaining && !s.WaitingForSaves);
+        Assert.Contains(statuses, s => s.CountdownSeconds == 0);
     }
 
     [Fact]
@@ -219,14 +309,25 @@ public sealed class GameSavesRecoveryTests : IDisposable
         var store = new JsonPendingGameSavesStore(_pendingFile);
         var settings = Settings();
         var deadline = DateTimeOffset.Parse("2026-12-28T10:00:30Z");
-        var pending = new GameSavesPendingUpload(settings, "client-1", deadline, _share);
+        var pending = new GameSavesPendingUpload(settings, "client-1", deadline, _share, true, true);
         await store.SaveAsync(pending);
         var loaded = await store.LoadAsync();
         Assert.NotNull(loaded);
         Assert.Equal(pending.ClientId, loaded.ClientId);
         Assert.Equal(pending.RestartDeadline, loaded.RestartDeadline);
         Assert.Equal(pending.ShareRoot, loaded.ShareRoot);
+        Assert.True(loaded.UploadCompleted);
+        Assert.True(loaded.UploadSkipped);
         Assert.Equal(settings, loaded.Settings with { ProcessNames = settings.ProcessNames });
+
+        var legacy = JsonNode.Parse(await File.ReadAllTextAsync(_pendingFile))!.AsObject();
+        legacy.Remove("UploadCompleted");
+        legacy.Remove("UploadSkipped");
+        await File.WriteAllTextAsync(_pendingFile, legacy.ToJsonString());
+        var loadedLegacy = await store.LoadAsync();
+        Assert.False(loadedLegacy!.UploadCompleted);
+        Assert.False(loadedLegacy.UploadSkipped);
+
         await store.ClearAsync();
         Assert.Null(await store.LoadAsync());
 

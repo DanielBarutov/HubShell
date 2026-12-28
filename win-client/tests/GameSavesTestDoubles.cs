@@ -86,6 +86,8 @@ internal sealed class ControllableGameSavesFileStore : IGameSavesFileStore
 
     public Action<string, string>? OnCopy { get; set; }
 
+    public Func<string, string, CancellationToken, Task>? CopyOverride { get; set; }
+
     public Task CreateOrClearAsync(string directory, CancellationToken cancellationToken = default)
     {
         ClearCalls++;
@@ -103,6 +105,11 @@ internal sealed class ControllableGameSavesFileStore : IGameSavesFileStore
     {
         Copies.Add($"{source} -> {destination}");
         OnCopy?.Invoke(source, destination);
+        if (CopyOverride is not null)
+        {
+            await CopyOverride(source, destination, cancellationToken);
+            return;
+        }
         if (FailOn?.Invoke(source) == true || FailOn?.Invoke(destination) == true)
         {
             throw new IOException($"SMB недоступен: {source} -> {destination}");
