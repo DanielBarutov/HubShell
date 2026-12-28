@@ -918,6 +918,16 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
                 if (result.Ledger is { Status: V2LocalSessionStatus.Active } pendingLedger)
                 {
                     _activeV2Ledger = pendingLedger;
+                    if (_gameSavesCoordinator is not null)
+                    {
+                        _gameSavesExitStarted = false;
+                        await _gameSavesCoordinator.RestoreActiveSessionAsync(
+                            new GameSavesSession(
+                                pendingLedger.IsGuest ? null : pendingLedger.ClientId.ToString(),
+                                pendingLedger.IsGuest),
+                            cancellationToken);
+                        ApplyGameSavesStatus(_gameSavesCoordinator.Status);
+                    }
                 }
                 return;
             }
@@ -3079,6 +3089,12 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
             catch (Exception error)
             {
                 ClientLog.Exception("v2.session", error, "stop after game saves prepare failure");
+            }
+            if (_activeV2Ledger?.SessionId == ledger.SessionId)
+            {
+                _activeV2Ledger = null;
+                PublishSessionState();
+                PublishAccessState();
             }
             return false;
         }
