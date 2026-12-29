@@ -66,8 +66,8 @@ import type {
   LoyaltyPromotionPayload,
   BackendClientLoyalty,
   BackendGameSavesSettings,
-  BackendPostLoginNotificationSettings,
-  PostLoginNotificationSettingsPayload,
+  BackendWidgetNotification,
+  WidgetNotificationPayload,
 } from "./types";
 
 export class ApiError extends Error {
@@ -1129,16 +1129,30 @@ export class GameClubApi {
     });
   }
 
-  async getPostLoginNotificationSettings(): Promise<BackendPostLoginNotificationSettings> {
-    return this.request<BackendPostLoginNotificationSettings>("/post-login-notification/settings");
+  async getWidgetNotifications(): Promise<BackendWidgetNotification[]> {
+    return this.request<BackendWidgetNotification[]>("/widget-notifications");
   }
 
-  async updatePostLoginNotificationSettings(
-    settings: PostLoginNotificationSettingsPayload,
-  ): Promise<BackendPostLoginNotificationSettings> {
-    return this.request<BackendPostLoginNotificationSettings>("/post-login-notification/settings", {
+  async createWidgetNotification(payload: WidgetNotificationPayload): Promise<BackendWidgetNotification> {
+    return this.request<BackendWidgetNotification>("/widget-notifications", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async updateWidgetNotification(
+    notificationId: string,
+    payload: WidgetNotificationPayload,
+  ): Promise<BackendWidgetNotification> {
+    return this.request<BackendWidgetNotification>(`/widget-notifications/${encodeURIComponent(notificationId)}`, {
       method: "PUT",
-      body: JSON.stringify(settings),
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async deleteWidgetNotification(notificationId: string): Promise<void> {
+    await this.request<void>(`/widget-notifications/${encodeURIComponent(notificationId)}`, {
+      method: "DELETE",
     });
   }
 

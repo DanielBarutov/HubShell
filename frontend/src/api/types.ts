@@ -1167,16 +1167,20 @@ export type BackendGameSavesSettings = {
   updated_at: string;
 };
 
-export type BackendPostLoginNotificationSettings = {
+export type BackendWidgetNotification = {
+  id: string;
   enabled: boolean;
-  account_text: string;
-  guest_text: string;
+  audience_clients: boolean;
+  audience_guests: boolean;
+  duration_seconds: number;
+  text: string;
   qr_url: string;
   revision: number;
-  updated_at: string | null;
+  created_at: string;
+  updated_at: string;
 };
 
-export type PostLoginNotificationSettingsPayload = Pick<
-  BackendPostLoginNotificationSettings,
-  "enabled" | "account_text" | "guest_text" | "qr_url"
+export type WidgetNotificationPayload = Pick<
+  BackendWidgetNotification,
+  "enabled" | "audience_clients" | "audience_guests" | "duration_seconds" | "text" | "qr_url"
 >;
