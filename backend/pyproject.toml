@@ -24,6 +24,7 @@ dependencies = [
     "pyroscope-io>=1.2.4,<2",
     "httpx>=0.28.1",
     "pillow>=13,<14",
+    "qrcode>=8,<9",
 ]
 
 [dependency-groups]
