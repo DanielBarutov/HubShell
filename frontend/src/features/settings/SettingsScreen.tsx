@@ -17,7 +17,7 @@ import { BonusProgramSettings } from "./BonusProgramSettings";
 import { ClientUpdateStatus } from "./ClientUpdateStatus";
 import { GameSavesSettings } from "./GameSavesSettings";
 import { LoyaltyPromotionsSettings } from "./LoyaltyPromotionsSettings";
-import { PostLoginNotificationSettings } from "./PostLoginNotificationSettings";
+import { WidgetNotificationsSettings } from "./WidgetNotificationsSettings";
 import { RightPanel } from "../../shared/components/RightPanel";
 import { ClientGroupEditor, NotificationRuleEditor } from "./SettingsResourceEditors";
 import { ZoneWallpaperSettings } from "./ZoneWallpaperSettings";
@@ -169,7 +169,7 @@ const settingsTabs = [
   { id: "loyalty", label: "Задания", liveOnly: true },
   { id: "updates", label: "Обновления", liveOnly: true },
   { id: "game-saves", label: "Игровые сохранения", liveOnly: true },
-  { id: "login-notification", label: "Уведомление после входа", liveOnly: true },
+  { id: "widget-notifications", label: "Уведомления слева от виджета", liveOnly: true },
 ] as const;
 
 function LiveSettingsLayout({
@@ -433,8 +433,8 @@ function LiveSettingsLayout({
       <div id="settings-panel-game-saves" role="tabpanel" aria-labelledby="settings-tab-game-saves" hidden={activeTab !== "game-saves"} tabIndex={0}>
         {api && activeTab === "game-saves" && <GameSavesSettings api={api} />}
       </div>
-      <div id="settings-panel-login-notification" role="tabpanel" aria-labelledby="settings-tab-login-notification" hidden={activeTab !== "login-notification"} tabIndex={0}>
-        {api && activeTab === "login-notification" && <PostLoginNotificationSettings api={api} />}
+      <div id="settings-panel-widget-notifications" role="tabpanel" aria-labelledby="settings-tab-widget-notifications" hidden={activeTab !== "widget-notifications"} tabIndex={0}>
+        {api && activeTab === "widget-notifications" && <WidgetNotificationsSettings api={api} />}
       </div>
       </>}
     </>
