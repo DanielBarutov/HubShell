@@ -8,6 +8,8 @@ import {
 
 type Draft = PostLoginNotificationSettingsPayload;
 
+const defaultGuestText = "Бонусные рубли доступны только при входе в аккаунт.";
+
 function draftFromSettings(settings: BackendPostLoginNotificationSettings): Draft {
   return {
     enabled: settings.enabled,
@@ -62,10 +64,11 @@ export function PostLoginNotificationSettings({ api }: { api: GameClubApi }) {
     setError(null);
     setSaved(false);
     try {
+      const guestText = draft.guest_text.trim();
       const result = await api.updatePostLoginNotificationSettings({
         enabled: draft.enabled,
         account_text: draft.account_text.trim(),
-        guest_text: draft.guest_text.trim(),
+        guest_text: draft.enabled && !guestText ? defaultGuestText : guestText,
         qr_url: draft.qr_url.trim(),
       });
       setSettings(result);
@@ -134,7 +137,7 @@ export function PostLoginNotificationSettings({ api }: { api: GameClubApi }) {
                 rows={3}
                 value={draft.guest_text}
                 disabled={saving}
-                placeholder="Бонусные рубли доступны только при входе в аккаунт."
+                placeholder={defaultGuestText}
                 onChange={(event) => {
                   setDraft((current) => ({ ...current, guest_text: event.target.value }));
                   setSaved(false);

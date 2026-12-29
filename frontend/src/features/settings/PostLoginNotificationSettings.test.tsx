@@ -120,6 +120,58 @@ describe("Настройки уведомления после входа", () =
     expect(screen.getByRole("button", { name: "Сохранить настройки" })).toBeEnabled();
   });
 
+  it("подставляет текст гостя по умолчанию при включении с пустым полем", async () => {
+    const { api, get, update } = setup();
+    get.mockResolvedValueOnce({
+      enabled: false,
+      account_text: "",
+      guest_text: "",
+      qr_url: "",
+      revision: 0,
+      updated_at: null,
+    });
+    render(<PostLoginNotificationSettings api={api} />);
+    await screen.findByLabelText("Текст для аккаунта");
+    expect(screen.getByLabelText("Текст для гостя")).toHaveValue("");
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Показывать уведомление после входа" }));
+    fireEvent.change(screen.getByLabelText("Текст для аккаунта"), { target: { value: "Добро пожаловать!" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить настройки" }));
+
+    expect(await screen.findByText("Настройки сохранены")).toBeInTheDocument();
+    expect(update).toHaveBeenCalledWith({
+      enabled: true,
+      account_text: "Добро пожаловать!",
+      guest_text: "Бонусные рубли доступны только при входе в аккаунт.",
+      qr_url: "",
+    });
+    expect(screen.getByLabelText("Текст для гостя")).toHaveValue("Бонусные рубли доступны только при входе в аккаунт.");
+  });
+
+  it("не подставляет текст по умолчанию при выключенной настройке", async () => {
+    const { api, get, update } = setup();
+    get.mockResolvedValueOnce({
+      enabled: false,
+      account_text: "",
+      guest_text: "",
+      qr_url: "",
+      revision: 0,
+      updated_at: null,
+    });
+    render(<PostLoginNotificationSettings api={api} />);
+    await screen.findByLabelText("Текст для аккаунта");
+
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить настройки" }));
+
+    expect(await screen.findByText("Настройки сохранены")).toBeInTheDocument();
+    expect(update).toHaveBeenCalledWith({
+      enabled: false,
+      account_text: "",
+      guest_text: "",
+      qr_url: "",
+    });
+  });
+
   it("загружает настройки заново после ошибки загрузки", async () => {
     const { api, get } = setup();
     get.mockRejectedValueOnce(new Error("Сеть недоступна"));
