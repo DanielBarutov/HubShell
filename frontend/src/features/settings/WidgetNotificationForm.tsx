@@ -2,7 +2,6 @@ import { useState, type FormEvent } from "react";
 import {
   ApiError,
   type BackendWidgetNotification,
-  type GameClubApi,
   type WidgetNotificationPayload,
 } from "../../api";
 
@@ -36,24 +35,23 @@ function errorText(reason: unknown, fallback: string): string {
 }
 
 export function WidgetNotificationForm({
-  api,
   notification,
-  busy,
-  onSaved,
+  saving,
+  disabled,
+  onSave,
   onCancel,
 }: {
-  api: GameClubApi;
   notification: BackendWidgetNotification | null;
-  busy: boolean;
-  onSaved: (message: string) => Promise<void>;
+  saving: boolean;
+  disabled: boolean;
+  onSave: (payload: WidgetNotificationPayload) => Promise<void>;
   onCancel: () => void;
 }) {
   const [draft, setDraft] = useState<Draft>(() =>
     notification ? draftFromNotification(notification) : emptyDraft,
   );
-  const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const disabled = busy || saving;
+  const locked = disabled || saving;
 
   function updateDraft(patch: Partial<Draft>) {
     setDraft((current) => ({ ...current, ...patch }));
@@ -62,14 +60,14 @@ export function WidgetNotificationForm({
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (disabled) return;
+    if (locked) return;
     const text = draft.text.trim();
     const qrUrl = draft.qr_url.trim();
     if (!text) {
       setError("Введите текст сообщения");
       return;
     }
-    if (text.length > 512) {
+    if (Array.from(text).length > 512) {
       setError("Текст сообщения не должен превышать 512 символов");
       return;
     }
@@ -89,20 +87,12 @@ export function WidgetNotificationForm({
       text,
       qr_url: qrUrl,
     };
-    setSaving(true);
     setError(null);
     try {
-      if (notification) {
-        await api.updateWidgetNotification(notification.id, payload);
-      } else {
-        await api.createWidgetNotification(payload);
-      }
-      await onSaved(notification ? "Уведомление обновлено" : "Уведомление создано");
+      await onSave(payload);
       setDraft(emptyDraft);
     } catch (reason: unknown) {
       setError(errorText(reason, "Не удалось сохранить уведомление"));
-    } finally {
-      setSaving(false);
     }
   }
 
@@ -121,7 +111,7 @@ export function WidgetNotificationForm({
           </p>
         )}
         {notification && (
-          <button type="button" className="btn btn-ghost btn-sm ml-auto" disabled={disabled} onClick={onCancel}>
+          <button type="button" className="btn btn-ghost btn-sm ml-auto" disabled={locked} onClick={onCancel}>
             Отмена
           </button>
         )}
@@ -131,7 +121,7 @@ export function WidgetNotificationForm({
           type="checkbox"
           className="toggle toggle-sm"
           checked={draft.enabled}
-          disabled={disabled}
+          disabled={locked}
           onChange={(event) => updateDraft({ enabled: event.target.checked })}
         />
         Показывать
@@ -142,7 +132,7 @@ export function WidgetNotificationForm({
             type="checkbox"
             className="checkbox checkbox-sm"
             checked={draft.audience_clients}
-            disabled={disabled}
+            disabled={locked}
             onChange={(event) => updateDraft({ audience_clients: event.target.checked })}
           />
           Клиенты
@@ -152,7 +142,7 @@ export function WidgetNotificationForm({
             type="checkbox"
             className="checkbox checkbox-sm"
             checked={draft.audience_guests}
-            disabled={disabled}
+            disabled={locked}
             onChange={(event) => updateDraft({ audience_guests: event.target.checked })}
           />
           Гости
@@ -167,7 +157,7 @@ export function WidgetNotificationForm({
           max={86400}
           step={1}
           value={draft.duration_seconds}
-          disabled={disabled}
+          disabled={locked}
           onChange={(event) => updateDraft({ duration_seconds: Number(event.target.value) })}
         />
       </label>
@@ -177,7 +167,7 @@ export function WidgetNotificationForm({
           className="textarea textarea-sm w-full"
           rows={3}
           value={draft.text}
-          disabled={disabled}
+          disabled={locked}
           placeholder="Добро пожаловать!"
           onChange={(event) => updateDraft({ text: event.target.value })}
         />
@@ -187,7 +177,7 @@ export function WidgetNotificationForm({
         <input
           className="input input-sm w-full"
           value={draft.qr_url}
-          disabled={disabled}
+          disabled={locked}
           placeholder="https://example.com/bonus"
           onChange={(event) => updateDraft({ qr_url: event.target.value })}
         />
@@ -198,7 +188,7 @@ export function WidgetNotificationForm({
         </div>
       )}
       <div className="card-actions justify-end">
-        <button type="submit" className="btn btn-primary btn-sm" disabled={disabled}>
+        <button type="submit" className="btn btn-primary btn-sm" disabled={locked}>
           {saving ? "Сохраняем…" : notification ? "Сохранить изменения" : "Добавить уведомление"}
         </button>
       </div>

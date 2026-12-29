@@ -3,6 +3,7 @@ import {
   ApiError,
   type BackendWidgetNotification,
   type GameClubApi,
+  type WidgetNotificationPayload,
 } from "../../api";
 import { WidgetNotificationForm } from "./WidgetNotificationForm";
 
@@ -17,6 +18,7 @@ export function WidgetNotificationsSettings({ api }: { api: GameClubApi }) {
   const [items, setItems] = useState<BackendWidgetNotification[]>([]);
   const [editing, setEditing] = useState<BackendWidgetNotification | null>(null);
   const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -39,13 +41,26 @@ export function WidgetNotificationsSettings({ api }: { api: GameClubApi }) {
     return () => { active = false; };
   }, [api, reload]);
 
-  const busy = loading || deletingId !== null;
+  const busy = loading || saving || deletingId !== null;
 
-  async function handleSaved(message: string) {
-    setItems(await api.getWidgetNotifications());
-    setEditing(null);
+  async function saveNotification(payload: WidgetNotificationPayload) {
+    setSaving(true);
     setActionError(null);
-    setSavedMessage(message);
+    setSavedMessage(null);
+    try {
+      if (editing) {
+        const updated = await api.updateWidgetNotification(editing.id, payload);
+        setItems((current) => current.map((item) => item.id === updated.id ? updated : item));
+        setSavedMessage("Уведомление обновлено");
+      } else {
+        const created = await api.createWidgetNotification(payload);
+        setItems((current) => [...current, created]);
+        setSavedMessage("Уведомление создано");
+      }
+      setEditing(null);
+    } finally {
+      setSaving(false);
+    }
   }
 
   async function remove(item: BackendWidgetNotification) {
@@ -55,7 +70,7 @@ export function WidgetNotificationsSettings({ api }: { api: GameClubApi }) {
     setSavedMessage(null);
     try {
       await api.deleteWidgetNotification(item.id);
-      setItems(await api.getWidgetNotifications());
+      setItems((current) => current.filter((entry) => entry.id !== item.id));
       if (editing?.id === item.id) setEditing(null);
       setSavedMessage("Уведомление удалено");
     } catch (reason: unknown) {
@@ -143,11 +158,15 @@ export function WidgetNotificationsSettings({ api }: { api: GameClubApi }) {
             </div>
             <WidgetNotificationForm
               key={editing?.id ?? "new"}
-              api={api}
               notification={editing}
-              busy={busy}
-              onSaved={handleSaved}
-              onCancel={() => setEditing(null)}
+              saving={saving}
+              disabled={busy}
+              onSave={saveNotification}
+              onCancel={() => {
+                setEditing(null);
+                setActionError(null);
+                setSavedMessage(null);
+              }}
             />
           </>
         )}
