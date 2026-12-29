@@ -155,7 +155,11 @@ def downgrade() -> None:
     bind.execute(
         sa.insert(legacy_settings).values(
             id=1,
-            enabled=bool(account_text and guest_text),
+            enabled=bool(
+                account_text
+                and guest_text
+                and ((client_row or {}).get("enabled") or (guest_row or {}).get("enabled"))
+            ),
             account_text=account_text,
             guest_text=guest_text,
             qr_url=(client_row or {}).get("qr_url") or "",

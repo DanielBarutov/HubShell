@@ -7,6 +7,7 @@ from gameclub_backend.application.audit import AuditEvent
 from gameclub_backend.modules.widget_notifications.domain import WidgetNotification
 
 AuditBuilder = typing.Callable[[WidgetNotification], AuditEvent | None]
+BudgetValidator = typing.Callable[[list[WidgetNotification], WidgetNotification], None]
 
 
 class WidgetNotificationRepository(typing.Protocol):
@@ -20,15 +21,17 @@ class WidgetNotificationRepository(typing.Protocol):
         self,
         notification: WidgetNotification,
         audit_builder: AuditBuilder,
+        validate: BudgetValidator | None = None,
     ) -> WidgetNotification:
-        """Atomically persist a notification and its audit event."""
+        """Atomically validate, persist a notification and its audit event."""
 
     async def update_with_audit(
         self,
         notification: WidgetNotification,
         audit_builder: AuditBuilder,
+        validate: BudgetValidator | None = None,
     ) -> WidgetNotification | None:
-        """Atomically update data and audit; return None when absent."""
+        """Atomically validate, update data and audit; return None when absent."""
 
     async def delete_with_audit(
         self,

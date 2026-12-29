@@ -15,6 +15,7 @@ from gameclub_backend.application.errors import ApplicationError, ErrorCode
 from gameclub_backend.modules.auth.domain import Principal, SubjectType
 from gameclub_backend.modules.widget_notifications.application.ports import (
     AuditBuilder,
+    BudgetValidator,
     WidgetNotificationRepository,
 )
 from gameclub_backend.modules.widget_notifications.domain import (
@@ -78,11 +79,12 @@ class WidgetNotificationService:
             )
         except (TypeError, ValueError) as error:
             raise ApplicationError(ErrorCode.INVALID_ARGUMENT, str(error)) from error
-        await self._check_heartbeat_budget(notification)
         audit_builder = self._audit_builder(
             "widget_notification.created", 201, principal, request_id
         )
-        return await self._repository.create_with_audit(notification, audit_builder)
+        return await self._repository.create_with_audit(
+            notification, audit_builder, self._budget_validator()
+        )
 
     async def update(
         self,
@@ -110,16 +112,16 @@ class WidgetNotificationService:
                 duration_seconds=duration_seconds,
                 text=text,
                 qr_url=qr_url,
-                revision=existing.revision + 1,
                 updated_at=self._clock(),
             )
         except (TypeError, ValueError) as error:
             raise ApplicationError(ErrorCode.INVALID_ARGUMENT, str(error)) from error
-        await self._check_heartbeat_budget(candidate)
         audit_builder = self._audit_builder(
             "widget_notification.updated", 200, principal, request_id
         )
-        stored = await self._repository.update_with_audit(candidate, audit_builder)
+        stored = await self._repository.update_with_audit(
+            candidate, audit_builder, self._budget_validator()
+        )
         if stored is None:
             raise ApplicationError(ErrorCode.NOT_FOUND, "Widget notification not found")
         return stored
@@ -140,28 +142,38 @@ class WidgetNotificationService:
     async def enabled_notifications(self) -> list[WidgetNotification]:
         return [item for item in await self._repository.list() if item.enabled]
 
-    async def _check_heartbeat_budget(self, candidate: WidgetNotification) -> None:
-        if not candidate.enabled:
-            return
-        # shortcut: проверка до захвата блокировки репозитория; при параллельных
-        # созданиях бюджет может быть кратковременно превышен, перенести в транзакцию.
-        items = [
-            item
-            for item in await self._repository.list()
-            if item.enabled and item.id != candidate.id
-        ]
-        items.append(candidate)
-        estimated = sum(
-            len(str(item.id).encode("utf-8"))
-            + len(item.text.encode("utf-8"))
-            + len(self.qr_png(item))
-            + HEARTBEAT_OVERHEAD_BYTES
-            for item in items
-        )
-        if estimated > HEARTBEAT_BUDGET_BYTES:
-            raise ApplicationError(
-                ErrorCode.INVALID_ARGUMENT, "Widget notifications exceed heartbeat budget"
+    def _budget_validator(self) -> BudgetValidator:
+        def validate(items: list[WidgetNotification], candidate: WidgetNotification) -> None:
+            if not candidate.enabled:
+                return
+            estimated = sum(
+                len(str(item.id).encode("utf-8"))
+                + len(item.text.encode("utf-8"))
+                + len(self._render_qr_png(item.qr_url))
+                + HEARTBEAT_OVERHEAD_BYTES
+                for item in items
+                if item.enabled
             )
+            if estimated > HEARTBEAT_BUDGET_BYTES:
+                raise ApplicationError(
+                    ErrorCode.INVALID_ARGUMENT, "Widget notifications exceed heartbeat budget"
+                )
+
+        return validate
+
+    def _render_qr_png(self, qr_url: str) -> bytes:
+        if not qr_url:
+            return b""
+        try:
+            qr = qrcode.QRCode()
+            qr.add_data(qr_url)
+            qr.make(fit=True)
+            image = qr.make_image(fill_color="black", back_color="white")
+            buffer = io.BytesIO()
+            image.save(buffer, format="PNG")
+        except (DataOverflowError, ValueError, OSError):
+            return b""
+        return buffer.getvalue()
 
     def qr_png(self, notification: WidgetNotification) -> bytes:
         if not notification.qr_url:
@@ -170,17 +182,9 @@ class WidgetNotificationService:
         cached = self._qr_cache.get(key)
         if cached is not None:
             return cached
-        try:
-            qr = qrcode.QRCode()
-            qr.add_data(notification.qr_url)
-            qr.make(fit=True)
-            image = qr.make_image(fill_color="black", back_color="white")
-            buffer = io.BytesIO()
-            image.save(buffer, format="PNG")
-        except (DataOverflowError, ValueError, OSError):
-            return b""
-        png = buffer.getvalue()
-        self._qr_cache[key] = png
+        png = self._render_qr_png(notification.qr_url)
+        if png:
+            self._qr_cache[key] = png
         return png
 
     def _audit_builder(

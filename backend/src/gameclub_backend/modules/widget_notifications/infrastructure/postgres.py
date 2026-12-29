@@ -11,19 +11,27 @@ from sqlalchemy import (
     Integer,
     String,
     select,
+    text,
 )
 from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from gameclub_backend.infrastructure.audit_postgres import AuditEventModel
 from gameclub_backend.infrastructure.database import EngineProvider, begin_session, open_session
-from gameclub_backend.modules.widget_notifications.application.ports import AuditBuilder
+from gameclub_backend.modules.widget_notifications.application.ports import (
+    AuditBuilder,
+    BudgetValidator,
+)
 from gameclub_backend.modules.widget_notifications.domain import (
     MAX_QR_URL_LENGTH,
     MAX_TEXT_LENGTH,
     WidgetNotification,
     from_stored,
 )
+
+# Общий ключ сериализует проверку бюджета heartbeat для всех записей таблицы.
+HEARTBEAT_ADVISORY_LOCK_KEY = 750_105_2026
 
 
 class WidgetNotificationBase(DeclarativeBase):
@@ -106,13 +114,34 @@ class PostgresWidgetNotificationRepository:
             model = await session.get(WidgetNotificationModel, notification_id)
             return model.to_domain() if model is not None else None
 
+    @staticmethod
+    async def _lock_heartbeat_budget(session: AsyncSession) -> None:
+        await session.execute(
+            text("SELECT pg_advisory_xact_lock(:key)"),
+            {"key": HEARTBEAT_ADVISORY_LOCK_KEY},
+        )
+
+    @staticmethod
+    async def _read_all(session: AsyncSession) -> list[WidgetNotification]:
+        rows = await session.scalars(
+            select(WidgetNotificationModel).order_by(
+                WidgetNotificationModel.created_at,
+                WidgetNotificationModel.id,
+            )
+        )
+        return [row.to_domain() for row in rows]
+
     async def create_with_audit(
         self,
         notification: WidgetNotification,
         audit_builder: AuditBuilder,
+        validate: BudgetValidator | None = None,
     ) -> WidgetNotification:
         async with open_session(self._engine_provider) as session:
             async with begin_session(session):
+                await self._lock_heartbeat_budget(session)
+                if validate is not None:
+                    validate(await self._read_all(session) + [notification], notification)
                 model = WidgetNotificationModel.from_domain(notification)
                 session.add(model)
                 await session.flush()
@@ -125,9 +154,11 @@ class PostgresWidgetNotificationRepository:
         self,
         notification: WidgetNotification,
         audit_builder: AuditBuilder,
+        validate: BudgetValidator | None = None,
     ) -> WidgetNotification | None:
         async with open_session(self._engine_provider) as session:
             async with begin_session(session):
+                await self._lock_heartbeat_budget(session)
                 # FOR UPDATE сериализует параллельные обновления одной записи.
                 result = await session.execute(
                     select(WidgetNotificationModel)
@@ -140,6 +171,11 @@ class PostgresWidgetNotificationRepository:
                 existing = model.to_domain()
                 if existing.data_equal(notification):
                     return existing
+                if validate is not None:
+                    others = [
+                        item for item in await self._read_all(session) if item.id != notification.id
+                    ]
+                    validate(others + [notification], notification)
                 for field in (
                     "enabled",
                     "audience_clients",
