@@ -120,6 +120,12 @@ public partial class MainWindow : Window
     private async void MainWindowClosed(object? sender, EventArgs args)
     {
         SetAccessGateBackground(null);
+        var notificationQr = this.FindControl<Image>("PostLoginNotificationQr");
+        (notificationQr?.Source as Bitmap)?.Dispose();
+        if (notificationQr is not null)
+        {
+            notificationQr.Source = null;
+        }
         _widgetAnimation?.Stop();
         _accountHistoryWindow?.Close();
         ViewModel.PropertyChanged -= ViewModelPropertyChanged;
@@ -159,6 +165,41 @@ public partial class MainWindow : Window
         {
             Dispatcher.UIThread.Post(() => ApplyHostWindowMode());
         }
+
+        if (args.PropertyName is nameof(MainViewModel.PostLoginNotificationQrPng)
+            or nameof(MainViewModel.IsPostLoginNotificationVisible)
+            or nameof(MainViewModel.HasPostLoginNotificationQr))
+        {
+            Dispatcher.UIThread.Post(ApplyPostLoginNotificationQr);
+        }
+    }
+
+    private void ApplyPostLoginNotificationQr()
+    {
+        var image = this.FindControl<Image>("PostLoginNotificationQr");
+        if (image is null)
+        {
+            return;
+        }
+
+        Bitmap? bitmap = null;
+        var png = ViewModel.IsPostLoginNotificationVisible ? ViewModel.PostLoginNotificationQrPng : null;
+        if (png is { Length: > 0 })
+        {
+            try
+            {
+                using var stream = new MemoryStream(png);
+                bitmap = new Bitmap(stream);
+            }
+            catch (Exception)
+            {
+                // Повреждённый PNG не должен скрывать текст уведомления.
+            }
+        }
+
+        var previous = image.Source as Bitmap;
+        image.Source = bitmap;
+        previous?.Dispose();
     }
 
     private void RecordKeyActivity(object? sender, KeyEventArgs args)

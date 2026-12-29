@@ -284,7 +284,15 @@ public sealed partial class V2GrpcBackendClient :
                     restrictions.RestoreShortcutLayout,
                     restrictions.BlockChromeDownloads,
                     restrictions.CleanChromeProfile)
-                : null);
+                : null,
+            PostLoginNotification: response.PostLoginNotification is { } notification
+                ? new PostLoginNotificationSettingsSnapshot(
+                    notification.Enabled,
+                    notification.AccountText,
+                    notification.GuestText,
+                    notification.AccountQrPng.ToByteArray(),
+                    notification.Revision)
+                : PostLoginNotificationSettingsSnapshot.Disabled);
     }
 
     public async Task<DateTimeOffset?> RequestMaintenanceLiftAsync(

@@ -772,6 +772,33 @@
       <Button.Styles><Style Selector="Button:pointerover /template/ Grid#CompactHudSurface"><Setter Property="Opacity" Value="0.85"/></Style></Button.Styles>
     </Button>
 
+    <Border Name="PostLoginNotificationPanel"
+            IsVisible="{Binding IsPostLoginNotificationVisible}"
+            Background="{DynamicResource CardBackgroundBrush}"
+            BorderBrush="{DynamicResource PortalAccentBrush}"
+            BorderThickness="1"
+            CornerRadius="12"
+            Padding="14,12"
+            Margin="16,12"
+            HorizontalAlignment="Stretch"
+            VerticalAlignment="Top"
+            BoxShadow="0 6 18 0 #66000000">
+      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="14">
+        <TextBlock Text="{Binding PostLoginNotificationText}"
+                   Foreground="{DynamicResource PrimaryTextBrush}"
+                   FontSize="14"
+                   TextWrapping="Wrap"
+                   VerticalAlignment="Center"/>
+        <Image Name="PostLoginNotificationQr"
+               Grid.Column="1"
+               Width="120"
+               Height="120"
+               Stretch="Uniform"
+               IsVisible="{Binding HasPostLoginNotificationQr}"
+               VerticalAlignment="Center"/>
+      </Grid>
+    </Border>
+
   </Grid>
   </Border>
 </Window>

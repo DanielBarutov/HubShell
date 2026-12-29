@@ -16,7 +16,8 @@ public sealed record WorkstationHeartbeatSnapshot(
     WindowsRestrictionsSnapshot? WindowsRestrictions = null,
     bool MaintenanceLiftEnabled = false,
     IReadOnlyList<CustomGameProcessSnapshot>? CustomGameProcesses = null,
-    GameSavesSettingsSnapshot? GameSaves = null);
+    GameSavesSettingsSnapshot? GameSaves = null,
+    PostLoginNotificationSettingsSnapshot? PostLoginNotification = null);
 
 public sealed record CustomGameProcessSnapshot(
     string GameKey,

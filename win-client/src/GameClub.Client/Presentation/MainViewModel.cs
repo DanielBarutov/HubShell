@@ -123,6 +123,22 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
     private GameSavesSettingsSnapshot? _gameSavesSettings;
     private string _gameSavesStatus = string.Empty;
     private bool _gameSavesExitStarted;
+    private readonly TimeSpan _postLoginNotificationDuration;
+    private PostLoginNotificationSettingsSnapshot _postLoginSettings =
+        PostLoginNotificationSettingsSnapshot.Disabled;
+    private CancellationTokenSource? _postLoginNotificationLifetime;
+    private bool _isPostLoginNotificationActive;
+    private string _postLoginNotificationText = string.Empty;
+    private byte[]? _postLoginNotificationQrPng;
+
+    public bool IsPostLoginNotificationVisible => _isPostLoginNotificationActive
+        && !string.IsNullOrWhiteSpace(_postLoginNotificationText)
+        && !IsAccessLocked
+        && !IsMaintenanceMode;
+    public string PostLoginNotificationText => _postLoginNotificationText;
+    public byte[]? PostLoginNotificationQrPng => _postLoginNotificationQrPng;
+    public bool HasPostLoginNotificationQr =>
+        IsPostLoginNotificationVisible && _postLoginNotificationQrPng is { Length: > 0 };
 
     public MainViewModel(
         ClientSessionCoordinator session,
@@ -143,8 +159,10 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         IV2SessionTransferGateway? v2TransferGateway = null,
         Func<string?>? sessionStartBlocker = null,
         Func<bool>? prepareMaintenanceDesktop = null,
-        GameSavesCoordinator? gameSavesCoordinator = null)
+        GameSavesCoordinator? gameSavesCoordinator = null,
+        TimeSpan? postLoginNotificationDuration = null)
     {
+        _postLoginNotificationDuration = postLoginNotificationDuration ?? TimeSpan.FromSeconds(20);
         _session = session;
         _gameSavesCoordinator = gameSavesCoordinator;
         _sessionStartBlocker = sessionStartBlocker;
@@ -2670,7 +2688,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         Action<WorkstationHeartbeatSnapshot>? onWindowsRestrictionsReceived = null,
         Func<string?, string?>? readStartupUpdateReason = null,
         Action<IReadOnlyList<CustomGameProcessSnapshot>>? onCustomGameProcessesReceived = null,
-        Action<GameSavesSettingsSnapshot>? onGameSavesReceived = null) =>
+        Action<GameSavesSettingsSnapshot>? onGameSavesReceived = null,
+        Action<PostLoginNotificationSettingsSnapshot>? onPostLoginNotificationReceived = null) =>
         string.IsNullOrWhiteSpace(DeviceId)
             ? Task.CompletedTask
             : _session.RunWorkstationHeartbeatLoopAsync(
@@ -2702,6 +2721,11 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
                 {
                     _gameSavesSettings = snapshot;
                     onGameSavesReceived?.Invoke(snapshot);
+                },
+                settings =>
+                {
+                    _postLoginSettings = settings;
+                    onPostLoginNotificationReceived?.Invoke(settings);
                 });
 
     public void ApplyHeartbeatConnectionState(ClientConnectionState state)
@@ -3143,6 +3167,59 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         PublishSessionState();
         PublishAccessState();
         PublishPortalState();
+        ShowPostLoginNotification(ledger.IsGuest);
+    }
+
+    private void ShowPostLoginNotification(bool isGuest)
+    {
+        CancelPostLoginNotification();
+        var content = _postLoginSettings.SelectContent(isGuest);
+        if (content is null || IsAccessLocked || IsMaintenanceMode)
+        {
+            return;
+        }
+
+        var lifetime = new CancellationTokenSource();
+        _postLoginNotificationLifetime = lifetime;
+        _postLoginNotificationText = content.Text;
+        _postLoginNotificationQrPng = content.QrPng;
+        _isPostLoginNotificationActive = true;
+        PublishPostLoginNotification();
+        _ = ClearPostLoginNotificationAsync(lifetime);
+    }
+
+    private void CancelPostLoginNotification()
+    {
+        _postLoginNotificationLifetime?.Cancel();
+        _postLoginNotificationLifetime?.Dispose();
+        _postLoginNotificationLifetime = null;
+        _isPostLoginNotificationActive = false;
+        _postLoginNotificationText = string.Empty;
+        _postLoginNotificationQrPng = null;
+        PublishPostLoginNotification();
+    }
+
+    private async Task ClearPostLoginNotificationAsync(CancellationTokenSource lifetime)
+    {
+        try
+        {
+            await Task.Delay(_postLoginNotificationDuration, lifetime.Token);
+            if (!lifetime.IsCancellationRequested && ReferenceEquals(_postLoginNotificationLifetime, lifetime))
+            {
+                CancelPostLoginNotification();
+            }
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
+        {
+        }
+    }
+
+    private void PublishPostLoginNotification()
+    {
+        OnPropertyChanged(nameof(IsPostLoginNotificationVisible));
+        OnPropertyChanged(nameof(PostLoginNotificationText));
+        OnPropertyChanged(nameof(PostLoginNotificationQrPng));
+        OnPropertyChanged(nameof(HasPostLoginNotificationQr));
     }
 
     private void OpenV2PasswordReset()
@@ -3239,6 +3316,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
     {
         _sessionNotificationLifetime?.Cancel();
         _sessionNotificationLifetime?.Dispose();
+        _postLoginNotificationLifetime?.Cancel();
+        _postLoginNotificationLifetime?.Dispose();
         await _lifetime.CancelAsync();
         try
         {
@@ -3293,6 +3372,17 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         OnPropertyChanged(nameof(AccessMessage));
         OnPropertyChanged(nameof(AccessTitle));
         OnPropertyChanged(nameof(AccessSubtitle));
+        if (IsAccessLocked || IsMaintenanceMode)
+        {
+            if (_isPostLoginNotificationActive)
+            {
+                CancelPostLoginNotification();
+            }
+        }
+        else
+        {
+            PublishPostLoginNotification();
+        }
     }
 
     private void SetPortalSnapshot(ClientPortalSnapshot snapshot)
