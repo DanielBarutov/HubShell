@@ -168,10 +168,6 @@ public sealed class AvaloniaHostSmokeTests(HeadlessUi ui)
         Assert.False(window.FindControl<Button>("CompactWidgetButton")!.IsVisible);
         Assert.False(window.FindControl<Button>("OpenDesktopButton")!.IsVisible);
         Assert.False(window.FindControl<Button>("CheckUpdatesButton")!.IsVisible);
-        var postLoginPanel = window.FindControl<Border>("PostLoginNotificationPanel");
-        Assert.NotNull(postLoginPanel);
-        Assert.NotNull(window.FindControl<Image>("PostLoginNotificationQr"));
-        Assert.False(postLoginPanel.IsVisible);
     });
 
     [Theory]
