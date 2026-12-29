@@ -17,7 +17,11 @@ public sealed record WorkstationHeartbeatSnapshot(
     bool MaintenanceLiftEnabled = false,
     IReadOnlyList<CustomGameProcessSnapshot>? CustomGameProcesses = null,
     GameSavesSettingsSnapshot? GameSaves = null,
-    PostLoginNotificationSettingsSnapshot? PostLoginNotification = null);
+    IReadOnlyList<WidgetNotificationSnapshot>? WidgetNotifications = null)
+{
+    public IReadOnlyList<WidgetNotificationSnapshot> WidgetNotifications { get; init; } =
+        WidgetNotifications ?? [];
+}
 
 public sealed record CustomGameProcessSnapshot(
     string GameKey,

@@ -175,7 +175,7 @@ public sealed class ClientSessionCoordinator
         Func<string?, string?>? readStartupUpdateReason = null,
         Action<IReadOnlyList<CustomGameProcessSnapshot>>? onCustomGameProcessesReceived = null,
         Action<GameSavesSettingsSnapshot>? onGameSavesReceived = null,
-        Action<PostLoginNotificationSettingsSnapshot>? onPostLoginNotificationReceived = null)
+        Action<IReadOnlyList<WidgetNotificationSnapshot>>? onWidgetNotificationsReceived = null)
     {
         ClientConnectionState? lastLoggedHeartbeatState = null;
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(10));
@@ -234,9 +234,9 @@ public sealed class ClientSessionCoordinator
                 {
                     onGameSavesReceived?.Invoke(heartbeat.GameSaves);
                 }
-                if (heartbeat.PostLoginNotification is not null)
+                if (heartbeat.WidgetNotifications is not null)
                 {
-                    onPostLoginNotificationReceived?.Invoke(heartbeat.PostLoginNotification);
+                    onWidgetNotificationsReceived?.Invoke(heartbeat.WidgetNotifications);
                 }
                 if (heartbeat.SessionSnapshot is not null)
                 {
