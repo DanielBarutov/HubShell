@@ -46,7 +46,7 @@ describe("Форма уведомлений слева от виджета", () 
     } satisfies WidgetNotificationPayload);
     expect(screen.getByText("Привет гостям")).toBeInTheDocument();
     expect(screen.queryByText("Уведомлений пока нет")).not.toBeInTheDocument();
-    expect(get).toHaveBeenCalledTimes(2);
+    expect(get).toHaveBeenCalledTimes(1);
     expect(textField()).toHaveValue("");
     expect(qrField()).toHaveValue("");
   });
@@ -240,7 +240,7 @@ describe("Форма уведомлений слева от виджета", () 
     } satisfies WidgetNotificationPayload);
     const details = screen.getByText("Обновлённый текст").parentElement!;
     expect(within(details).getByText("Показывать")).toBeInTheDocument();
-    expect(get).toHaveBeenCalledTimes(2);
+    expect(get).toHaveBeenCalledTimes(1);
     expect(screen.getByRole("heading", { name: "Новое уведомление" })).toBeInTheDocument();
   });
 

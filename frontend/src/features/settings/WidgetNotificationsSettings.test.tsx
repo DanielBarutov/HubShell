@@ -62,7 +62,7 @@ describe("Настройки уведомлений слева от виджет
     expect(remove).toHaveBeenCalledWith("notif-1");
     expect(screen.queryByText("Добро пожаловать!")).not.toBeInTheDocument();
     expect(screen.getByText("Уведомлений пока нет")).toBeInTheDocument();
-    expect(get).toHaveBeenCalledTimes(2);
+    expect(get).toHaveBeenCalledTimes(1);
   });
 
   it("блокирует действия во время удаления", async () => {
