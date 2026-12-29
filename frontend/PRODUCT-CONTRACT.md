@@ -601,7 +601,9 @@ device-команду `system.restart` на `/api/workstations/{workstation_id}/
   Настройка одна на клуб: включение показа, текст для аккаунта, текст для гостя
   и необязательная ссылка для QR-кода. QR-код используется только в уведомлении
   аккаунта, гостю показывается только текст. Перед отправкой `account_text`,
-  `guest_text` и `qr_url` обрезаются.
+  `guest_text` и `qr_url` обрезаются. При включённой настройке с пустым
+  `guest_text` отправляется фраза по умолчанию «Бонусные рубли доступны только
+  при входе в аккаунт.».
 - Чтение и запись идут через `GET /api/v1/post-login-notification/settings` и
   `PUT /api/v1/post-login-notification/settings` с правом `settings.manage`.
   Тело записи содержит `enabled`, `account_text`, `guest_text`, `qr_url`;
