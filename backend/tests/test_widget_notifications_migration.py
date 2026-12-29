@@ -175,6 +175,18 @@ async def test_migration_upgrade_transfers_legacy_settings_and_downgrade_restore
             [],
             id="both_texts_blank",
         ),
+        pytest.param(
+            True,
+            "Клиентам",
+            "Гостям",
+            "https://example.com:notaport/",
+            1,
+            [
+                ("Клиентам", True, False, "", 1, True),
+                ("Гостям", False, True, "", 1, True),
+            ],
+            id="invalid_port_qr",
+        ),
     ],
 )
 async def test_migration_handles_legacy_edge_cases(
@@ -213,3 +225,50 @@ async def test_migration_handles_legacy_edge_cases(
         )
     ).all()
     assert rows == expected
+
+
+@pytest.mark.parametrize(
+    "rows,expected_enabled",
+    [
+        pytest.param([("Гостю", False, True, True, 1)], False, id="guests_only"),
+        pytest.param([("Клиенту", True, False, False, 2)], False, id="clients_only"),
+        pytest.param(
+            [("Клиенту", True, False, True, 2), ("Гостю", False, True, True, 3)],
+            True,
+            id="both_texts",
+        ),
+    ],
+)
+async def test_migration_downgrade_requires_both_texts_for_enabled(
+    rows: list[tuple[str, bool, bool, bool, int]],
+    expected_enabled: bool,
+    legacy_schema,
+) -> None:
+    """Проверяет, что downgrade включает старую настройку только при наличии обоих текстов."""
+    connection = legacy_schema
+    await connection.run_sync(_run_migration, "upgrade")
+    for step, (message, clients, guests, enabled, revision) in enumerate(rows):
+        timestamp = NOW + datetime.timedelta(seconds=step)
+        await connection.execute(
+            text("""
+            INSERT INTO widget_notifications
+                (id, enabled, audience_clients, audience_guests, duration_seconds,
+                 text, qr_url, revision, created_at, updated_at)
+            VALUES (:id, :enabled, :clients, :guests, 20, :message, '', :revision, :ts, :ts)
+            """),
+            {
+                "id": uuid.uuid4(),
+                "enabled": enabled,
+                "clients": clients,
+                "guests": guests,
+                "message": message,
+                "revision": revision,
+                "ts": timestamp,
+            },
+        )
+    await connection.run_sync(_run_migration, "downgrade")
+    result = await connection.execute(
+        text("SELECT enabled, account_text, guest_text FROM post_login_notification_settings")
+    )
+    legacy = result.mappings().one()
+    assert legacy["enabled"] is expected_enabled

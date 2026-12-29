@@ -21,7 +21,12 @@ pytestmark = [pytest.mark.postgres, pytest.mark.integration]
 
 
 def _pg_body(**changes: object) -> dict[str, object]:
-    return body(text="Текст из PostgreSQL", qr_url="https://example.com/pg", **changes)
+    values: dict[str, object] = {
+        "text": "Текст из PostgreSQL",
+        "qr_url": "https://example.com/pg",
+    }
+    values.update(changes)
+    return body(**values)
 
 
 async def test_postgres_repository_crud_audit_race_and_legacy_qr() -> None:
