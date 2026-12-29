@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Globalization;
 using System.Runtime.CompilerServices;
@@ -123,22 +124,12 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
     private GameSavesSettingsSnapshot? _gameSavesSettings;
     private string _gameSavesStatus = string.Empty;
     private bool _gameSavesExitStarted;
-    private readonly TimeSpan _postLoginNotificationDuration;
-    private PostLoginNotificationSettingsSnapshot _postLoginSettings =
-        PostLoginNotificationSettingsSnapshot.Disabled;
-    private CancellationTokenSource? _postLoginNotificationLifetime;
-    private bool _isPostLoginNotificationActive;
-    private string _postLoginNotificationText = string.Empty;
-    private byte[]? _postLoginNotificationQrPng;
+    private readonly SynchronizationContext? _uiSynchronizationContext = SynchronizationContext.Current;
+    private readonly Dictionary<string, CancellationTokenSource> _widgetNotificationTimers = new();
+    private IReadOnlyList<WidgetNotificationSnapshot> _widgetNotificationSnapshot = [];
 
-    public bool IsPostLoginNotificationVisible => _isPostLoginNotificationActive
-        && !string.IsNullOrWhiteSpace(_postLoginNotificationText)
-        && !IsAccessLocked
-        && !IsMaintenanceMode;
-    public string PostLoginNotificationText => _postLoginNotificationText;
-    public byte[]? PostLoginNotificationQrPng => _postLoginNotificationQrPng;
-    public bool HasPostLoginNotificationQr =>
-        IsPostLoginNotificationVisible && _postLoginNotificationQrPng is { Length: > 0 };
+    public ObservableCollection<WidgetNotificationItem> ActiveWidgetNotifications { get; } = [];
+    public bool HasActiveWidgetNotifications => ActiveWidgetNotifications.Count > 0;
 
     public MainViewModel(
         ClientSessionCoordinator session,
@@ -159,10 +150,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         IV2SessionTransferGateway? v2TransferGateway = null,
         Func<string?>? sessionStartBlocker = null,
         Func<bool>? prepareMaintenanceDesktop = null,
-        GameSavesCoordinator? gameSavesCoordinator = null,
-        TimeSpan? postLoginNotificationDuration = null)
+        GameSavesCoordinator? gameSavesCoordinator = null)
     {
-        _postLoginNotificationDuration = postLoginNotificationDuration ?? TimeSpan.FromSeconds(20);
         _session = session;
         _gameSavesCoordinator = gameSavesCoordinator;
         _sessionStartBlocker = sessionStartBlocker;
@@ -2689,7 +2678,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         Func<string?, string?>? readStartupUpdateReason = null,
         Action<IReadOnlyList<CustomGameProcessSnapshot>>? onCustomGameProcessesReceived = null,
         Action<GameSavesSettingsSnapshot>? onGameSavesReceived = null,
-        Action<PostLoginNotificationSettingsSnapshot>? onPostLoginNotificationReceived = null) =>
+        Action<IReadOnlyList<WidgetNotificationSnapshot>>? onWidgetNotificationsReceived = null) =>
         string.IsNullOrWhiteSpace(DeviceId)
             ? Task.CompletedTask
             : _session.RunWorkstationHeartbeatLoopAsync(
@@ -2722,10 +2711,10 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
                     _gameSavesSettings = snapshot;
                     onGameSavesReceived?.Invoke(snapshot);
                 },
-                settings =>
+                notifications =>
                 {
-                    _postLoginSettings = settings;
-                    onPostLoginNotificationReceived?.Invoke(settings);
+                    _widgetNotificationSnapshot = notifications;
+                    onWidgetNotificationsReceived?.Invoke(notifications);
                 });
 
     public void ApplyHeartbeatConnectionState(ClientConnectionState state)
@@ -3167,59 +3156,98 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         PublishSessionState();
         PublishAccessState();
         PublishPortalState();
-        ShowPostLoginNotification(ledger.IsGuest);
+        ShowWidgetNotifications(ledger.IsGuest);
     }
 
-    private void ShowPostLoginNotification(bool isGuest)
+    private void ShowWidgetNotifications(bool isGuest)
     {
-        CancelPostLoginNotification();
-        var content = _postLoginSettings.SelectContent(isGuest);
-        if (content is null || IsAccessLocked || IsMaintenanceMode)
+        ClearWidgetNotifications();
+        if (IsAccessLocked || IsMaintenanceMode)
         {
             return;
         }
 
-        var lifetime = new CancellationTokenSource();
-        _postLoginNotificationLifetime = lifetime;
-        _postLoginNotificationText = content.Text;
-        _postLoginNotificationQrPng = content.QrPng;
-        _isPostLoginNotificationActive = true;
-        PublishPostLoginNotification();
-        _ = ClearPostLoginNotificationAsync(lifetime);
+        foreach (var snapshot in _widgetNotificationSnapshot)
+        {
+            var audienceMatches = isGuest ? snapshot.AudienceGuests : snapshot.AudienceClients;
+            if (!audienceMatches || string.IsNullOrWhiteSpace(snapshot.Text))
+            {
+                continue;
+            }
+            var durationSeconds = Math.Max(1u, snapshot.DurationSeconds);
+            var lifetime = new CancellationTokenSource();
+            if (!_widgetNotificationTimers.TryAdd(snapshot.Id, lifetime))
+            {
+                lifetime.Dispose();
+                continue;
+            }
+            ActiveWidgetNotifications.Add(new WidgetNotificationItem(
+                snapshot.Id,
+                snapshot.Text,
+                snapshot.QrPng is { Length: > 0 } ? snapshot.QrPng : null,
+                durationSeconds));
+            _ = HideWidgetNotificationAfterDelayAsync(snapshot.Id, durationSeconds, lifetime);
+        }
+        OnPropertyChanged(nameof(HasActiveWidgetNotifications));
     }
 
-    private void CancelPostLoginNotification()
+    public void DismissWidgetNotification(string id)
     {
-        _postLoginNotificationLifetime?.Cancel();
-        _postLoginNotificationLifetime?.Dispose();
-        _postLoginNotificationLifetime = null;
-        _isPostLoginNotificationActive = false;
-        _postLoginNotificationText = string.Empty;
-        _postLoginNotificationQrPng = null;
-        PublishPostLoginNotification();
+        if (!_widgetNotificationTimers.Remove(id, out var lifetime))
+        {
+            return;
+        }
+        lifetime.Cancel();
+        lifetime.Dispose();
+        var item = ActiveWidgetNotifications.FirstOrDefault(item => item.Id == id);
+        if (item is null)
+        {
+            return;
+        }
+        ActiveWidgetNotifications.Remove(item);
+        OnPropertyChanged(nameof(HasActiveWidgetNotifications));
     }
 
-    private async Task ClearPostLoginNotificationAsync(CancellationTokenSource lifetime)
+    public void MarkWidgetNotificationInterested(string id)
+    {
+        if (_widgetNotificationTimers.TryGetValue(id, out var lifetime))
+        {
+            lifetime.Cancel();
+        }
+    }
+
+    private async Task HideWidgetNotificationAfterDelayAsync(
+        string id, uint durationSeconds, CancellationTokenSource lifetime)
     {
         try
         {
-            await Task.Delay(_postLoginNotificationDuration, lifetime.Token);
-            if (!lifetime.IsCancellationRequested && ReferenceEquals(_postLoginNotificationLifetime, lifetime))
+            await Task.Delay(TimeSpan.FromSeconds(durationSeconds), lifetime.Token);
+            if (_uiSynchronizationContext is { } context && context != SynchronizationContext.Current)
             {
-                CancelPostLoginNotification();
+                context.Post(_ => DismissWidgetNotification(id), null);
+                return;
             }
+            DismissWidgetNotification(id);
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
         {
         }
     }
 
-    private void PublishPostLoginNotification()
+    private void ClearWidgetNotifications()
     {
-        OnPropertyChanged(nameof(IsPostLoginNotificationVisible));
-        OnPropertyChanged(nameof(PostLoginNotificationText));
-        OnPropertyChanged(nameof(PostLoginNotificationQrPng));
-        OnPropertyChanged(nameof(HasPostLoginNotificationQr));
+        foreach (var lifetime in _widgetNotificationTimers.Values)
+        {
+            lifetime.Cancel();
+            lifetime.Dispose();
+        }
+        _widgetNotificationTimers.Clear();
+        if (ActiveWidgetNotifications.Count == 0)
+        {
+            return;
+        }
+        ActiveWidgetNotifications.Clear();
+        OnPropertyChanged(nameof(HasActiveWidgetNotifications));
     }
 
     private void OpenV2PasswordReset()
@@ -3316,8 +3344,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
     {
         _sessionNotificationLifetime?.Cancel();
         _sessionNotificationLifetime?.Dispose();
-        _postLoginNotificationLifetime?.Cancel();
-        _postLoginNotificationLifetime?.Dispose();
+        ClearWidgetNotifications();
         await _lifetime.CancelAsync();
         try
         {
@@ -3374,14 +3401,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         OnPropertyChanged(nameof(AccessSubtitle));
         if (IsAccessLocked || IsMaintenanceMode)
         {
-            if (_isPostLoginNotificationActive)
-            {
-                CancelPostLoginNotification();
-            }
-        }
-        else
-        {
-            PublishPostLoginNotification();
+            ClearWidgetNotifications();
         }
     }
 
