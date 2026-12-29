@@ -150,12 +150,14 @@ def downgrade() -> None:
     client_row = next((row for row in rows if row["audience_clients"]), None)
     guest_row = next((row for row in rows if row["audience_guests"]), None)
     sources = [row for row in (client_row, guest_row) if row is not None]
+    account_text = (client_row or {}).get("text") or ""
+    guest_text = (guest_row or {}).get("text") or ""
     bind.execute(
         sa.insert(legacy_settings).values(
             id=1,
-            enabled=any(row["enabled"] for row in sources),
-            account_text=(client_row or {}).get("text") or "",
-            guest_text=(guest_row or {}).get("text") or "",
+            enabled=bool(account_text and guest_text),
+            account_text=account_text,
+            guest_text=guest_text,
             qr_url=(client_row or {}).get("qr_url") or "",
             revision=max((int(row["revision"]) for row in sources), default=0),
             updated_at=max((row["updated_at"] for row in sources), default=None),

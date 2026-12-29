@@ -17,7 +17,11 @@ from gameclub_backend.modules.widget_notifications.application.ports import (
     AuditBuilder,
     WidgetNotificationRepository,
 )
-from gameclub_backend.modules.widget_notifications.domain import WidgetNotification
+from gameclub_backend.modules.widget_notifications.domain import (
+    HEARTBEAT_BUDGET_BYTES,
+    HEARTBEAT_OVERHEAD_BYTES,
+    WidgetNotification,
+)
 
 
 class WidgetNotificationService:
@@ -74,6 +78,7 @@ class WidgetNotificationService:
             )
         except (TypeError, ValueError) as error:
             raise ApplicationError(ErrorCode.INVALID_ARGUMENT, str(error)) from error
+        await self._check_heartbeat_budget(notification)
         audit_builder = self._audit_builder(
             "widget_notification.created", 201, principal, request_id
         )
@@ -105,10 +110,12 @@ class WidgetNotificationService:
                 duration_seconds=duration_seconds,
                 text=text,
                 qr_url=qr_url,
+                revision=existing.revision + 1,
                 updated_at=self._clock(),
             )
         except (TypeError, ValueError) as error:
             raise ApplicationError(ErrorCode.INVALID_ARGUMENT, str(error)) from error
+        await self._check_heartbeat_budget(candidate)
         audit_builder = self._audit_builder(
             "widget_notification.updated", 200, principal, request_id
         )
@@ -132,6 +139,29 @@ class WidgetNotificationService:
 
     async def enabled_notifications(self) -> list[WidgetNotification]:
         return [item for item in await self._repository.list() if item.enabled]
+
+    async def _check_heartbeat_budget(self, candidate: WidgetNotification) -> None:
+        if not candidate.enabled:
+            return
+        # shortcut: проверка до захвата блокировки репозитория; при параллельных
+        # созданиях бюджет может быть кратковременно превышен, перенести в транзакцию.
+        items = [
+            item
+            for item in await self._repository.list()
+            if item.enabled and item.id != candidate.id
+        ]
+        items.append(candidate)
+        estimated = sum(
+            len(str(item.id).encode("utf-8"))
+            + len(item.text.encode("utf-8"))
+            + len(self.qr_png(item))
+            + HEARTBEAT_OVERHEAD_BYTES
+            for item in items
+        )
+        if estimated > HEARTBEAT_BUDGET_BYTES:
+            raise ApplicationError(
+                ErrorCode.INVALID_ARGUMENT, "Widget notifications exceed heartbeat budget"
+            )
 
     def qr_png(self, notification: WidgetNotification) -> bytes:
         if not notification.qr_url:

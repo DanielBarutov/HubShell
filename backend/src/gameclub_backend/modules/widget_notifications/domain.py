@@ -12,6 +12,8 @@ MAX_QR_URL_BYTES = 1024
 MIN_DURATION_SECONDS = 1
 MAX_DURATION_SECONDS = 86400
 MIGRATION_DURATION_SECONDS = 20
+HEARTBEAT_BUDGET_BYTES = 1_000_000
+HEARTBEAT_OVERHEAD_BYTES = 256
 
 
 def _validate_text(value: str, field: str) -> None:
@@ -32,6 +34,10 @@ def validate_qr_url(value: str) -> None:
         parsed = urlsplit(value)
         if parsed.scheme not in ("http", "https") or not parsed.hostname:
             raise ValueError("qr_url must be an absolute HTTP or HTTPS URL with a host")
+        try:
+            _ = parsed.port
+        except ValueError as error:
+            raise ValueError("qr_url has an invalid port") from error
 
 
 @dataclasses.dataclass(frozen=True)
