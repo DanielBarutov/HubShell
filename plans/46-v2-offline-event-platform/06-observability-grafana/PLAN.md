@@ -327,3 +327,30 @@ Compose-конфига) и проверка JSON дашборда.
 `faststream_*_created` в Prometheus и отображение новых панелей в Grafana после
 перезапуска — нужен стенд; исторические серии не чистились и уйдут по retention.
 Метрики брокера Kafka (exporter, lag, диск) в задачу не входят.
+
+## CP-039 — 2026-12-29: метрики Prometheus для live-слотов (TASK-106)
+
+Выполнено:
+
+- `deploy/observability/prometheus.yml`: пять прикладных job переведены с
+  `static_configs` на `dns_sd_configs` с именами базового сервиса и слотов
+  `-a`/`-b`, своими портами `9108`–`9111` и `refresh_interval: 30s`; `instance`
+  берётся из `__meta_dns_name`. Docker DNS отдаёт только работающие контейнеры,
+  поэтому локальный стек находит базовые имена, live-стек находит слоты, а
+  остановленный фоновый слот не оставляет постоянную down-цель;
+- `deploy/observability/grafana/dashboards/v2-platform.json`: regex логов
+  контейнеров `v2-server-outbox`, `v2-client-facts`, `v2-confirmed-analytics`
+  допускает суффикс слота `-[ab]`;
+- `DOCKER.md`: предупреждение об observability live-слота обновлено.
+
+Проверено: `promtool check config` для нового `prometheus.yml` — SUCCESS;
+`python3 scripts/check-compose.py` — OK; JSON дашборда парсится;
+`git diff --check` — OK. Из контейнера Prometheus имена активных слотов
+`backend-http-a/-b:9111`, `backend-grpc-a/-b:9111`, `v2-server-outbox-a:9108`,
+`v2-client-facts-a:9109`, `v2-confirmed-analytics-a:9110` отдают `/metrics`
+`200 OK`, а остановленный `v2-server-outbox-b:9108` не резолвится, поэтому
+DNS SD не создаст для него down-цель.
+
+Не проверено: живой scrape после синхронизации конфига на сервере и
+перезапуска Prometheus; на сервере продолжает работать прежний конфиг с
+базовыми именами.

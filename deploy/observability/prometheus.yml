@@ -8,21 +8,51 @@ scrape_configs:
       - targets: ["prometheus:9090"]
 
   - job_name: v2-server-outbox
-    static_configs:
-      - targets: ["v2-server-outbox:9108"]
+    dns_sd_configs:
+      - names: ["v2-server-outbox", "v2-server-outbox-a", "v2-server-outbox-b"]
+        type: A
+        port: 9108
+        refresh_interval: 30s
+    relabel_configs:
+      - source_labels: [__meta_dns_name]
+        target_label: instance
 
   - job_name: v2-client-facts
-    static_configs:
-      - targets: ["v2-client-facts:9109"]
+    dns_sd_configs:
+      - names: ["v2-client-facts", "v2-client-facts-a", "v2-client-facts-b"]
+        type: A
+        port: 9109
+        refresh_interval: 30s
+    relabel_configs:
+      - source_labels: [__meta_dns_name]
+        target_label: instance
 
   - job_name: v2-confirmed-analytics
-    static_configs:
-      - targets: ["v2-confirmed-analytics:9110"]
+    dns_sd_configs:
+      - names: ["v2-confirmed-analytics", "v2-confirmed-analytics-a", "v2-confirmed-analytics-b"]
+        type: A
+        port: 9110
+        refresh_interval: 30s
+    relabel_configs:
+      - source_labels: [__meta_dns_name]
+        target_label: instance
 
   - job_name: backend-http
-    static_configs:
-      - targets: ["backend-http:9111"]
+    dns_sd_configs:
+      - names: ["backend-http", "backend-http-a", "backend-http-b"]
+        type: A
+        port: 9111
+        refresh_interval: 30s
+    relabel_configs:
+      - source_labels: [__meta_dns_name]
+        target_label: instance
 
   - job_name: backend-grpc
-    static_configs:
-      - targets: ["backend-grpc:9111"]
+    dns_sd_configs:
+      - names: ["backend-grpc", "backend-grpc-a", "backend-grpc-b"]
+        type: A
+        port: 9111
+        refresh_interval: 30s
+    relabel_configs:
+      - source_labels: [__meta_dns_name]
+        target_label: instance

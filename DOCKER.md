@@ -233,6 +233,5 @@ admin-сокета прокси прерывает переключение. П�
 
 Предупреждение: реальные проверки HAProxy/Compose с PostgreSQL и Kafka, а также
 native Windows-клиент N−1 с долгоживущими каналами ещё не проведены; до этого
-live-режим не включать. Observability в live-слоте не перенастроена: Prometheus
-targets в `deploy/observability/prometheus.yml` указывают на базовые имена
-`backend-http`/`backend-grpc` и V2-обработчиков.
+live-режим не включать. Observability в live-слоте: Prometheus находит активные
+сервисы и слоты через DNS SD по базовым именам и вариантам `-a`/`-b`.
