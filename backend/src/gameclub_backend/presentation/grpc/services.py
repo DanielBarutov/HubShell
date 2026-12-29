@@ -39,6 +39,9 @@ from gameclub_backend.modules.eventing_v2.application.transfer_commit import V2T
 from gameclub_backend.modules.eventing_v2.application.transfer_start import V2TransferStartService
 from gameclub_backend.modules.game_saves.application.ports import GameSavesSettingsProvider
 from gameclub_backend.modules.notifications.application.service import NotificationRuleService
+from gameclub_backend.modules.post_login_notification.application.ports import (
+    PostLoginNotificationSettingsProvider,
+)
 from gameclub_backend.modules.reservations.application.ports import ReservationEntryLookup
 from gameclub_backend.modules.sessions.application.v2_transfer import (
     V2TransferCheckpoint,
@@ -749,6 +752,7 @@ class DeviceControlGrpcService(device_control_service_pb2_grpc.DeviceControlServ
         notifications: NotificationRuleService | None = None,
         game_processes: DeviceGameProcessesProvider | None = None,
         game_saves: GameSavesSettingsProvider | None = None,
+        post_login_notification: PostLoginNotificationSettingsProvider | None = None,
     ) -> None:
         self._service = service
         self._token_service = token_service
@@ -757,6 +761,7 @@ class DeviceControlGrpcService(device_control_service_pb2_grpc.DeviceControlServ
         self._notifications = notifications
         self._game_processes = game_processes
         self._game_saves = game_saves
+        self._post_login_notification = post_login_notification
 
     async def GetHealth(
         self,
@@ -902,6 +907,11 @@ class DeviceControlGrpcService(device_control_service_pb2_grpc.DeviceControlServ
             else ()
         )
         saves = await self._game_saves.current_settings() if self._game_saves is not None else None
+        notification = (
+            await self._post_login_notification.current_settings()
+            if self._post_login_notification is not None
+            else None
+        )
         return device_control_service_pb2.DeviceHeartbeatResponse(
             game_saves=device_control_service_pb2.GameSavesSettings(
                 enabled=saves.enabled if saves is not None else False,
@@ -909,6 +919,17 @@ class DeviceControlGrpcService(device_control_service_pb2_grpc.DeviceControlServ
                 local_path=saves.local_path if saves is not None else "",
                 process_names=list(saves.process_names) if saves is not None else [],
                 revision=saves.revision if saves is not None else 0,
+            ),
+            post_login_notification=device_control_service_pb2.PostLoginNotificationSettings(
+                enabled=notification.enabled if notification is not None else False,
+                account_text=notification.account_text if notification is not None else "",
+                guest_text=notification.guest_text if notification is not None else "",
+                account_qr_png=(
+                    self._post_login_notification.account_qr_png(notification)
+                    if notification is not None and self._post_login_notification is not None
+                    else b""
+                ),
+                revision=notification.revision if notification is not None else 0,
             ),
             windows_restrictions=device_control_service_pb2.WindowsRestrictions(
                 version=workstation.windows_restrictions.version(
