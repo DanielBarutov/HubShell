@@ -2567,5 +2567,206 @@ class LiveSwitchTests(LiveFixture):
         self.assertEqual(json.loads(self.server._live_state_path.read_bytes())["slot"], "a")
 
 
+class MaintenanceLiveTests(LiveFixture):
+    def setUp(self):
+        super().setUp()
+        self.previous_images = self.images
+        self.images = {
+            key: value.replace("sha256:", "sha256:1") for key, value in self.previous_images.items()
+        }
+        self.server.images = self.images
+        self.server.environment = dict(os.environ, **self.images)
+        inverse = {value: key for key, value in self.previous_images.items()}
+        for item in self.config["services"].values():
+            if item.get("image") in inverse:
+                item["image"] = self.images[inverse[item["image"]]]
+        self.slot_images = {"a": self.images, "b": self.images}
+        self.previous_state = {
+            "schemaVersion": 1,
+            "slot": "b",
+            "release_id": "old-release",
+            "images": self.previous_images,
+            "env_sha256": hashlib.sha256(b"SECRET=value\n").hexdigest(),
+            "config_sha256": self.server._config_sha256(self.config),
+            "infra_images": {
+                "edge-proxy": "haproxy:3", "postgres": "postgres:16", "redis": "redis:7",
+            },
+            "topics": ["v2.server.outbox", "v2.client.facts"],
+            "db_revision": "20261227_120000_head",
+            "draining": None,
+        }
+        self.compat = {
+            "backendProtocol": 3,
+            "databaseRevision": "20261229_010700_head",
+            "v2Topics": ["v2.server.outbox", "v2.client.facts", "v2.new.topic"],
+        }
+        self.server._live_state_path.parent.mkdir(parents=True, exist_ok=True)
+        write_json(self.server._live_state_path, self.previous_state)
+        self.server._live_backups.mkdir(parents=True, exist_ok=True)
+        (self.server._live_backups / "old.dump").write_bytes(b"old")
+        self.running = sorted(
+            {"edge-proxy", "postgres", "redis"}
+            | set(self.server._slot_services("a"))
+            | set(self.server._slot_services("b"))
+        )
+
+    def compose_run(self, *args, **kwargs):
+        result = super().compose_run(*args, **kwargs)
+        if args[:4] == ("exec", "-T", "backend-http-a", "printenv"):
+            return subprocess.CompletedProcess(args, 0, stdout=b"release-2\n")
+        return result
+
+    def maintain(self, counts=None, free=MIN_LIVE_FREE_BYTES + 1):
+        if counts is not None:
+            self.idle_counts = iter(counts)
+        with (
+            patch.dict(os.environ, {LIVE_FLAG: "1"}),
+            patch("server_deployment.compute_compatibility", return_value=self.compat),
+            patch("server_deployment.shutil.disk_usage", return_value=SimpleNamespace(free=free)),
+        ):
+            return self.server.maintenance_live("release-2", self.smoke)
+
+    def test_happy_path_orders_checks_backups_migration_up_and_writes_state(self):
+        state = self.maintain()
+        self.assertEqual(
+            [action[0] for action in self.actions],
+            [
+                "config", "exec", "ps", "stop", "exec", "backup", "backup", "run", "exec",
+                "run", "run", "up", "exec", "ps", "ps", "ps", "ps", "exec", "exec", "exec",
+                "exec", "exec", "exec", "smoke",
+            ],
+        )
+        services = ("edge-proxy", *self.server._slot_services("a"), *self.server._slot_services("b"))
+        self.assertEqual(self.actions[3], ("stop", "--timeout", "30", *services))
+        self.assertEqual(self.actions[1][-1], "SELECT count(*) FROM gaming_sessions WHERE status = 'active'")
+        self.assertEqual(self.actions[4][-1], "SELECT count(*) FROM gaming_sessions WHERE status = 'active'")
+        self.assertEqual(self.backup_kwargs, [{"directory": self.server._live_backups}] * 2)
+        self.assertEqual(
+            self.actions[7], ("run", "--rm", "--no-deps", "backend-migrate")
+        )
+        self.assertIn("SELECT version_num FROM alembic_version", self.actions[8])
+        self.assertEqual(self.actions[9], ("run", "--rm", "--no-deps", "steam-guest-init"))
+        self.assertEqual(
+            self.actions[10],
+            ("run", "--rm", "--no-deps", "--user", "root", "--entrypoint", "sh", "edge-proxy",
+             "-c", "printf '%s' 'a' > /etc/haproxy/live/active"),
+        )
+        self.assertEqual(
+            list(self.actions[11][self.actions[11].index("edge-proxy") + 1 :]),
+            [f"{role}-a" for role in SLOT_WEB + SLOT_BACKGROUND],
+        )
+        self.assertEqual(
+            json.loads((self.root / "live-migration-started.json").read_bytes()),
+            {"images": self.images, "live": True},
+        )
+        self.assertTrue(list(self.root.glob("live-backups-aborted-*")))
+        self.assertEqual(
+            state,
+            {
+                "schemaVersion": 1,
+                "slot": "a",
+                "release_id": "release-2",
+                "images": self.images,
+                "env_sha256": hashlib.sha256(b"SECRET=value\n").hexdigest(),
+                "config_sha256": self.server._config_sha256(self.config),
+                "infra_images": self.previous_state["infra_images"],
+                "topics": self.compat["v2Topics"],
+                "db_revision": self.compat["databaseRevision"],
+                "draining": None,
+            },
+        )
+        self.assertEqual(json.loads(self.server._live_state_path.read_bytes()), state)
+        self.assertEqual(
+            json.loads((self.root / "live-stage.json").read_bytes()),
+            {
+                "release_id": "release-2", "images": self.images, "backup_restore_verified": True,
+                "ready": True, "live": True, "slot": "a",
+            },
+        )
+        self.assertEqual(
+            json.loads(self.server._operation_path.read_bytes()),
+            {
+                "release_id": "release-2",
+                "from_slot": "b",
+                "from_release_id": "old-release",
+                "from_images": self.previous_images,
+                "to_slot": "a",
+                "to_images": self.images,
+                "phase": "completed",
+                "sessions": None,
+            },
+        )
+
+    def test_active_session_blocks_before_mutations(self):
+        with self.assertRaisesRegex(MaintenanceBlocked, "активные сессии"):
+            self.maintain(counts=[b"1\n"])
+        self.assertEqual([action[0] for action in self.actions], ["config", "exec"])
+        self.assertFalse((self.root / "live-migration-started.json").exists())
+        self.assertEqual(json.loads(self.server._live_state_path.read_bytes()), self.previous_state)
+
+    def test_racing_session_restores_running_services_without_backups_or_marker(self):
+        with self.assertRaisesRegex(MaintenanceBlocked, "активные сессии"):
+            self.maintain(counts=[b"0\n", b"1\n"])
+        self.assertEqual(
+            self.actions[-1],
+            ("start", "edge-proxy", *self.server._slot_services("a"), *self.server._slot_services("b")),
+        )
+        self.assertNotIn("backup", [action[0] for action in self.actions])
+        self.assertFalse((self.root / "live-migration-started.json").exists())
+
+    def test_error_before_marker_restores_running_services(self):
+        with patch.object(self.server, "backup", side_effect=RuntimeError("backup failed")):
+            with self.assertRaisesRegex(RuntimeError, "backup failed"):
+                self.maintain()
+        self.assertEqual(
+            self.actions[-1],
+            ("start", "edge-proxy", *self.server._slot_services("a"), *self.server._slot_services("b")),
+        )
+        self.assertFalse((self.root / "live-migration-started.json").exists())
+        self.assertNotIn("backend-migrate", [arg for action in self.actions for arg in action])
+
+    def test_error_after_marker_stops_new_services_and_blocks_retry(self):
+        with patch.object(self, "smoke", side_effect=RuntimeError("smoke failed")):
+            with self.assertRaisesRegex(RuntimeError, "smoke failed"):
+                self.maintain()
+        self.assertEqual(
+            self.actions[-1],
+            ("stop", "--timeout", "30", "edge-proxy", *self.server._slot_services("a")),
+        )
+        self.assertNotIn("start", [action[0] for action in self.actions])
+        self.assertTrue((self.root / "live-migration-started.json").exists())
+        self.assertEqual(json.loads(self.server._live_state_path.read_bytes()), self.previous_state)
+        before = len(self.actions)
+        with self.assertRaisesRegex(MaintenanceBlocked, "Незавершённая миграция"):
+            self.maintain()
+        self.assertEqual(self.actions[before:], [("config", "--format", "json")])
+        self.assertEqual(
+            json.loads((self.root / "live-migration-started.json").read_bytes()),
+            {"images": self.images, "live": True},
+        )
+
+    def test_maintenance_accepts_changed_revision_topics_env_config_and_infra(self):
+        self.server.env_file.write_bytes(b"SECRET=value\nEXTRA=2\n")
+        self.config["services"]["redis"]["image"] = "redis:8"
+        self.config["services"]["backend-http-a"]["environment"] = {"MODE": "other"}
+        state = self.maintain()
+        self.assertEqual(state["db_revision"], self.compat["databaseRevision"])
+        self.assertEqual(state["topics"], self.compat["v2Topics"])
+        self.assertEqual(state["env_sha256"], hashlib.sha256(b"SECRET=value\nEXTRA=2\n").hexdigest())
+        self.assertEqual(state["config_sha256"], self.server._config_sha256(self.config))
+        self.assertEqual(state["infra_images"]["redis"], "redis:8")
+        self.assertNotEqual(state["db_revision"], self.previous_state["db_revision"])
+        self.assertNotEqual(state["topics"], self.previous_state["topics"])
+        self.assertNotEqual(state["env_sha256"], self.previous_state["env_sha256"])
+        self.assertNotEqual(state["config_sha256"], self.previous_state["config_sha256"])
+        self.assertNotEqual(state["infra_images"], self.previous_state["infra_images"])
+
+    def test_invalid_live_state_blocks_before_mutations(self):
+        write_json(self.server._live_state_path, {"schemaVersion": 1, "slot": "z"})
+        with self.assertRaisesRegex(MaintenanceBlocked, "Некорректное состояние live-слота"):
+            self.maintain()
+        self.assertEqual([action[0] for action in self.actions], ["config"])
+
+
 if __name__ == "__main__":
     unittest.main()

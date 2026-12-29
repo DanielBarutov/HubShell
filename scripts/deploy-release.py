@@ -25,6 +25,7 @@ from server_deployment import (
     LIVE_STAGE,
     ComposeServer,
     MaintenanceBlocked,
+    active_session_ids,
     ensure_no_unfinished_migrations,
 )
 
@@ -282,6 +283,8 @@ def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
     unfinished_operation = "Незавершённая live-операция не соответствует активному слоту."
     operation = None
     job = root / version
+    repository = Path(__file__).resolve().parents[1]
+    maintenance = False
     resume_prepared = False
     resume_finalizing = False
     resume_rolling_back = False
@@ -395,12 +398,19 @@ def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
         mirror = mirror_directory()
         previous_bundle = download_release(previous, mirror, args.public_key)
         bundle = download_release(version, mirror, args.public_key)
-        validate_live_pair(previous_bundle, bundle)
+        resuming = bool(operation and operation.get("phase") not in {"completed", "rolled_back"})
+        maintenance = not resuming and not active_session_ids(
+            repository, args.env_file, previous_bundle["server"]["images"]
+        )
+        if not maintenance:
+            try:
+                validate_live_pair(previous_bundle, bundle)
+            except ValueError as error:
+                raise MaintenanceBlocked(str(error)) from None
     # shortcut: commit-addressed ids are checked against the signed commit; tag ids rely on signed releaseId.
     if version.startswith("commit-") and version != f"commit-{bundle['server']['commit']}":
         raise ValueError("Signed release does not match the requested commit.")
     gui_component(bundle["client"])
-    repository = Path(__file__).resolve().parents[1]
     images = bundle["server"]["images"]
     if job.is_symlink():
         raise ValueError("CD job cannot be a symlink")
@@ -467,6 +477,8 @@ def deploy_live(args, root: Path, *, prepare: bool = False) -> None:
                 smoke()
             else:
                 server.prepare_live(version, smoke)
+        elif maintenance:
+            server.maintenance_live(version, smoke)
         elif resume_rolling_back or resume_committing or not report.exists():
             server.update_live(version, smoke)
         else:

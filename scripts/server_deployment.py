@@ -38,6 +38,14 @@ GRPC_HEALTH = (
 )
 
 
+def active_session_ids(repository: Path, env_file: Path, images: dict[str, str]) -> set[str]:
+    """Query active sessions through the working hubshell Compose before checkout changes it."""
+    server = ComposeServer(
+        repository, env_file, repository, images, live=True, state_root=repository
+    )
+    return server._active_session_ids()
+
+
 class MaintenanceBlocked(ValueError):
     """An actionable refusal with a fixed, safe-to-log message."""
 
@@ -784,6 +792,120 @@ class ComposeServer:
             },
         )
         return state
+
+    def maintenance_live(self, release_id: str, smoke) -> dict:
+        self._require_live_enabled()
+        config = self._load_config()
+        self._validate_live_config(config)
+        self._ensure_no_unfinished_migration()
+        if not self._live_state_path.exists():
+            raise MaintenanceBlocked("Live-слот не подготовлен.")
+        try:
+            state = json.loads(self._live_state_path.read_bytes())
+        except (ValueError, OSError, RecursionError):
+            raise MaintenanceBlocked("Некорректное состояние live-слота.") from None
+        if (
+            not isinstance(state, dict)
+            or state.get("schemaVersion") != 1
+            or state.get("slot") not in {"a", "b"}
+            or not isinstance(state.get("release_id"), str)
+            or not isinstance(state.get("images"), dict)
+            or set(state["images"]) != set(self.images)
+        ):
+            raise MaintenanceBlocked("Некорректное состояние live-слота.")
+        self._require_resources()
+
+        services = ("edge-proxy", *self._slot_services("a"), *self._slot_services("b"))
+        self._require_idle()
+        running = set(self.run("ps", "--status", "running", "--services").stdout.decode().split())
+        if running - config["services"].keys():
+            raise MaintenanceBlocked("У рабочего стека есть сервисы вне выбранного Compose.")
+        # No schema or dump rollback after the marker; only previously running services come back.
+        try:
+            self.run("stop", "--timeout", "30", *services)
+            self._require_idle()
+            if self._live_backups.exists():
+                try:
+                    self._live_backups.rename(
+                        self.job / ("live-backups-aborted-" + uuid.uuid4().hex)
+                    )
+                except OSError:
+                    raise MaintenanceBlocked("Не удалось подготовить каталог live-бэкапов.") from None
+            self.backup("postgres", "gameclub", "gameclub", directory=self._live_backups)
+            self.backup("steam-guest-postgres", "steam_guest", "steam_guest", directory=self._live_backups)
+            write_json(self.job / "live-migration-started.json", {"images": self.images, "live": True})
+        except Exception:
+            self.run("start", *(name for name in services if name in running))
+            raise
+
+        self.run("run", "--rm", "--no-deps", "backend-migrate")
+        compatibility = compute_compatibility(self.repository)
+        revision = self._db_revision()
+        if revision != compatibility["databaseRevision"]:
+            raise MaintenanceBlocked("Ревизия БД не совпадает с целевым образом.")
+        self.run("run", "--rm", "--no-deps", "steam-guest-init")
+
+        slot_a = self._slot_services("a")
+        try:
+            self.run(
+                "run", "--rm", "--no-deps", "--user", "root", "--entrypoint", "sh", "edge-proxy",
+                "-c", "printf '%s' 'a' > /etc/haproxy/live/active",
+            )
+            self.run(
+                "up", "-d", "--no-deps", "--pull", "never",
+                "--wait", "--wait-timeout", "180", "edge-proxy", *slot_a,
+            )
+            self._slot_ready("a", release_id)
+            deadline = time.monotonic() + 30
+            while True:
+                try:
+                    self._proxy_verify_active("a")
+                    break
+                except MaintenanceBlocked:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise
+                    time.sleep(min(1.0, remaining))
+            self._background_ready()
+            smoke()
+        except Exception:
+            self.run("stop", "--timeout", "30", "edge-proxy", *slot_a)
+            raise
+
+        new_state = {
+            "schemaVersion": 1,
+            "slot": "a",
+            "release_id": release_id,
+            "images": self.images,
+            "env_sha256": self._env_sha256(),
+            "config_sha256": self._config_sha256(config),
+            "infra_images": self._infra_images(config),
+            "topics": compatibility["v2Topics"],
+            "db_revision": revision,
+            "draining": None,
+        }
+        write_json(self._live_state_path, new_state)
+        write_json(
+            self.job / LIVE_STAGE,
+            {
+                "release_id": release_id, "images": self.images, "backup_restore_verified": True,
+                "ready": True, "live": True, "slot": "a",
+            },
+        )
+        write_json(
+            self._operation_path,
+            {
+                "release_id": release_id,
+                "from_slot": state["slot"],
+                "from_release_id": state["release_id"],
+                "from_images": state["images"],
+                "to_slot": "a",
+                "to_images": self.images,
+                "phase": "completed",
+                "sessions": None,
+            },
+        )
+        return new_state
 
     def _active_session_ids(self) -> set[str]:
         try:

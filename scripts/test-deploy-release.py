@@ -814,6 +814,22 @@ class FakeLiveServer:
         )
         return result
 
+    def maintenance_live(self, version, smoke):
+        result = self._stage("maintenance_live", version, smoke)
+        write_json(
+            self.state_root / "live-state.json",
+            {"schemaVersion": 1, "slot": "a", "release_id": version, "images": self.images},
+        )
+        write_json(
+            self.job / LIVE_STAGE,
+            {"release_id": version, "images": self.images, "ready": True, "live": True, "slot": "a"},
+        )
+        write_json(
+            self.state_root / "live-operation.json",
+            {"release_id": version, "to_slot": "a", "phase": "completed"},
+        )
+        return result
+
     def update_idle(self, smoke):
         self.calls.append(("update_idle",))
 
@@ -834,6 +850,9 @@ class DeployLiveTests(unittest.TestCase):
         self.mirror_calls = 0
         self.downloads = []
         self.fail_next = False
+        self.active_sessions = {"11111111-1111-1111-1111-111111111111"}
+        self.session_probes = 0
+        self.session_probe_images = []
         self.checkout = Mock()
         self.persist = Mock()
         self.sync = Mock()
@@ -876,6 +895,11 @@ class DeployLiveTests(unittest.TestCase):
             self.servers.append(server)
             return server
 
+        def sessions(repository, env_file, images):
+            self.session_probes += 1
+            self.session_probe_images.append(images)
+            return self.active_sessions
+
         return patch.dict(
             deploy_live.__globals__,
             {
@@ -883,6 +907,7 @@ class DeployLiveTests(unittest.TestCase):
                 "mirror_directory": mirror,
                 "checkout_release": self.checkout,
                 "ComposeServer": compose,
+                "active_session_ids": sessions,
                 "JsonApi": lambda *unused, **kwargs: self.backend,
                 "persist_images": self.persist,
                 "subprocess": types.SimpleNamespace(run=self.sync),
@@ -1835,6 +1860,61 @@ class DeployLiveTests(unittest.TestCase):
                     self.checkout.assert_not_called()
                     self.persist.assert_not_called()
                     self.sync.assert_not_called()
+
+
+    def test_zero_sessions_selects_maintenance_with_incompatible_pair_and_publishes(self):
+        self.write_state()
+        self.active_sessions = set()
+        self.new["server"]["compatibility"]["databaseRevision"] = "rev2"
+        self.new["server"]["compatibility"]["v2Topics"] = ["v2.client-events", "v2.new.topic"]
+        with self.patches():
+            deploy_live(self.args, self.root)
+        self.assertEqual(self.downloads, [("v-old", self.mirror), ("v-new", self.mirror)])
+        self.assertEqual(self.session_probes, 1)
+        self.assertEqual(self.session_probe_images, [self.old["server"]["images"]])
+        self.assertEqual(self.servers[0].calls, [("maintenance_live", "v-new")])
+        self.checkout.assert_called_once()
+        self.assert_published("v-new")
+
+    def test_active_sessions_select_rolling_for_compatible_pair(self):
+        self.write_state()
+        with self.patches():
+            deploy_live(self.args, self.root)
+        self.assertEqual(self.servers[0].calls, [("update_live", "v-new")])
+        self.assertEqual(self.backend.ready_checks, 1)
+        self.assert_published("v-new")
+
+    def test_active_sessions_with_changed_revision_block_with_reason_without_mutations(self):
+        self.write_state()
+        self.new["server"]["compatibility"]["databaseRevision"] = "rev2"
+        with self.patches():
+            with self.assertRaisesRegex(
+                MaintenanceBlocked, "Live deployment requires unchanged database revision"
+            ):
+                deploy_live(self.args, self.root)
+        self.assertEqual(self.downloads, [("v-old", self.mirror), ("v-new", self.mirror)])
+        self.checkout.assert_not_called()
+        self.assertEqual(self.servers, [])
+        self.persist.assert_not_called()
+        self.sync.assert_not_called()
+        self.assertFalse((self.root / "v-new").exists())
+        self.assertEqual(
+            json.loads((self.root / "live-state.json").read_bytes())["release_id"], "v-old"
+        )
+
+    def test_pending_operation_uses_update_live_not_maintenance(self):
+        self.write_state()
+        self.active_sessions = set()
+        write_json(
+            self.root / "live-operation.json",
+            {"release_id": "v-new", "from_slot": "a", "from_release_id": "v-old",
+             "to_slot": "b", "phase": "rolling_back"},
+        )
+        with self.patches():
+            deploy_live(self.args, self.root)
+        self.assertEqual(self.session_probes, 0)
+        self.assertEqual(self.servers[0].calls, [("update_live", "v-new")])
+        self.assert_published("v-new")
 
 
 class RequestedDeploymentModeTests(unittest.TestCase):
