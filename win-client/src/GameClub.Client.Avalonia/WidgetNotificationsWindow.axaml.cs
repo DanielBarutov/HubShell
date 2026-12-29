@@ -196,7 +196,7 @@ public partial class WidgetNotificationsWindow : Window
         foreach (var actions in list.GetVisualDescendants().OfType<WrapPanel>()
                      .Where(panel => panel.Classes.Contains("notification-actions")))
         {
-            actions.Orientation = narrow ? Orientation.Vertical : Orientation.Horizontal;
+            actions.Orientation = compact ? Orientation.Vertical : Orientation.Horizontal;
             actions.ItemSpacing = narrow ? 4 : 8;
             actions.LineSpacing = narrow ? 4 : 6;
         }
@@ -205,20 +205,20 @@ public partial class WidgetNotificationsWindow : Window
         {
             var isClose = button.Classes.Contains("notification-close");
             button.Padding = isClose
-                ? new Thickness(0, narrow ? 2 : 0)
-                : narrow ? new Thickness(2, 4) : new Thickness(10, 6);
-            button.FontSize = narrow ? 10 : 14;
-            button.MinHeight = narrow ? 26 : 30;
-            button.HorizontalAlignment = narrow ? HorizontalAlignment.Stretch : HorizontalAlignment.Center;
+                ? new Thickness(0, compact ? 2 : 0)
+                : narrow ? new Thickness(2, 4) : compact ? new Thickness(6, 4) : new Thickness(10, 6);
+            button.FontSize = narrow ? 10 : compact ? 12 : 14;
+            button.MinHeight = narrow ? 26 : compact ? 28 : 30;
+            button.HorizontalAlignment = compact ? HorizontalAlignment.Stretch : HorizontalAlignment.Center;
             if (isClose)
             {
-                if (narrow)
+                if (compact)
                 {
                     button.Width = double.NaN;
-                    button.Height = 28;
+                    button.Height = narrow ? 28 : 32;
                     if (button.Content is TextBlock closeText)
                     {
-                        closeText.FontSize = 16;
+                        closeText.FontSize = narrow ? 16 : 18;
                     }
                 }
                 else
@@ -233,7 +233,7 @@ public partial class WidgetNotificationsWindow : Window
             }
             else if (button.Tag is string label)
             {
-                if (narrow)
+                if (compact)
                 {
                     if (button.Content is not TextBlock)
                     {
