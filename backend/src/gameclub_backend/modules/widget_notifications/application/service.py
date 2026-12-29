@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import datetime
 import io
@@ -143,16 +144,26 @@ class WidgetNotificationService:
         return [item for item in await self._repository.list() if item.enabled]
 
     def _budget_validator(self) -> BudgetValidator:
-        def validate(items: list[WidgetNotification], candidate: WidgetNotification) -> None:
+        async def validate(items: list[WidgetNotification], candidate: WidgetNotification) -> None:
             if not candidate.enabled:
                 return
+            saved = [item for item in items if item.enabled]
+            pngs = await asyncio.gather(
+                *(self._saved_qr_png(item) for item in saved),
+                asyncio.to_thread(self._render_qr_png, candidate.qr_url),
+            )
+            saved_pngs = pngs[:-1]
             estimated = sum(
                 len(str(item.id).encode("utf-8"))
                 + len(item.text.encode("utf-8"))
-                + len(self._render_qr_png(item.qr_url))
+                + len(png)
                 + HEARTBEAT_OVERHEAD_BYTES
-                for item in items
-                if item.enabled
+                for item, png in zip(saved, saved_pngs, strict=True)
+            ) + (
+                len(str(candidate.id).encode("utf-8"))
+                + len(candidate.text.encode("utf-8"))
+                + len(pngs[-1])
+                + HEARTBEAT_OVERHEAD_BYTES
             )
             if estimated > HEARTBEAT_BUDGET_BYTES:
                 raise ApplicationError(
@@ -160,6 +171,18 @@ class WidgetNotificationService:
                 )
 
         return validate
+
+    async def _saved_qr_png(self, item: WidgetNotification) -> bytes:
+        if not item.qr_url:
+            return b""
+        key = (item.id, item.revision)
+        cached = self._qr_cache.get(key)
+        if cached is not None:
+            return cached
+        png = await asyncio.to_thread(self._render_qr_png, item.qr_url)
+        if png:
+            self._qr_cache[key] = png
+        return png
 
     def _render_qr_png(self, qr_url: str) -> bytes:
         if not qr_url:

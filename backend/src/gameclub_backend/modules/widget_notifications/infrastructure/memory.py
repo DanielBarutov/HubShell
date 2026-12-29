@@ -36,7 +36,7 @@ class InMemoryWidgetNotificationRepository:
     ) -> WidgetNotification:
         async with self._lock:
             if validate is not None:
-                validate(self._stored_items() + [notification], notification)
+                await validate(self._stored_items(), notification)
             event = audit_builder(notification)
             # Аудит пишется до публикации записи: при сбое аудита создание не применяется.
             if event is not None and self._audit is not None:
@@ -63,7 +63,7 @@ class InMemoryWidgetNotificationRepository:
                 if item.id != notification.id
             ]
             if validate is not None:
-                validate(others + [notification], notification)
+                await validate(others, notification)
             stored = dataclasses.replace(
                 notification,
                 revision=current.revision + 1,

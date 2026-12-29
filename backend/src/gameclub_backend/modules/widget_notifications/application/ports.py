@@ -7,7 +7,9 @@ from gameclub_backend.application.audit import AuditEvent
 from gameclub_backend.modules.widget_notifications.domain import WidgetNotification
 
 AuditBuilder = typing.Callable[[WidgetNotification], AuditEvent | None]
-BudgetValidator = typing.Callable[[list[WidgetNotification], WidgetNotification], None]
+BudgetValidator = typing.Callable[
+    [list[WidgetNotification], WidgetNotification], typing.Awaitable[None]
+]
 
 
 class WidgetNotificationRepository(typing.Protocol):

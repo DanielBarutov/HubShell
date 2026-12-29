@@ -141,7 +141,7 @@ class PostgresWidgetNotificationRepository:
             async with begin_session(session):
                 await self._lock_heartbeat_budget(session)
                 if validate is not None:
-                    validate(await self._read_all(session) + [notification], notification)
+                    await validate(await self._read_all(session), notification)
                 model = WidgetNotificationModel.from_domain(notification)
                 session.add(model)
                 await session.flush()
@@ -175,7 +175,7 @@ class PostgresWidgetNotificationRepository:
                     others = [
                         item for item in await self._read_all(session) if item.id != notification.id
                     ]
-                    validate(others + [notification], notification)
+                    await validate(others, notification)
                 for field in (
                     "enabled",
                     "audience_clients",
