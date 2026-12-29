@@ -22,6 +22,7 @@ public partial class MainWindow : Window
     private const double DeveloperWidgetHeight = 1000;
     private readonly IClientHost _clientHost;
     private AccountHistoryWindow? _accountHistoryWindow;
+    private WidgetNotificationsWindow? _widgetNotificationsWindow;
     private bool _normalizingPhone;
     private bool _hostStarted;
     private bool _isWidgetCollapsed;
@@ -60,6 +61,9 @@ public partial class MainWindow : Window
         ApplyWorkstationTheme();
         Opened += MainWindowOpened;
         Closed += MainWindowClosed;
+        PositionChanged += MainWindowGeometryChanged;
+        SizeChanged += MainWindowGeometryChanged;
+        PropertyChanged += MainWindowPropertyChanged;
     }
 
     private MainViewModel ViewModel => _clientHost.ViewModel;
@@ -120,17 +124,57 @@ public partial class MainWindow : Window
     private async void MainWindowClosed(object? sender, EventArgs args)
     {
         SetAccessGateBackground(null);
-        var notificationQr = this.FindControl<Image>("PostLoginNotificationQr");
-        (notificationQr?.Source as Bitmap)?.Dispose();
-        if (notificationQr is not null)
-        {
-            notificationQr.Source = null;
-        }
         _widgetAnimation?.Stop();
+        _widgetNotificationsWindow?.Close();
         _accountHistoryWindow?.Close();
         ViewModel.PropertyChanged -= ViewModelPropertyChanged;
+        PositionChanged -= MainWindowGeometryChanged;
+        SizeChanged -= MainWindowGeometryChanged;
+        PropertyChanged -= MainWindowPropertyChanged;
         _clientHost.WindowAdapter?.Dispose();
         await _clientHost.DisposeAsync();
+    }
+
+    private void MainWindowGeometryChanged(object? sender, EventArgs args) =>
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_widgetNotificationsWindow is not null)
+            {
+                SyncWidgetNotificationsWindow();
+            }
+        });
+
+    private void MainWindowPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs args)
+    {
+        if (args.Property.Name is nameof(Topmost) or nameof(WindowState))
+        {
+            Dispatcher.UIThread.Post(SyncWidgetNotificationsWindow);
+        }
+    }
+
+    private void SyncWidgetNotificationsWindow()
+    {
+        var shouldShow = ViewModel.HasActiveWidgetNotifications
+            && !ViewModel.IsAccessLocked
+            && !ViewModel.IsMaintenanceMode;
+        if (!shouldShow)
+        {
+            _widgetNotificationsWindow?.Close();
+            return;
+        }
+
+        if (_widgetNotificationsWindow is null)
+        {
+            _widgetNotificationsWindow = new WidgetNotificationsWindow(ViewModel, this);
+            _widgetNotificationsWindow.Closed += (_, _) => _widgetNotificationsWindow = null;
+            _widgetNotificationsWindow.Show(this);
+        }
+        else if (!_widgetNotificationsWindow.IsVisible)
+        {
+            _widgetNotificationsWindow.Show(this);
+        }
+        _widgetNotificationsWindow.Topmost = Topmost;
+        _widgetNotificationsWindow.UpdatePosition();
     }
 
     private void ApplyWorkstationTheme()
@@ -166,40 +210,12 @@ public partial class MainWindow : Window
             Dispatcher.UIThread.Post(() => ApplyHostWindowMode());
         }
 
-        if (args.PropertyName is nameof(MainViewModel.PostLoginNotificationQrPng)
-            or nameof(MainViewModel.IsPostLoginNotificationVisible)
-            or nameof(MainViewModel.HasPostLoginNotificationQr))
+        if (args.PropertyName is nameof(MainViewModel.IsAccessLocked)
+            or nameof(MainViewModel.IsMaintenanceMode)
+            or nameof(MainViewModel.HasActiveWidgetNotifications))
         {
-            Dispatcher.UIThread.Post(ApplyPostLoginNotificationQr);
+            Dispatcher.UIThread.Post(SyncWidgetNotificationsWindow);
         }
-    }
-
-    private void ApplyPostLoginNotificationQr()
-    {
-        var image = this.FindControl<Image>("PostLoginNotificationQr");
-        if (image is null)
-        {
-            return;
-        }
-
-        Bitmap? bitmap = null;
-        var png = ViewModel.IsPostLoginNotificationVisible ? ViewModel.PostLoginNotificationQrPng : null;
-        if (png is { Length: > 0 })
-        {
-            try
-            {
-                using var stream = new MemoryStream(png);
-                bitmap = new Bitmap(stream);
-            }
-            catch (Exception)
-            {
-                // Повреждённый PNG не должен скрывать текст уведомления.
-            }
-        }
-
-        var previous = image.Source as Bitmap;
-        image.Source = bitmap;
-        previous?.Dispose();
     }
 
     private void RecordKeyActivity(object? sender, KeyEventArgs args)
