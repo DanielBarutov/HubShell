@@ -1,0 +1,109 @@
+<Window
+    xmlns="https://github.com/avaloniaui"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    x:Class="GameClub.Client.Avalonia.WidgetNotificationsWindow"
+    Width="360"
+    SizeToContent="Height"
+    CanResize="False"
+    ShowActivated="False"
+    ShowInTaskbar="False"
+    SystemDecorations="None"
+    WindowStartupLocation="Manual"
+    Background="Transparent"
+>
+  <Window.Styles>
+    <Style Selector="Button.notification-interested">
+      <Setter Property="Background" Value="{DynamicResource PortalAccentFillBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource PortalAccentTextBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource PortalAccentBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="Padding" Value="10,6" />
+      <Setter Property="MinHeight" Value="30" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+  </Window.Styles>
+  <Border
+      Background="{DynamicResource CardBackgroundBrush}"
+      BorderBrush="{DynamicResource PortalAccentBrush}"
+      BorderThickness="1"
+      CornerRadius="12"
+      ClipToBounds="True"
+      BoxShadow="0 6 18 0 #66000000"
+  >
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+      <ItemsControl Name="WidgetNotificationsList" Margin="10" ItemsSource="{Binding ActiveWidgetNotifications}">
+        <ItemsControl.ItemTemplate>
+          <DataTemplate>
+            <Border
+                Background="{DynamicResource InnerCardBackgroundBrush}"
+                BorderBrush="{DynamicResource PortalAccentMutedBrush}"
+                BorderThickness="1"
+                CornerRadius="12"
+                Padding="12"
+                Margin="0,0,0,10"
+            >
+              <Grid RowDefinitions="Auto,Auto" RowSpacing="10">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                  <ScrollViewer
+                      MaxHeight="240"
+                      VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled"
+                  >
+                    <TextBlock
+                        Text="{Binding Text}"
+                        Foreground="{DynamicResource PrimaryTextBrush}"
+                        FontSize="14"
+                        TextWrapping="Wrap"
+                    />
+                  </ScrollViewer>
+                  <Image
+                      Name="NotificationQr"
+                      Grid.Column="1"
+                      Width="120"
+                      Height="120"
+                      Stretch="Uniform"
+                      IsVisible="False"
+                      VerticalAlignment="Center"
+                  />
+                </Grid>
+                <StackPanel Grid.Row="1" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+                  <Button
+                      Content="Интересно"
+                      Classes="notification-interested"
+                      Click="MarkInterested"
+                      ToolTip.Tip="Оставить уведомление на экране"
+                      AutomationProperties.Name="Интересно"
+                  />
+                  <Button
+                      Content="Не интересно"
+                      Classes="widget-secondary"
+                      Click="DismissNotification"
+                      ToolTip.Tip="Скрыть уведомление"
+                      AutomationProperties.Name="Не интересно"
+                  />
+                  <Button
+                      Classes="history-close"
+                      Click="DismissNotification"
+                      ToolTip.Tip="Скрыть уведомление"
+                      AutomationProperties.Name="Скрыть уведомление"
+                  >
+                    <TextBlock
+                        Text="×"
+                        FontSize="20"
+                        LineHeight="20"
+                        Height="20"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Center"
+                        TextAlignment="Center"
+                    />
+                  </Button>
+                </StackPanel>
+              </Grid>
+            </Border>
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
+    </ScrollViewer>
+  </Border>
+</Window>
