@@ -44,8 +44,9 @@
                 Margin="0,0,0,10"
             >
               <Grid RowDefinitions="Auto,Auto" RowSpacing="10">
-                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                <Grid RowDefinitions="Auto,Auto" ColumnDefinitions="*,Auto" ColumnSpacing="12" RowSpacing="10">
                   <ScrollViewer
+                      Classes="notification-text"
                       MaxHeight="240"
                       VerticalScrollBarVisibility="Auto"
                       HorizontalScrollBarVisibility="Disabled"
@@ -59,15 +60,24 @@
                   </ScrollViewer>
                   <Image
                       Name="NotificationQr"
+                      Grid.Row="0"
                       Grid.Column="1"
                       Width="120"
                       Height="120"
                       Stretch="Uniform"
                       IsVisible="False"
                       VerticalAlignment="Center"
+                      HorizontalAlignment="Center"
                   />
                 </Grid>
-                <StackPanel Grid.Row="1" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+                <WrapPanel
+                    Grid.Row="1"
+                    Orientation="Horizontal"
+                    HorizontalAlignment="Stretch"
+                    ItemsAlignment="End"
+                    ItemSpacing="8"
+                    LineSpacing="6"
+                >
                   <Button
                       Content="Интересно"
                       Classes="notification-interested"
@@ -98,7 +108,7 @@
                         TextAlignment="Center"
                     />
                   </Button>
-                </StackPanel>
+                </WrapPanel>
               </Grid>
             </Border>
           </DataTemplate>

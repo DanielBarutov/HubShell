@@ -14,6 +14,7 @@ namespace GameClub.Client.Avalonia;
 public partial class WidgetNotificationsWindow : Window
 {
     private const double PreferredWidthDip = 360;
+    private const double CompactWidthDip = 280;
     private const double MarginDip = 12;
     private const double TopMarginDip = 16;
     private const double MinUsableWidthDip = 80;
@@ -111,6 +112,7 @@ public partial class WidgetNotificationsWindow : Window
         {
             return;
         }
+        ApplyCompactLayout(list);
         foreach (var image in list.GetVisualDescendants().OfType<Image>()
                      .Where(image => image.Name == "NotificationQr"))
         {
@@ -140,6 +142,40 @@ public partial class WidgetNotificationsWindow : Window
                 image.Source = bitmap;
             }
             image.IsVisible = bitmap is not null;
+        }
+    }
+
+    private void ApplyCompactLayout(ItemsControl list)
+    {
+        var compact = Width < CompactWidthDip;
+        var qrSize = compact ? Math.Max(32, Math.Min(104, Width - 56)) : 120;
+        var columnSpan = compact ? 2 : 1;
+        foreach (var text in list.GetVisualDescendants().OfType<ScrollViewer>()
+                     .Where(view => view.Classes.Contains("notification-text")))
+        {
+            if (Grid.GetColumnSpan(text) != columnSpan)
+            {
+                Grid.SetColumnSpan(text, columnSpan);
+            }
+        }
+        foreach (var image in list.GetVisualDescendants().OfType<Image>()
+                     .Where(image => image.Name == "NotificationQr"))
+        {
+            var row = compact ? 1 : 0;
+            var column = compact ? 0 : 1;
+            if (Grid.GetRow(image) != row)
+            {
+                Grid.SetRow(image, row);
+            }
+            if (Grid.GetColumn(image) != column)
+            {
+                Grid.SetColumn(image, column);
+            }
+            if (image.Width != qrSize || image.Height != qrSize)
+            {
+                image.Width = qrSize;
+                image.Height = qrSize;
+            }
         }
     }
 
