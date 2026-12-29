@@ -19,6 +19,7 @@ from gameclub_backend.modules.post_login_notification.application.ports import (
 from gameclub_backend.modules.post_login_notification.domain import (
     PostLoginNotificationSettings,
     disabled_settings,
+    validate_qr_url_bytes,
 )
 
 
@@ -68,6 +69,7 @@ class PostLoginNotificationService:
                 guest_text=guest_text,
                 qr_url=qr_url,
             )
+            validate_qr_url_bytes(submitted.qr_url)
         except (TypeError, ValueError) as error:
             raise ApplicationError(ErrorCode.INVALID_ARGUMENT, str(error)) from error
         existing = await self._repository.get()

@@ -1,3 +1,4 @@
+import datetime
 import io
 
 import grpc
@@ -11,6 +12,7 @@ from gameclub_backend.modules.auth.domain import Principal, SubjectType
 from gameclub_backend.modules.post_login_notification.application.service import (
     PostLoginNotificationService,
 )
+from gameclub_backend.modules.post_login_notification.domain import PostLoginNotificationSettings
 from gameclub_backend.modules.post_login_notification.infrastructure.memory import (
     InMemoryPostLoginNotificationRepository,
 )
@@ -158,3 +160,46 @@ async def test_put_propagates_request_id_to_audit(api_context):
     saved = await service.update_settings(OPERATOR, **VALID)
     assert saved.revision == 1
     assert audit.events[0].request_id is None
+
+
+async def test_legacy_long_multibyte_qr_url_readable_and_replaceable(api_context, monkeypatch):
+    """Проверяет чтение старой строки с длинной URL, heartbeat и исправляющий PUT."""
+    cyrillic_legacy = "https://example.com/" + "а" * 503
+    assert len(cyrillic_legacy) == 523 and len(cyrillic_legacy.encode("utf-8")) == 1026
+    PostLoginNotificationSettings(True, "Старый", "Старый", cyrillic_legacy, 7, None)
+
+    legacy_url = "https://example.com/" + "😀" * 1000
+    assert len(legacy_url) <= 1024 and len(legacy_url.encode("utf-8")) > 1024
+    now = datetime.datetime.now(datetime.UTC)
+    legacy = PostLoginNotificationSettings(True, "Старый текст", "Старый гость", legacy_url, 7, now)
+    repo = InMemoryPostLoginNotificationRepository(api_context.application.state.audit_repository)
+    repo._settings = legacy
+    monkeypatch.setattr(api_context.application.state.post_login_notification, "_repository", repo)
+
+    current = await api_context.client.get(URL, headers=api_context.headers)
+    assert current.status_code == 200
+    assert current.json() == {
+        "enabled": True,
+        "account_text": "Старый текст",
+        "guest_text": "Старый гость",
+        "qr_url": legacy_url,
+        "revision": 7,
+        "updated_at": now.isoformat(),
+    }
+
+    notification = (await _heartbeat(api_context, "device-legacy-url")).post_login_notification
+    assert notification.enabled is True and notification.revision == 7
+    assert notification.account_qr_png == b""
+
+    fixed = await api_context.client.put(URL, json=VALID, headers=api_context.headers)
+    assert fixed.status_code == 200
+    assert fixed.json()["revision"] == 8
+    assert fixed.json()["qr_url"] == VALID["qr_url"]
+    assert len(_audit_events(api_context)) == 1
+    fixed_notification = (
+        await _heartbeat(api_context, "device-legacy-fixed")
+    ).post_login_notification
+    assert fixed_notification.revision == 8
+    with Image.open(io.BytesIO(fixed_notification.account_qr_png)) as image:
+        assert image.format == "PNG"
+        image.verify()
