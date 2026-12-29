@@ -36,6 +36,7 @@
         <ItemsControl.ItemTemplate>
           <DataTemplate>
             <Border
+                Classes="notification-card"
                 Background="{DynamicResource InnerCardBackgroundBrush}"
                 BorderBrush="{DynamicResource PortalAccentMutedBrush}"
                 BorderThickness="1"
@@ -52,6 +53,7 @@
                       HorizontalScrollBarVisibility="Disabled"
                   >
                     <TextBlock
+                        Classes="notification-text-block"
                         Text="{Binding Text}"
                         Foreground="{DynamicResource PrimaryTextBrush}"
                         FontSize="14"
@@ -71,6 +73,7 @@
                   />
                 </Grid>
                 <WrapPanel
+                    Classes="notification-actions"
                     Grid.Row="1"
                     Orientation="Horizontal"
                     HorizontalAlignment="Stretch"
@@ -80,20 +83,22 @@
                 >
                   <Button
                       Content="Интересно"
-                      Classes="notification-interested"
+                      Tag="Интересно"
+                      Classes="notification-action notification-interested"
                       Click="MarkInterested"
                       ToolTip.Tip="Оставить уведомление на экране"
                       AutomationProperties.Name="Интересно"
                   />
                   <Button
                       Content="Не интересно"
-                      Classes="widget-secondary"
+                      Tag="Не интересно"
+                      Classes="notification-action widget-secondary"
                       Click="DismissNotification"
                       ToolTip.Tip="Скрыть уведомление"
                       AutomationProperties.Name="Не интересно"
                   />
                   <Button
-                      Classes="history-close"
+                      Classes="notification-action notification-close history-close"
                       Click="DismissNotification"
                       ToolTip.Tip="Скрыть уведомление"
                       AutomationProperties.Name="Скрыть уведомление"

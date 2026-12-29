@@ -2,6 +2,7 @@ using System.Collections.Specialized;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
+using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
@@ -15,6 +16,7 @@ public partial class WidgetNotificationsWindow : Window
 {
     private const double PreferredWidthDip = 360;
     private const double CompactWidthDip = 280;
+    private const double NarrowWidthDip = 160;
     private const double MarginDip = 12;
     private const double TopMarginDip = 16;
     private const double MinUsableWidthDip = 80;
@@ -148,8 +150,17 @@ public partial class WidgetNotificationsWindow : Window
     private void ApplyCompactLayout(ItemsControl list)
     {
         var compact = Width < CompactWidthDip;
-        var qrSize = compact ? Math.Max(32, Math.Min(104, Width - 56)) : 120;
+        var narrow = Width < NarrowWidthDip;
+        list.Margin = new Thickness(narrow ? 4 : 10);
+        var qrSize = compact ? Math.Max(28, Math.Min(104, Width - (narrow ? 24 : 56))) : 120;
         var columnSpan = compact ? 2 : 1;
+
+        foreach (var card in list.GetVisualDescendants().OfType<Border>()
+                     .Where(border => border.Classes.Contains("notification-card")))
+        {
+            card.Padding = new Thickness(narrow ? 6 : 12);
+            card.Margin = new Thickness(0, 0, 0, narrow ? 6 : 10);
+        }
         foreach (var text in list.GetVisualDescendants().OfType<ScrollViewer>()
                      .Where(view => view.Classes.Contains("notification-text")))
         {
@@ -157,6 +168,11 @@ public partial class WidgetNotificationsWindow : Window
             {
                 Grid.SetColumnSpan(text, columnSpan);
             }
+        }
+        foreach (var textBlock in list.GetVisualDescendants().OfType<TextBlock>()
+                     .Where(block => block.Classes.Contains("notification-text-block")))
+        {
+            textBlock.FontSize = narrow ? 12 : 14;
         }
         foreach (var image in list.GetVisualDescendants().OfType<Image>()
                      .Where(image => image.Name == "NotificationQr"))
@@ -175,6 +191,66 @@ public partial class WidgetNotificationsWindow : Window
             {
                 image.Width = qrSize;
                 image.Height = qrSize;
+            }
+        }
+        foreach (var actions in list.GetVisualDescendants().OfType<WrapPanel>()
+                     .Where(panel => panel.Classes.Contains("notification-actions")))
+        {
+            actions.Orientation = narrow ? Orientation.Vertical : Orientation.Horizontal;
+            actions.ItemSpacing = narrow ? 4 : 8;
+            actions.LineSpacing = narrow ? 4 : 6;
+        }
+        foreach (var button in list.GetVisualDescendants().OfType<Button>()
+                     .Where(button => button.Classes.Contains("notification-action")))
+        {
+            var isClose = button.Classes.Contains("notification-close");
+            button.Padding = isClose
+                ? new Thickness(0, narrow ? 2 : 0)
+                : narrow ? new Thickness(2, 4) : new Thickness(10, 6);
+            button.FontSize = narrow ? 10 : 14;
+            button.MinHeight = narrow ? 26 : 30;
+            button.HorizontalAlignment = narrow ? HorizontalAlignment.Stretch : HorizontalAlignment.Center;
+            if (isClose)
+            {
+                if (narrow)
+                {
+                    button.Width = double.NaN;
+                    button.Height = 28;
+                    if (button.Content is TextBlock closeText)
+                    {
+                        closeText.FontSize = 16;
+                    }
+                }
+                else
+                {
+                    button.ClearValue(WidthProperty);
+                    button.ClearValue(HeightProperty);
+                    if (button.Content is TextBlock closeText)
+                    {
+                        closeText.FontSize = 20;
+                    }
+                }
+            }
+            else if (button.Tag is string label)
+            {
+                if (narrow)
+                {
+                    if (button.Content is not TextBlock)
+                    {
+                        button.Content = new TextBlock
+                        {
+                            Text = label,
+                            TextWrapping = TextWrapping.Wrap,
+                            TextAlignment = TextAlignment.Center,
+                            HorizontalAlignment = HorizontalAlignment.Center,
+                            VerticalAlignment = VerticalAlignment.Center,
+                        };
+                    }
+                }
+                else if (button.Content is TextBlock)
+                {
+                    button.Content = label;
+                }
             }
         }
     }
