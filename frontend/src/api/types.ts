@@ -1166,3 +1166,17 @@ export type BackendGameSavesSettings = {
   revision: number;
   updated_at: string;
 };
+
+export type BackendPostLoginNotificationSettings = {
+  enabled: boolean;
+  account_text: string;
+  guest_text: string;
+  qr_url: string;
+  revision: number;
+  updated_at: string | null;
+};
+
+export type PostLoginNotificationSettingsPayload = Pick<
+  BackendPostLoginNotificationSettings,
+  "enabled" | "account_text" | "guest_text" | "qr_url"
+>;

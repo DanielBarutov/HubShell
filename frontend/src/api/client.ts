@@ -66,6 +66,8 @@ import type {
   LoyaltyPromotionPayload,
   BackendClientLoyalty,
   BackendGameSavesSettings,
+  BackendPostLoginNotificationSettings,
+  PostLoginNotificationSettingsPayload,
 } from "./types";
 
 export class ApiError extends Error {
@@ -1122,6 +1124,19 @@ export class GameClubApi {
 
   async updateGameSavesSettings(settings: BackendGameSavesSettings): Promise<BackendGameSavesSettings> {
     return this.request<BackendGameSavesSettings>("/game-saves/settings", {
+      method: "PUT",
+      body: JSON.stringify(settings),
+    });
+  }
+
+  async getPostLoginNotificationSettings(): Promise<BackendPostLoginNotificationSettings> {
+    return this.request<BackendPostLoginNotificationSettings>("/post-login-notification/settings");
+  }
+
+  async updatePostLoginNotificationSettings(
+    settings: PostLoginNotificationSettingsPayload,
+  ): Promise<BackendPostLoginNotificationSettings> {
+    return this.request<BackendPostLoginNotificationSettings>("/post-login-notification/settings", {
       method: "PUT",
       body: JSON.stringify(settings),
     });
