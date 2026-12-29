@@ -72,6 +72,30 @@ class PostLoginNotificationSettings:
         )
 
 
+def from_stored(
+    *,
+    enabled: bool,
+    account_text: str,
+    guest_text: str,
+    qr_url: str,
+    revision: int = 0,
+    updated_at: datetime.datetime | None = None,
+) -> PostLoginNotificationSettings:
+    """Читает сохранённые настройки, сбрасывая невалидный legacy qr_url."""
+    try:
+        _validate_qr_url(qr_url)
+    except (TypeError, ValueError):
+        qr_url = ""
+    return PostLoginNotificationSettings(
+        enabled=enabled,
+        account_text=account_text,
+        guest_text=guest_text,
+        qr_url=qr_url,
+        revision=revision,
+        updated_at=updated_at,
+    )
+
+
 def disabled_settings() -> PostLoginNotificationSettings:
     return PostLoginNotificationSettings(
         enabled=False,

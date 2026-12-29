@@ -13,6 +13,7 @@ from gameclub_backend.modules.post_login_notification.domain import (
     MAX_QR_URL_LENGTH,
     MAX_TEXT_LENGTH,
     PostLoginNotificationSettings,
+    from_stored,
 )
 
 SETTINGS_ID = 1
@@ -40,7 +41,7 @@ class PostLoginNotificationSettingsModel(PostLoginNotificationBase):
     )
 
     def to_domain(self) -> PostLoginNotificationSettings:
-        return PostLoginNotificationSettings(
+        return from_stored(
             enabled=self.enabled,
             account_text=self.account_text,
             guest_text=self.guest_text,

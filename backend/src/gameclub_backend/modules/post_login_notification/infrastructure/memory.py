@@ -4,7 +4,10 @@ import asyncio
 import dataclasses
 
 from gameclub_backend.application.audit import AuditEvent, AuditRepository
-from gameclub_backend.modules.post_login_notification.domain import PostLoginNotificationSettings
+from gameclub_backend.modules.post_login_notification.domain import (
+    PostLoginNotificationSettings,
+    from_stored,
+)
 
 
 class InMemoryPostLoginNotificationRepository:
@@ -14,7 +17,9 @@ class InMemoryPostLoginNotificationRepository:
         self._lock = asyncio.Lock()
 
     async def get(self) -> PostLoginNotificationSettings | None:
-        return self._settings
+        if self._settings is None:
+            return None
+        return from_stored(**dataclasses.asdict(self._settings))
 
     async def save_with_audit(
         self,
