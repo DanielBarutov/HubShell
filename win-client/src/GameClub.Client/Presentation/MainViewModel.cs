@@ -3193,26 +3193,17 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
 
     public void DismissWidgetNotification(string id)
     {
-        if (!_widgetNotificationTimers.Remove(id, out var lifetime))
+        if (_widgetNotificationTimers.TryGetValue(id, out var lifetime))
         {
-            return;
+            RemoveWidgetNotification(id, lifetime);
         }
-        lifetime.Cancel();
-        lifetime.Dispose();
-        var item = ActiveWidgetNotifications.FirstOrDefault(item => item.Id == id);
-        if (item is null)
-        {
-            return;
-        }
-        ActiveWidgetNotifications.Remove(item);
-        OnPropertyChanged(nameof(HasActiveWidgetNotifications));
     }
 
     public void MarkWidgetNotificationInterested(string id)
     {
         if (_widgetNotificationTimers.TryGetValue(id, out var lifetime))
         {
-            lifetime.Cancel();
+            CancelAndDisposeWidgetNotificationTimer(lifetime);
         }
     }
 
@@ -3222,24 +3213,61 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         try
         {
             await Task.Delay(TimeSpan.FromSeconds(durationSeconds), lifetime.Token);
-            if (_uiSynchronizationContext is { } context && context != SynchronizationContext.Current)
-            {
-                context.Post(_ => DismissWidgetNotification(id), null);
-                return;
-            }
-            DismissWidgetNotification(id);
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
         {
+            return;
         }
+        if (_uiSynchronizationContext is { } context && context != SynchronizationContext.Current)
+        {
+            context.Post(_ => ExpireWidgetNotification(id, lifetime), null);
+            return;
+        }
+        ExpireWidgetNotification(id, lifetime);
+    }
+
+    private void ExpireWidgetNotification(string id, CancellationTokenSource lifetime)
+    {
+        if (_widgetNotificationTimers.TryGetValue(id, out var current)
+            && ReferenceEquals(current, lifetime)
+            && !lifetime.IsCancellationRequested)
+        {
+            RemoveWidgetNotification(id, lifetime);
+        }
+    }
+
+    private void RemoveWidgetNotification(string id, CancellationTokenSource lifetime)
+    {
+        if (!_widgetNotificationTimers.TryGetValue(id, out var current)
+            || !ReferenceEquals(current, lifetime))
+        {
+            return;
+        }
+        _widgetNotificationTimers.Remove(id);
+        CancelAndDisposeWidgetNotificationTimer(lifetime);
+        var item = ActiveWidgetNotifications.FirstOrDefault(item => item.Id == id);
+        if (item is null)
+        {
+            return;
+        }
+        ActiveWidgetNotifications.Remove(item);
+        OnPropertyChanged(nameof(HasActiveWidgetNotifications));
+    }
+
+    private static void CancelAndDisposeWidgetNotificationTimer(CancellationTokenSource lifetime)
+    {
+        if (!lifetime.IsCancellationRequested)
+        {
+            lifetime.Cancel();
+        }
+        lifetime.Dispose();
     }
 
     private void ClearWidgetNotifications()
     {
         foreach (var lifetime in _widgetNotificationTimers.Values)
         {
-            lifetime.Cancel();
-            lifetime.Dispose();
+            CancelAndDisposeWidgetNotificationTimer(lifetime);
         }
         _widgetNotificationTimers.Clear();
         if (ActiveWidgetNotifications.Count == 0)
