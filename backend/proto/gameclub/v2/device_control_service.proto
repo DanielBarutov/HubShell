@@ -72,8 +72,9 @@ message DeviceHeartbeatResponse {
   repeated CustomGameProcess custom_game_processes = 15;
   // Absent on legacy servers; absence is treated as disabled by V2 clients.
   GameSavesSettings game_saves = 16;
-  // Absent on legacy servers; absence is treated as disabled by V2 clients.
-  PostLoginNotificationSettings post_login_notification = 17;
+  reserved 17;
+  // Enabled widget notifications in display order; empty on legacy clients.
+  repeated WidgetNotification widget_notifications = 18;
 }
 
 message GameSavesSettings {
@@ -84,12 +85,14 @@ message GameSavesSettings {
   uint64 revision = 5;
 }
 
-message PostLoginNotificationSettings {
-  bool enabled = 1;
-  string account_text = 2;
-  string guest_text = 3;
-  bytes account_qr_png = 4;
-  uint64 revision = 5;
+message WidgetNotification {
+  string id = 1;
+  uint64 revision = 2;
+  bool audience_clients = 3;
+  bool audience_guests = 4;
+  uint32 duration_seconds = 5;
+  string text = 6;
+  bytes qr_png = 7;
 }
 
 message CustomGameProcess {

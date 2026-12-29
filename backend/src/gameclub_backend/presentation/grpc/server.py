@@ -127,7 +127,7 @@ def create_server(
             current_services.notifications,
             current_services.loyalty,
             current_services.game_saves,
-            current_services.post_login_notification,
+            current_services.widget_notifications,
         ),
         server,
     )

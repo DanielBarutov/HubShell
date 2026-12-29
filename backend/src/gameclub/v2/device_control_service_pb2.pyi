@@ -61,7 +61,7 @@ class DeviceHeartbeatRequest(_message.Message):
     def __init__(self, device_id: _Optional[str] = ..., client_version: _Optional[str] = ..., capabilities: _Optional[_Iterable[str]] = ..., windows_restrictions_report: _Optional[_Union[WindowsRestrictionsReport, _Mapping]] = ...) -> None: ...
 
 class DeviceHeartbeatResponse(_message.Message):
-    __slots__ = ("device_id", "workstation_id", "workstation_name", "group_id", "theme", "manager_password_verifier", "lockdown_policy", "reservation_starts_at", "reservation_ends_at", "time_notification_rules", "wallpaper", "accent_color", "windows_restrictions", "maintenance_lift_enabled", "custom_game_processes", "game_saves", "post_login_notification")
+    __slots__ = ("device_id", "workstation_id", "workstation_name", "group_id", "theme", "manager_password_verifier", "lockdown_policy", "reservation_starts_at", "reservation_ends_at", "time_notification_rules", "wallpaper", "accent_color", "windows_restrictions", "maintenance_lift_enabled", "custom_game_processes", "game_saves", "widget_notifications")
     DEVICE_ID_FIELD_NUMBER: _ClassVar[int]
     WORKSTATION_ID_FIELD_NUMBER: _ClassVar[int]
     WORKSTATION_NAME_FIELD_NUMBER: _ClassVar[int]
@@ -78,7 +78,7 @@ class DeviceHeartbeatResponse(_message.Message):
     MAINTENANCE_LIFT_ENABLED_FIELD_NUMBER: _ClassVar[int]
     CUSTOM_GAME_PROCESSES_FIELD_NUMBER: _ClassVar[int]
     GAME_SAVES_FIELD_NUMBER: _ClassVar[int]
-    POST_LOGIN_NOTIFICATION_FIELD_NUMBER: _ClassVar[int]
+    WIDGET_NOTIFICATIONS_FIELD_NUMBER: _ClassVar[int]
     device_id: str
     workstation_id: str
     workstation_name: str
@@ -95,8 +95,8 @@ class DeviceHeartbeatResponse(_message.Message):
     maintenance_lift_enabled: bool
     custom_game_processes: _containers.RepeatedCompositeFieldContainer[CustomGameProcess]
     game_saves: GameSavesSettings
-    post_login_notification: PostLoginNotificationSettings
-    def __init__(self, device_id: _Optional[str] = ..., workstation_id: _Optional[str] = ..., workstation_name: _Optional[str] = ..., group_id: _Optional[str] = ..., theme: _Optional[str] = ..., manager_password_verifier: _Optional[str] = ..., lockdown_policy: _Optional[_Union[WorkstationLockdownPolicy, _Mapping]] = ..., reservation_starts_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., reservation_ends_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., time_notification_rules: _Optional[_Iterable[_Union[TimeNotificationRule, _Mapping]]] = ..., wallpaper: _Optional[_Union[DeviceWallpaperState, _Mapping]] = ..., accent_color: _Optional[str] = ..., windows_restrictions: _Optional[_Union[WindowsRestrictions, _Mapping]] = ..., maintenance_lift_enabled: _Optional[bool] = ..., custom_game_processes: _Optional[_Iterable[_Union[CustomGameProcess, _Mapping]]] = ..., game_saves: _Optional[_Union[GameSavesSettings, _Mapping]] = ..., post_login_notification: _Optional[_Union[PostLoginNotificationSettings, _Mapping]] = ...) -> None: ...
+    widget_notifications: _containers.RepeatedCompositeFieldContainer[WidgetNotification]
+    def __init__(self, device_id: _Optional[str] = ..., workstation_id: _Optional[str] = ..., workstation_name: _Optional[str] = ..., group_id: _Optional[str] = ..., theme: _Optional[str] = ..., manager_password_verifier: _Optional[str] = ..., lockdown_policy: _Optional[_Union[WorkstationLockdownPolicy, _Mapping]] = ..., reservation_starts_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., reservation_ends_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., time_notification_rules: _Optional[_Iterable[_Union[TimeNotificationRule, _Mapping]]] = ..., wallpaper: _Optional[_Union[DeviceWallpaperState, _Mapping]] = ..., accent_color: _Optional[str] = ..., windows_restrictions: _Optional[_Union[WindowsRestrictions, _Mapping]] = ..., maintenance_lift_enabled: _Optional[bool] = ..., custom_game_processes: _Optional[_Iterable[_Union[CustomGameProcess, _Mapping]]] = ..., game_saves: _Optional[_Union[GameSavesSettings, _Mapping]] = ..., widget_notifications: _Optional[_Iterable[_Union[WidgetNotification, _Mapping]]] = ...) -> None: ...
 
 class GameSavesSettings(_message.Message):
     __slots__ = ("enabled", "smb_folder", "local_path", "process_names", "revision")
@@ -112,19 +112,23 @@ class GameSavesSettings(_message.Message):
     revision: int
     def __init__(self, enabled: _Optional[bool] = ..., smb_folder: _Optional[str] = ..., local_path: _Optional[str] = ..., process_names: _Optional[_Iterable[str]] = ..., revision: _Optional[int] = ...) -> None: ...
 
-class PostLoginNotificationSettings(_message.Message):
-    __slots__ = ("enabled", "account_text", "guest_text", "account_qr_png", "revision")
-    ENABLED_FIELD_NUMBER: _ClassVar[int]
-    ACCOUNT_TEXT_FIELD_NUMBER: _ClassVar[int]
-    GUEST_TEXT_FIELD_NUMBER: _ClassVar[int]
-    ACCOUNT_QR_PNG_FIELD_NUMBER: _ClassVar[int]
+class WidgetNotification(_message.Message):
+    __slots__ = ("id", "revision", "audience_clients", "audience_guests", "duration_seconds", "text", "qr_png")
+    ID_FIELD_NUMBER: _ClassVar[int]
     REVISION_FIELD_NUMBER: _ClassVar[int]
-    enabled: bool
-    account_text: str
-    guest_text: str
-    account_qr_png: bytes
+    AUDIENCE_CLIENTS_FIELD_NUMBER: _ClassVar[int]
+    AUDIENCE_GUESTS_FIELD_NUMBER: _ClassVar[int]
+    DURATION_SECONDS_FIELD_NUMBER: _ClassVar[int]
+    TEXT_FIELD_NUMBER: _ClassVar[int]
+    QR_PNG_FIELD_NUMBER: _ClassVar[int]
+    id: str
     revision: int
-    def __init__(self, enabled: _Optional[bool] = ..., account_text: _Optional[str] = ..., guest_text: _Optional[str] = ..., account_qr_png: _Optional[bytes] = ..., revision: _Optional[int] = ...) -> None: ...
+    audience_clients: bool
+    audience_guests: bool
+    duration_seconds: int
+    text: str
+    qr_png: bytes
+    def __init__(self, id: _Optional[str] = ..., revision: _Optional[int] = ..., audience_clients: _Optional[bool] = ..., audience_guests: _Optional[bool] = ..., duration_seconds: _Optional[int] = ..., text: _Optional[str] = ..., qr_png: _Optional[bytes] = ...) -> None: ...
 
 class CustomGameProcess(_message.Message):
     __slots__ = ("game_key", "process_name", "active", "revision")

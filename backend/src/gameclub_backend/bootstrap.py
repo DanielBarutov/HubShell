@@ -210,18 +210,6 @@ from gameclub_backend.modules.payment_methods.infrastructure.memory import (
 from gameclub_backend.modules.payment_methods.infrastructure.postgres import (
     PostgresPaymentMethodRepository,
 )
-from gameclub_backend.modules.post_login_notification.application.ports import (
-    PostLoginNotificationRepository,
-)
-from gameclub_backend.modules.post_login_notification.application.service import (
-    PostLoginNotificationService,
-)
-from gameclub_backend.modules.post_login_notification.infrastructure.memory import (
-    InMemoryPostLoginNotificationRepository,
-)
-from gameclub_backend.modules.post_login_notification.infrastructure.postgres import (
-    PostgresPostLoginNotificationRepository,
-)
 from gameclub_backend.modules.reservations.application.bot_bookings import BotBookings
 from gameclub_backend.modules.reservations.application.night_requests import NightRequests
 from gameclub_backend.modules.reservations.application.ports import ReservationRepository
@@ -269,6 +257,18 @@ from gameclub_backend.modules.sessions.infrastructure.transfers_postgres import 
 )
 from gameclub_backend.modules.sessions.infrastructure.v2_transfers_postgres import (
     PostgresV2TransferReservations,
+)
+from gameclub_backend.modules.widget_notifications.application.ports import (
+    WidgetNotificationRepository,
+)
+from gameclub_backend.modules.widget_notifications.application.service import (
+    WidgetNotificationService,
+)
+from gameclub_backend.modules.widget_notifications.infrastructure.memory import (
+    InMemoryWidgetNotificationRepository,
+)
+from gameclub_backend.modules.widget_notifications.infrastructure.postgres import (
+    PostgresWidgetNotificationRepository,
 )
 from gameclub_backend.modules.workstations.application.commands import WorkstationCommandService
 from gameclub_backend.modules.workstations.application.groups import WorkstationGroupService
@@ -381,7 +381,7 @@ class ApplicationServices:
     clients: ClientService
     loyalty: LoyaltyService
     game_saves: GameSavesService
-    post_login_notification: PostLoginNotificationService
+    widget_notifications: WidgetNotificationService
     client_groups: ClientGroupService
     notifications: NotificationRuleService
     guests: GuestService
@@ -443,8 +443,8 @@ def build_application_services(
         game_saves_repository: GameSavesRepository = PostgresGameSavesRepository(
             postgres_engine_provider
         )
-        post_login_notification_repository: PostLoginNotificationRepository = (
-            PostgresPostLoginNotificationRepository(postgres_engine_provider)
+        widget_notification_repository: WidgetNotificationRepository = (
+            PostgresWidgetNotificationRepository(postgres_engine_provider)
         )
         client_group_repository: ClientGroupRepository = PostgresClientGroupRepository(
             postgres_engine_provider
@@ -551,9 +551,7 @@ def build_application_services(
         analytics_read_repository = InMemoryAnalyticsReadRepository()
         audit_repository = InMemoryAuditRepository()
         game_saves_repository = InMemoryGameSavesRepository(audit_repository)
-        post_login_notification_repository = InMemoryPostLoginNotificationRepository(
-            audit_repository
-        )
+        widget_notification_repository = InMemoryWidgetNotificationRepository(audit_repository)
         analytics_heavy_repository = InMemoryAnalyticsHeavyRepository()
 
     workstation_cache = (
@@ -594,8 +592,8 @@ def build_application_services(
         audit=audit_repository,
     )
     game_saves = GameSavesService(game_saves_repository, audit=audit_repository)
-    post_login_notification = PostLoginNotificationService(
-        post_login_notification_repository, audit=audit_repository
+    widget_notifications = WidgetNotificationService(
+        widget_notification_repository, audit=audit_repository
     )
     guests = GuestService(guest_repository)
     catalog = CatalogService(catalog_repository, zones=workstation_group_repository)
@@ -874,7 +872,7 @@ def build_application_services(
         clients=clients,
         loyalty=loyalty,
         game_saves=game_saves,
-        post_login_notification=post_login_notification,
+        widget_notifications=widget_notifications,
         client_groups=client_groups,
         notifications=notifications,
         guests=guests,
