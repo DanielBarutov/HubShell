@@ -49,7 +49,7 @@ public sealed class PostLoginNotificationUiTesterTests(HeadlessUi ui)
         }
         finally
         {
-            window.Close();
+            PostLoginNotificationWindowCleanup.CloseForTest(window);
         }
     });
     [Fact]
@@ -89,7 +89,7 @@ public sealed class PostLoginNotificationUiTesterTests(HeadlessUi ui)
         }
         finally
         {
-            window.Close();
+            PostLoginNotificationWindowCleanup.CloseForTest(window);
         }
     });
     private sealed class TesterHost(MainViewModel viewModel) : IClientHost
@@ -100,5 +100,43 @@ public sealed class PostLoginNotificationUiTesterTests(HeadlessUi ui)
         public IClientWindowAdapter? WindowAdapter => null;
         public Task StartAsync() => Task.CompletedTask;
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+}
+
+internal static class PostLoginNotificationWindowCleanup
+{
+    /// <summary>
+    /// Закрывает тестовое окно принудительно и проверяет, что обработчик Closed
+    /// освободил bitmap QR; обычный Close отменяется политикой MainWindow.OnClosing.
+    /// </summary>
+    internal static void CloseForTest(MainWindow window)
+    {
+        try
+        {
+            var vm = (MainViewModel)window.DataContext!;
+            if (vm.HasActiveGameSession)
+            {
+                vm.LockClient();
+            }
+            vm.ApplyDeploymentBlock(true);
+            vm.AuthorizeUpdateShutdown();
+
+            // Сбрасываем отложенные UI-задачи до уничтожения платформенного окна.
+            Dispatcher.UIThread.RunJobs();
+            var closed = false;
+            window.Closed += (_, _) => closed = true;
+            if (!window.IsVisible)
+            {
+                window.Show();
+                Dispatcher.UIThread.RunJobs();
+            }
+            window.Close();
+            Assert.True(closed, "MainWindow.Closed did not fire");
+            Assert.Null(window.FindControl<Image>("PostLoginNotificationQr")!.Source);
+        }
+        finally
+        {
+            window.Hide();
+        }
     }
 }

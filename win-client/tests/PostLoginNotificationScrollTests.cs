@@ -52,8 +52,7 @@ public sealed class PostLoginNotificationScrollTests(HeadlessUi ui)
         }
         finally
         {
-            window.Hide();
-            window.Close();
+            PostLoginNotificationWindowCleanup.CloseForTest(window);
         }
     });
 
