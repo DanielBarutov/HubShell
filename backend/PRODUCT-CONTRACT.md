@@ -1514,3 +1514,40 @@ fallback. При `CONFLICT` на конкретном достижении оп�
 старом сервере клиент считает выключенной настройкой. Настройки доставляются
 через heartbeat и применяются со следующей сессии, текущая сессия использует
 снимок, зафиксированный при входе.
+
+## Уведомление после входа (backend TASK-103)
+
+Настройка одна на клуб и хранится в единственной строке
+`post_login_notification_settings` с полями `enabled`, `account_text`,
+`guest_text`, `qr_url`, `revision`, `updated_at`. До создания строки настройка
+считается выключенной: `GET /api/v1/post-login-notification/settings` возвращает
+`enabled = false`, пустые `account_text`, `guest_text`, `qr_url`,
+`revision = 0`, `updated_at = null`.
+`GET` и `PUT /api/v1/post-login-notification/settings` требуют `settings.manage`
+(403 без права, 401 без JWT). Тело `PUT` содержит `enabled`, `account_text`,
+`guest_text`, `qr_url`; ответ содержит те же поля, `revision` и `updated_at`
+в ISO 8601 UTC.
+Тексты `account_text` и `guest_text` обрезаются по краям. Длина каждого от 1
+до 512 символов, перевод строки `\n` разрешён, остальные управляющие символы
+запрещены. При `enabled = false` заполненные поля проверяются по тем же правилам,
+при `enabled = true` оба текста обязательны. `qr_url` длиной до 1024 символов
+может быть пустым или абсолютным HTTP/HTTPS URL без пробелов и управляющих
+символов; при `enabled = true` пустая ссылка допустима. Ошибки тела и валидации,
+включая нестрогий `enabled` и битый JSON, возвращают 400 `invalid_argument`.
+Успешное изменение увеличивает `revision` на 1, обновляет `updated_at` и пишет
+аудит `post_login_notification.settings_updated` с
+`resource_path = /api/v1/post-login-notification/settings`, статусом 200 и
+`details` в виде стабильного JSON с новыми значениями `enabled`,
+`account_text`, `guest_text`, `qr_url`. Аудит и сохранение атомарны; при
+неизменённых данных `revision` не растёт и событие не создаётся; отказы аудита
+не меняют настройки.
+Backend формирует PNG QR-кода из `qr_url` при помощи `qrcode` и кеширует его
+в памяти по паре `(revision, qr_url)`. Для выключенной настройки и пустой ссылки
+PNG пустой.
+`DeviceHeartbeatResponse` всегда заполняет поле 17
+`PostLoginNotificationSettings` (`enabled`, `account_text`, `guest_text`,
+`account_qr_png`, `revision`): при отсутствии строки оно содержит
+`enabled = false`, пустые строки, пустой PNG и `revision = 0`. Legacy-клиент
+игнорирует неизвестное поле; отсутствие поля на старом сервере клиент считает
+выключенной настройкой. Настройки доставляются через heartbeat и применяются
+со следующего входа, показанное уведомление использует снимок на момент входа.
