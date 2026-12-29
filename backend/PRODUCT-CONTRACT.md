@@ -1515,47 +1515,64 @@ fallback. При `CONFLICT` на конкретном достижении оп�
 через heartbeat и применяются со следующей сессии, текущая сессия использует
 снимок, зафиксированный при входе.
 
-## Уведомление после входа (backend TASK-103)
+## Уведомления слева от виджета (backend TASK-105)
 
-Настройка одна на клуб и хранится в единственной строке
-`post_login_notification_settings` с полями `enabled`, `account_text`,
-`guest_text`, `qr_url`, `revision`, `updated_at`. До создания строки настройка
-считается выключенной: `GET /api/v1/post-login-notification/settings` возвращает
-`enabled = false`, пустые `account_text`, `guest_text`, `qr_url`,
-`revision = 0`, `updated_at = null`.
-`GET` и `PUT /api/v1/post-login-notification/settings` требуют `settings.manage`
-(403 без права, 401 без JWT). Тело `PUT` содержит `enabled`, `account_text`,
-`guest_text`, `qr_url`; ответ содержит те же поля, `revision` и `updated_at`
-в ISO 8601 UTC.
-Тексты `account_text` и `guest_text` обрезаются по краям. Длина каждого от 1
-до 512 символов, перевод строки `\n` разрешён, остальные управляющие символы
-запрещены. При `enabled = false` заполненные поля проверяются по тем же правилам,
-при `enabled = true` оба текста обязательны. `qr_url` длиной до 1024 символов
-и не более 1024 байт в UTF-8 может быть пустым или абсолютным HTTP/HTTPS URL
-с непустым хостом, без пробелов и управляющих символов; при `enabled = true`
-пустая ссылка допустима. Ограничение 1024 байт UTF-8 применяется при изменении
-настроек и удерживает новую ссылку внутри ёмкости байтового режима QR. Ранее
-сохранённая строка с более длинной UTF-8 ссылкой читается без ошибки, не роняет
-heartbeat (PNG пустой, если QR не кодируется) и заменяется корректным PUT с
-ростом `revision`. При чтении строки с невалидным сохранённым `qr_url` (например,
-`https://:443/path` без хоста) поле `qr_url` сбрасывается в пустую строку, а
-`enabled`, тексты, `revision` и `updated_at` сохраняются; новые PUT по-прежнему
-проходят строгую валидацию. Ошибки тела и валидации, включая нестрогий
-`enabled` и битый JSON, возвращают 400 `invalid_argument`.
-Успешное изменение увеличивает `revision` на 1, обновляет `updated_at` и пишет
-аудит `post_login_notification.settings_updated` с
-`resource_path = /api/v1/post-login-notification/settings`, статусом 200,
-`request_id` из заголовка `X-Request-ID` (до 128 символов) и `details` в виде
-стабильного JSON с новыми значениями `enabled`, `account_text`, `guest_text`,
-`qr_url`. Аудит и сохранение атомарны; при неизменённых данных `revision` не
-растёт и событие не создаётся; отказы аудита не меняют настройки.
-Backend формирует PNG QR-кода из `qr_url` при помощи `qrcode` и кеширует его
-в памяти по паре `(revision, qr_url)`. Для выключенной настройки, пустой ссылки
-и ошибки кодирования QR PNG пустой.
-`DeviceHeartbeatResponse` всегда заполняет поле 17
-`PostLoginNotificationSettings` (`enabled`, `account_text`, `guest_text`,
-`account_qr_png`, `revision`): при отсутствии строки оно содержит
-`enabled = false`, пустые строки, пустой PNG и `revision = 0`. Legacy-клиент
-игнорирует неизвестное поле; отсутствие поля на старом сервере клиент считает
-выключенной настройкой. Настройки доставляются через heartbeat и применяются
-со следующего входа, показанное уведомление использует снимок на момент входа.
+Настройки хранятся в таблице `widget_notifications`: `id` UUID, `enabled`,
+`audience_clients`, `audience_guests`, `duration_seconds`, `text` varchar(512),
+`qr_url` varchar(1024), `revision` bigint от 1, `created_at` и `updated_at`
+timestamp with time zone UTC. Ограничения БД: `duration_seconds` от 1 до 86400,
+`revision >= 1`, хотя бы одна аудитория выбрана. Список читается в порядке
+`created_at ASC, id ASC`.
+
+Миграция `20261229_0107_widget_notifications` создаёт таблицу, переносит старую
+строку `post_login_notification_settings` и удаляет её. Текст аккаунта становится
+уведомлением для клиентов с прежним валидным http/https `qr_url` (невалидная
+ссылка отбрасывается), текст гостя становится уведомлением для гостей с пустым
+`qr_url`, длительность равна 20 секундам, `enabled` сохраняется, пустые тексты
+пропускаются, `revision = max(old_revision, 1)`, `created_at` и `updated_at`
+берутся из `updated_at` старой строки или из текущего UTC-времени. Downgrade
+восстанавливает старую таблицу из первых уведомлений для клиентов и гостей, затем
+удаляет новую таблицу.
+
+HTTP API с префиксом `/api/v1/widget-notifications` требует `settings.manage`
+(401 без JWT, 403 без права или для не-оператора): `GET` возвращает список,
+`POST` создаёт запись (201), `PUT /{notification_id}` полностью обновляет её
+(200), `DELETE /{notification_id}` удаляет (204). Ошибки тела и валидации,
+включая невалидный UUID в пути, возвращают 400 `invalid_argument`; отсутствующий
+id возвращает 404 `not_found`.
+
+Тело создания и обновления содержит `enabled`, `audience_clients`,
+`audience_guests`, `duration_seconds`, `text`, `qr_url`. Три флага и
+`duration_seconds` строгие: bool для флагов, int от 1 до 86400 (bool не
+принимается), хотя бы одна аудитория выбрана всегда. `text` обрезается по краям,
+обязателен при любом `enabled`, длина 1..512 символов, `\n` разрешён, остальные
+управляющие символы запрещены. `qr_url` обрезается по краям, может быть пустым,
+иначе это абсолютный HTTP/HTTPS URL с непустым хостом, без пробелов и
+управляющих символов, до 1024 символов и 1024 байт UTF-8. QR разрешён для любой
+аудитории. Ответ содержит те же поля, а также `id`, `revision`, `created_at`,
+`updated_at` в ISO 8601 UTC.
+
+Создание задаёт `id` uuid4, `revision = 1` и равные `created_at`/`updated_at`.
+Обновление без изменений данных возвращает существующую запись без роста
+`revision` и без аудита. Изменение увеличивает `revision` на 1 и обновляет
+`updated_at`. Аудит пишется атомарно с сохранением или удалением:
+`widget_notification.created` (201), `widget_notification.updated` (200),
+`widget_notification.deleted` (204),
+`resource_path = /api/v1/widget-notifications/{id}`, `request_id` из `X-Request-ID` до 128
+символов, `details` в виде стабильного JSON с полями `id`, `enabled`,
+`audience_clients`, `audience_guests`, `duration_seconds`, `text`, `qr_url`,
+`revision`. При отказе аудита изменение не сохраняется.
+
+Backend формирует PNG QR из `qr_url` через `qrcode` и Pillow, кэширует его в
+памяти по `(id, revision)`. Для пустой ссылки и ошибки кодирования PNG пустой.
+При чтении сохранённой строки с невалидным `qr_url` поле становится пустым,
+остальные данные и heartbeat не ломаются.
+
+Поле 17 `post_login_notification` выведено из `DeviceHeartbeatResponse`
+(`reserved 17`, никогда не заполняется). Поле 18 `repeated WidgetNotification widget_notifications` содержит только
+включённые уведомления в порядке показа с
+полями `id` string, `revision` uint64, `audience_clients` bool,
+`audience_guests` bool, `duration_seconds` uint32, `text` string, `qr_png`
+bytes (пустой без ссылки или при ошибке кодирования). Старый клиент TASK-103 без
+поля 17 считает уведомление выключенным; новый клиент при пустом или отсутствующем
+поле 18 не показывает уведомлений.
