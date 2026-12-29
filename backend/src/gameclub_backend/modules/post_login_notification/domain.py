@@ -6,6 +6,8 @@ from urllib.parse import urlsplit
 
 MAX_TEXT_LENGTH = 512
 MAX_QR_URL_LENGTH = 1024
+# 1024 байт UTF-8 помещаются в байтовый режим QR при стандартной коррекции ошибок.
+MAX_QR_URL_BYTES = 1024
 
 
 def _validate_text(value: str, field: str) -> None:
@@ -16,14 +18,14 @@ def _validate_text(value: str, field: str) -> None:
 
 
 def _validate_qr_url(value: str) -> None:
-    if len(value) > MAX_QR_URL_LENGTH:
+    if len(value) > MAX_QR_URL_LENGTH or len(value.encode("utf-8")) > MAX_QR_URL_BYTES:
         raise ValueError("qr_url is too long")
     if any(char.isspace() or not char.isprintable() for char in value):
         raise ValueError("qr_url must not contain spaces or control characters")
     if value:
         parsed = urlsplit(value)
-        if parsed.scheme not in ("http", "https") or not parsed.netloc:
-            raise ValueError("qr_url must be an absolute HTTP or HTTPS URL")
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            raise ValueError("qr_url must be an absolute HTTP or HTTPS URL with a host")
 
 
 @dataclasses.dataclass(frozen=True)

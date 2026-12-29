@@ -63,7 +63,11 @@ def create_post_login_notification_router(service: PostLoginNotificationService)
         except (json.JSONDecodeError, ValidationError, TypeError, ValueError) as error:
             raise ApplicationError(ErrorCode.INVALID_ARGUMENT, str(error)) from error
         return PostLoginNotificationSettingsResponse.from_domain(
-            await service.update_settings(principal, **body.model_dump())
+            await service.update_settings(
+                principal,
+                **body.model_dump(),
+                request_id=str(getattr(request.state, "request_id", ""))[:128] or None,
+            )
         )
 
     return router

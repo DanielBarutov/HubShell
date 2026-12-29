@@ -8,6 +8,7 @@ import typing
 import uuid
 
 import qrcode
+from qrcode.exceptions import DataOverflowError
 
 from gameclub_backend.application.audit import AuditEvent, AuditRepository
 from gameclub_backend.application.errors import ApplicationError, ErrorCode
@@ -57,6 +58,7 @@ class PostLoginNotificationService:
         account_text: str,
         guest_text: str,
         qr_url: str,
+        request_id: str | None = None,
     ) -> PostLoginNotificationSettings:
         self._require_permission(principal)
         try:
@@ -76,7 +78,7 @@ class PostLoginNotificationService:
             revision=(existing.revision if existing is not None else 0) + 1,
             updated_at=self._clock(),
         )
-        event = self._build_audit_event(principal, candidate)
+        event = self._build_audit_event(principal, candidate, request_id)
         return await self._repository.save_with_audit(candidate, event)
 
     def account_qr_png(self, settings: PostLoginNotificationSettings) -> bytes:
@@ -86,18 +88,24 @@ class PostLoginNotificationService:
         cached = self._qr_cache.get(key)
         if cached is not None:
             return cached
-        qr = qrcode.QRCode()
-        qr.add_data(settings.qr_url)
-        qr.make(fit=True)
+        try:
+            qr = qrcode.QRCode()
+            qr.add_data(settings.qr_url)
+            qr.make(fit=True)
+            image = qr.make_image(fill_color="black", back_color="white")
+        except (DataOverflowError, ValueError):
+            return b""
         buffer = io.BytesIO()
-        image = qr.make_image(fill_color="black", back_color="white")
         image.save(buffer, format="PNG")
         png = buffer.getvalue()
         self._qr_cache[key] = png
         return png
 
     def _build_audit_event(
-        self, principal: Principal, settings: PostLoginNotificationSettings
+        self,
+        principal: Principal,
+        settings: PostLoginNotificationSettings,
+        request_id: str | None,
     ) -> AuditEvent | None:
         if self._audit is None:
             return None
@@ -108,7 +116,7 @@ class PostLoginNotificationService:
             resource_path="/api/v1/post-login-notification/settings",
             outcome="success",
             status_code=200,
-            request_id=None,
+            request_id=request_id[:128] if request_id else None,
             created_at=self._clock(),
             details=json.dumps(
                 {
